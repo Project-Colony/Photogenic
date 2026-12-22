@@ -27,10 +27,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("opening", "Opening the picture..."),
     ("copied", "Copied"),
     ("saved_to", "Saved to {path}"),
-    (
-        "save_elsewhere",
-        "You can save it elsewhere with Ctrl+Shift+S.",
-    ),
+    ("save_elsewhere", "You can save it elsewhere with {keys}."),
     (
         "still_finishing",
         "The picture is still being copied or saved. Close again to leave without waiting.",

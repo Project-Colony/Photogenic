@@ -34,7 +34,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("saved_to", "Enregistré dans {path}"),
     (
         "save_elsewhere",
-        "Vous pouvez l’enregistrer ailleurs avec Ctrl+Maj+S.",
+        "Vous pouvez l’enregistrer ailleurs avec {keys}.",
     ),
     (
         "still_finishing",

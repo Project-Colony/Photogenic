@@ -412,9 +412,13 @@ fn states(studio: &Studio) {
             ("reason", trouble::plain(std::io::ErrorKind::StorageFull)),
         ],
     );
-    let _ = bench
-        .app
-        .warn([problem.as_str(), t("save_elsewhere")].join("\n"));
+    let _ = bench.app.warn(
+        [
+            problem.as_str(),
+            &t_with("save_elsewhere", &[("keys", "Ctrl+Maj+S")]),
+        ]
+        .join("\n"),
+    );
     studio.save(bench, "23-problem-long");
 
     let mut bench = studio.main();

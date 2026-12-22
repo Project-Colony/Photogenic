@@ -800,7 +800,7 @@ fn a_file_that_fails_brings_the_picture_back_and_says_what_worked() {
         bench.update(Message::Finished(Arc::new(snapshot), Some(finished)));
         assert!(!bench.has_ended && bench.app.leaving.is_none());
         let notice = &bench.app.notice.as_ref().unwrap().text;
-        for word in ["disk is full", "Ctrl+Shift+S", "Copied"] {
+        for word in ["disk is full", "+Shift+S", "Copied"] {
             assert!(notice.contains(word), "{notice}");
         }
     });

@@ -213,7 +213,7 @@ mod tests {
             Some(Action::Tool(Tool::Arrow))
         );
         assert_eq!(
-            action(&letter("à", Code::Digit0, Modifiers::CTRL), false),
+            action(&letter("à", Code::Digit0, Modifiers::COMMAND), false),
             Some(Action::Fit)
         );
         assert_eq!(action(&letter("à", Code::Digit0, none), false), None);
@@ -232,7 +232,7 @@ mod tests {
             assert_eq!(action(&key, true), None, "{key:?}");
             assert!(action(&key, false).is_some(), "{key:?}");
         }
-        let save = letter("s", Code::KeyS, Modifiers::CTRL);
+        let save = letter("s", Code::KeyS, Modifiers::COMMAND);
         assert_eq!(action(&save, true), Some(Action::Save));
         let escape = press(Key::Named(Named::Escape), Code::Escape, none);
         assert_eq!(action(&escape, true), Some(Action::Escape));
@@ -241,9 +241,9 @@ mod tests {
     #[test]
     fn letters_go_by_what_is_written_and_a_held_key_does_not_end_the_work() {
         // On a French keyboard, "z" is where an American one has "w".
-        let undo = letter("z", Code::KeyW, Modifiers::CTRL);
+        let undo = letter("z", Code::KeyW, Modifiers::COMMAND);
         assert_eq!(action(&undo, false), Some(Action::Undo));
-        let redo = letter("Z", Code::KeyW, Modifiers::CTRL | Modifiers::SHIFT);
+        let redo = letter("Z", Code::KeyW, Modifiers::COMMAND | Modifiers::SHIFT);
         assert_eq!(action(&redo, false), Some(Action::Redo));
 
         let mut enter = press(Key::Named(Named::Enter), Code::Enter, Modifiers::empty());

@@ -2,7 +2,7 @@
 //! the two labels of the choice of a region.
 
 use super::places::Places;
-use super::{bar, command};
+use super::{bar, command, shifted};
 use crate::app::choosing::Choosing;
 use crate::app::desk::Desk;
 use crate::app::{Action, After, App, Message, Notice, Sheet, Stage, Way};
@@ -106,10 +106,6 @@ fn kept<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
 pub struct Keys {
     pub title: &'static str,
     pub lines: Vec<(String, &'static str)>,
-}
-
-fn shifted(key: &str) -> String {
-    format!("{}+{}", command("key_shift"), t(key))
 }
 
 pub fn keys_of_the_editor() -> [Keys; 4] {

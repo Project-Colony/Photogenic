@@ -549,7 +549,8 @@ impl App {
             // What worked is said too, and where else the picture can go.
             let copied = copied.then(|| t("copied").to_string());
             let saved = shown.map(|path| t_with("saved_to", &[("path", &path)]));
-            let elsewhere = is_lost.then(|| t("save_elsewhere").to_string());
+            let keys = screens::shifted("key_s");
+            let elsewhere = is_lost.then(|| t_with("save_elsewhere", &[("keys", &keys)]));
             let text = problems.into_iter().chain(elsewhere);
             let text: Vec<_> = text.chain(copied).chain(saved).collect();
             return Task::batch([self.warn(text.join("\n")), self.load_photos(is_new)]);

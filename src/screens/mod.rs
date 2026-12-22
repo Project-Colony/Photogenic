@@ -320,6 +320,11 @@ fn header<'a>(app: &'a App, look: &Look, places: &Places) -> Element<'a, Message
     .into()
 }
 
+/// The same with Shift.
+pub fn shifted(key: &str) -> String {
+    format!("{}+{}", command("key_shift"), t(key))
+}
+
 /// The name, with the gear of Preferences where no picture is under it.
 fn name<'a>(look: &Look, label: Label, shown: f32, has_gear: bool) -> Press<'a, Message> {
     let ink = label.ink.scale_alpha(shown);
@@ -416,7 +421,7 @@ fn plate<'a>(
 }
 
 /// "Ctrl" and a key, in the words of the interface.
-fn command(key: &str) -> String {
+pub fn command(key: &str) -> String {
     let control = if cfg!(target_os = "macos") {
         "Cmd"
     } else {

@@ -1,8 +1,8 @@
 //! The floating bar: the tools, the colours, and the button that ends the
 //! work.
 
-use super::command;
 use super::places::{BAR, FOLDED, Places};
+use super::{command, shifted};
 use crate::app::desk::Desk;
 use crate::app::{Action, App, Message, Sheet};
 use crate::engine::document::object::{Colour, Ink, Thickness};
@@ -403,11 +403,7 @@ pub fn endings<'a>(look: &Look, places: &Places) -> Element<'a, Message> {
     let lines = [
         ("ending_copy", command("key_c"), Action::Copy),
         ("ending_save", command("key_s"), Action::Save),
-        (
-            "ending_save_as",
-            format!("{}+{}", command("key_shift"), t("key_s")),
-            Action::SaveAs,
-        ),
+        ("ending_save_as", shifted("key_s"), Action::SaveAs),
     ]
     .map(|(name, key, action)| {
         let width = look.px(290.0).min(places.window.width - 40.0);
