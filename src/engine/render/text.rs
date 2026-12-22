@@ -8,7 +8,7 @@ use crate::engine::document::object::{Colour, Text, Thickness};
 use colony_ui::fonts;
 use cosmic_text::{Attrs, Buffer, FontSystem, Metrics, Shaping, SwashCache, SwashContent};
 use iced::advanced::graphics::text::{self as engine, cosmic_text};
-use iced::{Font, Point, Size};
+use iced::{Font, Point, Rectangle, Size};
 use std::sync::PoisonError;
 
 /// From one line to the next, as a multiple of the letter size.
@@ -42,6 +42,55 @@ pub enum GlyphInk {
     Plain { cover: Vec<u8>, colour: Colour },
     /// Pixels in red, green, blue and alpha: an emoji has colours of its own.
     Coloured(Vec<u8>),
+}
+
+impl Glyph {
+    pub fn bounds(&self) -> Rectangle {
+        Rectangle::new(
+            Point::new(self.x as f32, self.y as f32),
+            Size::new(self.width as f32, self.height as f32),
+        )
+    }
+
+    /// The letter with `by` pixels more on every side. `None` for an emoji,
+    /// which has its own outline.
+    pub fn wider(&self, by: f32) -> Option<Self> {
+        let GlyphInk::Plain { cover, colour } = &self.ink else {
+            return None;
+        };
+        let margin = by.ceil() as u32;
+        let steps = -(margin as i32)..=margin as i32;
+        // A disc with a smooth border.
+        let disc: Vec<_> = steps
+            .clone()
+            .flat_map(|y| steps.clone().map(move |x| (x, y)))
+            .map(|(x, y)| (x, y, by + 0.5 - (x as f32).hypot(y as f32)))
+            .filter(|(_, _, strength)| *strength > 0.0)
+            .map(|(x, y, strength)| (x, y, (strength.min(1.0) * 256.0) as u32))
+            .collect();
+        let (width, height) = (self.width + 2 * margin, self.height + 2 * margin);
+        let mut wider = vec![0; width as usize * height as usize];
+        for (index, cover) in (0..).zip(cover).filter(|(_, cover)| **cover > 0) {
+            let (column, row) = (index % self.width, index / self.width);
+            for (x, y, strength) in &disc {
+                let column = (column + margin).wrapping_add_signed(*x);
+                let row = (row + margin).wrapping_add_signed(*y);
+                let covered = &mut wider[row as usize * width as usize + column as usize];
+                let share = (u32::from(*cover) * strength / 256) as u8;
+                *covered = share.max(*covered);
+            }
+        }
+        Some(Self {
+            x: self.x - margin as i32,
+            y: self.y - margin as i32,
+            width,
+            height,
+            ink: GlyphInk::Plain {
+                cover: wider,
+                colour: *colour,
+            },
+        })
+    }
 }
 
 /// The space that `text` takes in the picture.

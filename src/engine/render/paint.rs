@@ -7,8 +7,16 @@ use crate::engine::document::object::Colour;
 use crate::engine::geometry::Frame;
 use iced::{Point, Rectangle};
 use tiny_skia::{
-    FillRule, LineCap, LineJoin, Paint, Path, PathBuilder, PixmapMut, Stroke, Transform,
+    FillRule, LineCap, LineJoin, Mask, Paint, Path, PathBuilder, PixmapMut, Stroke, Transform,
 };
+
+/// An edge is not needed from the first contrast, and is whole under the
+/// second one: 3 is the least that a drawing needs (WCAG 2, 1.4.11).
+const EDGE_CONTRASTS: (f32, f32) = (3.0, 1.5);
+const EDGE_STRENGTH: f32 = 0.7;
+/// Only on a light ground, from none to all of the edge: elsewhere the colours
+/// of the bar are far enough from it, and an edge would look like dirt.
+const LIGHT_GROUNDS: (f32, f32) = (0.25, 0.5);
 
 /// The roundness of a rectangle's corners, in thicknesses of its line.
 const ROUNDNESS: f32 = 1.5;
@@ -17,8 +25,8 @@ const ROUNDNESS: f32 = 1.5;
 const QUARTER: f32 = 0.552_284_8;
 
 /// The filled shape of an arrow: a single one, so that its head and its line
-/// do not show where they cross.
-pub fn arrow(arrow: Arrow, stroke: f32) -> Option<Path> {
+/// do not show where they cross. `edge` widens it on each side.
+pub fn arrow(arrow: Arrow, stroke: f32, edge: f32) -> Option<Path> {
     let mut path = PathBuilder::new();
     path.move_to(arrow.from.x, arrow.from.y);
     path.quad_to(arrow.bend.x, arrow.bend.y, arrow.to.x, arrow.to.y);
@@ -26,10 +34,10 @@ pub fn arrow(arrow: Arrow, stroke: f32) -> Option<Path> {
     path.move_to(left.x, left.y);
     path.line_to(arrow.to.x, arrow.to.y);
     path.line_to(right.x, right.y);
-    stroked(&path.finish()?, stroke)
+    stroked(&path.finish()?, stroke + 2.0 * edge)
 }
 
-pub fn rectangle(area: Rectangle, stroke: f32) -> Option<Path> {
+pub fn rectangle(area: Rectangle, stroke: f32, edge: f32) -> Option<Path> {
     let (left, top) = (area.x, area.y);
     let (right, bottom) = (area.x + area.width, area.y + area.height);
     let radius = (stroke * ROUNDNESS)
@@ -62,7 +70,7 @@ pub fn rectangle(area: Rectangle, stroke: f32) -> Option<Path> {
     path.line_to(left, top + radius);
     path.cubic_to(left, top + rest, left + rest, top, left + radius, top);
     path.close();
-    stroked(&path.finish()?, stroke)
+    stroked(&path.finish()?, stroke + 2.0 * edge)
 }
 
 pub fn circle(centre: Point, radius: f32) -> Option<Path> {
@@ -79,13 +87,72 @@ fn stroked(path: &Path, width: f32) -> Option<Path> {
     path.stroke(&stroke, 1.0)
 }
 
+/// A dark edge around a shape, where its colour is too close to what is below:
+/// a white arrow stays visible on a white page. `path` and `glyphs` are the
+/// shape made wider, and the shape itself is to be laid above.
+///
+/// Each pixel only looks at itself, in `pixels` where the masks have already
+/// replaced what they hide. So the edge tells nothing of a hidden pixel.
+pub fn edge(
+    layer: &mut PixmapMut,
+    pixels: &[u8],
+    frame: Frame,
+    ink: Colour,
+    path: Option<&Path>,
+    glyphs: &[Glyph],
+) {
+    let Some(mut cover) = Mask::new(frame.width, frame.height) else {
+        return;
+    };
+    if let Some(path) = path {
+        cover.fill_path(path, FillRule::Winding, true, shift(frame));
+    }
+    for glyph in glyphs {
+        let GlyphInk::Plain { cover: letter, .. } = &glyph.ink else {
+            continue;
+        };
+        for (target, source) in common_pixels(frame, glyph) {
+            let covered = &mut cover.data_mut()[target];
+            *covered = letter[source].max(*covered);
+        }
+    }
+
+    let ink = ink.luminance();
+    let layer = layer.data_mut().as_chunks_mut::<4>().0.iter_mut();
+    let below = pixels.as_chunks::<4>().0;
+    for ((above, below), cover) in layer.zip(below).zip(cover.data()) {
+        if *cover == 0 {
+            continue;
+        }
+        // Without a colour of its own, a transparent pixel counts as white.
+        let through = 255 - above[3];
+        let seen = [0, 1, 2].map(|channel| {
+            let ground = share(below[channel], below[3]) + (255 - below[3]);
+            above[channel].saturating_add(share(ground, through))
+        });
+        let seen = Colour(seen).luminance();
+        let contrast = (ink.max(seen) + 0.05) / (ink.min(seen) + 0.05);
+        let share_of = |value: f32, (none, whole): (f32, f32)| {
+            ((value - none) / (whole - none)).clamp(0.0, 1.0)
+        };
+        let needed = share_of(contrast, EDGE_CONTRASTS) * share_of(seen, LIGHT_GROUNDS);
+        let alpha = (f32::from(*cover) * needed * EDGE_STRENGTH).round() as u8;
+        let [red, green, blue] = Colour::NEAR_BLACK.0;
+        lay(above, premultiplied([red, green, blue, alpha]));
+    }
+}
+
 /// Lays `path` on `layer`, which shows `frame` of the picture.
 pub fn fill(layer: &mut PixmapMut, frame: Frame, path: &Path, colour: Colour) {
     let [red, green, blue] = colour.0;
     let mut paint = Paint::default();
     paint.set_color_rgba8(red, green, blue, 255);
-    let shift = Transform::from_translate(-(frame.x as f32), -(frame.y as f32));
-    layer.fill_path(path, &paint, FillRule::Winding, shift, None);
+    layer.fill_path(path, &paint, FillRule::Winding, shift(frame), None);
+}
+
+/// From the picture to the pixels of `frame`.
+fn shift(frame: Frame) -> Transform {
+    Transform::from_translate(-(frame.x as f32), -(frame.y as f32))
 }
 
 pub fn mosaic(layer: &mut PixmapMut, frame: Frame, mosaic: &Mosaic) {
@@ -107,31 +174,40 @@ pub fn cover(pixels: &mut [u8], frame: Frame, mosaic: &Mosaic) {
 }
 
 pub fn glyph(layer: &mut PixmapMut, frame: Frame, glyph: &Glyph) {
-    let [left, top] = [
-        i64::from(glyph.x) - i64::from(frame.x),
-        i64::from(glyph.y) - i64::from(frame.y),
-    ];
-    let columns = (-left).max(0)..i64::from(glyph.width).min(i64::from(frame.width) - left);
-    let rows = (-top).max(0)..i64::from(glyph.height).min(i64::from(frame.height) - top);
     let pixels = layer.data_mut().as_chunks_mut::<4>().0;
-    for row in rows {
-        for column in columns.clone() {
-            let source = (row * i64::from(glyph.width) + column) as usize;
-            let over = match &glyph.ink {
-                GlyphInk::Plain { cover, colour } => {
-                    let [red, green, blue] = colour.0;
-                    premultiplied([red, green, blue, cover[source]])
-                }
-                GlyphInk::Coloured(colours) => premultiplied(colours.as_chunks::<4>().0[source]),
-            };
-            let target = (top + row) * i64::from(frame.width) + left + column;
-            let pixel = &mut pixels[target as usize];
-            let through = 255 - over[3];
-            *pixel = std::array::from_fn(|channel| {
-                over[channel].saturating_add(share(pixel[channel], through))
-            });
-        }
+    for (target, source) in common_pixels(frame, glyph) {
+        let over = match &glyph.ink {
+            GlyphInk::Plain { cover, colour } => {
+                let [red, green, blue] = colour.0;
+                premultiplied([red, green, blue, cover[source]])
+            }
+            GlyphInk::Coloured(colours) => premultiplied(colours.as_chunks::<4>().0[source]),
+        };
+        lay(&mut pixels[target], over);
     }
+}
+
+/// The pixels that `frame` and `glyph` share, as their ranks in the one and in
+/// the other.
+fn common_pixels(frame: Frame, glyph: &Glyph) -> impl Iterator<Item = (usize, usize)> + use<> {
+    let (width, frame_width) = (i64::from(glyph.width), i64::from(frame.width));
+    let left = i64::from(glyph.x) - i64::from(frame.x);
+    let top = i64::from(glyph.y) - i64::from(frame.y);
+    let columns = (-left).max(0)..width.min(frame_width - left);
+    let rows = (-top).max(0)..i64::from(glyph.height).min(i64::from(frame.height) - top);
+    rows.flat_map(move |row| {
+        columns.clone().map(move |column| {
+            let target = (top + row) * frame_width + left + column;
+            (target as usize, (row * width + column) as usize)
+        })
+    })
+}
+
+/// Lays a premultiplied pixel above another.
+fn lay(pixel: &mut [u8; 4], over: [u8; 4]) {
+    let through = 255 - over[3];
+    *pixel =
+        std::array::from_fn(|channel| over[channel].saturating_add(share(pixel[channel], through)));
 }
 
 fn premultiplied([red, green, blue, alpha]: [u8; 4]) -> [u8; 4] {

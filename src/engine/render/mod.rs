@@ -17,7 +17,7 @@ use super::document::Document;
 use super::document::object::{Colour, Object, Shape};
 use super::geometry::Frame;
 use iced::advanced::image::Handle;
-use iced::{Point, Rectangle};
+use iced::{Point, Rectangle, Size};
 use image::RgbaImage;
 use mosaic::Mosaic;
 use std::collections::BTreeMap;
@@ -182,14 +182,48 @@ struct Item {
     object: Object,
     /// For a badge.
     number: usize,
-    bounds: Rectangle,
+    bounds: Option<Rectangle>,
     marks: Arc<Marks>,
 }
 
 #[derive(PartialEq)]
 enum Marks {
-    Shapes(Vec<(Path, Colour)>, Vec<Glyph>),
+    Drawing(Drawing),
     Mosaic(Mosaic),
+}
+
+/// A shape, or the letters of a text, or both for a badge.
+#[derive(Default, PartialEq)]
+struct Drawing {
+    colour: Colour,
+    path: Option<Path>,
+    glyphs: Vec<Glyph>,
+    /// The same, a little wider: see `paint::edge`.
+    wider_path: Option<Path>,
+    wider_glyphs: Vec<Glyph>,
+}
+
+impl Marks {
+    /// The space they take, `None` for a text without a letter. Measured on
+    /// what is drawn: a letter with its accents can be taller than its line.
+    fn bounds(&self) -> Option<Rectangle> {
+        let drawing = match self {
+            Self::Mosaic(mosaic) => return Some(mosaic.frame.to_rectangle()),
+            Self::Drawing(drawing) => drawing,
+        };
+        let paths = [&drawing.path, &drawing.wider_path].into_iter().flatten();
+        let paths = paths.map(|path| {
+            let area = path.bounds();
+            Rectangle::new(
+                Point::new(area.x(), area.y()),
+                Size::new(area.width(), area.height()),
+            )
+        });
+        let glyphs = drawing.glyphs.iter().chain(&drawing.wider_glyphs);
+        paths
+            .chain(glyphs.map(Glyph::bounds))
+            .reduce(|all, part| all.union(&part))
+    }
 }
 
 impl Scene {
@@ -224,13 +258,13 @@ impl Scene {
                     ))),
                     _ => previous
                         .drawn(object, number)
-                        .unwrap_or_else(|| Arc::new(shapes(object, number, scale))),
+                        .unwrap_or_else(|| Arc::new(drawing(object, number, scale))),
                 };
                 Item {
                     object: object.clone(),
                     number,
-                    // A pixel more on each side for smooth edges.
-                    bounds: object.bounds(scale).expand(1.0),
+                    // A pixel more on each side, where the shapes are smooth.
+                    bounds: marks.bounds().map(|bounds| bounds.expand(1.0)),
                     marks,
                 }
             })
@@ -245,14 +279,14 @@ impl Scene {
             .iter()
             .find(|item| item.object == *object && item.number == number)
             .map(|item| item.marks.clone())
-            .filter(|marks| matches!(**marks, Marks::Shapes(..)))
+            .filter(|marks| matches!(**marks, Marks::Drawing(_)))
     }
 
     fn touching(&self, frame: Frame) -> impl Iterator<Item = &Item> {
         let area = frame.to_rectangle();
         self.items
             .iter()
-            .filter(move |item| item.bounds.intersects(&area))
+            .filter(move |item| item.bounds.is_some_and(|bounds| bounds.intersects(&area)))
     }
 
     /// Whether `frame` does not look the same in the two scenes.
@@ -272,7 +306,7 @@ impl Scene {
 
         let mosaics = |item: &Item| match &*item.marks {
             Marks::Mosaic(mosaic) => paint::cover(&mut pixels, frame, mosaic),
-            Marks::Shapes(..) => {}
+            Marks::Drawing(_) => {}
         };
         self.touching(frame).for_each(mosaics);
 
@@ -282,11 +316,19 @@ impl Scene {
         for item in self.touching(frame) {
             match &*item.marks {
                 Marks::Mosaic(mosaic) => paint::mosaic(&mut target, frame, mosaic),
-                Marks::Shapes(paths, glyphs) => {
-                    for (path, colour) in paths {
-                        paint::fill(&mut target, frame, path, *colour);
+                Marks::Drawing(drawing) => {
+                    paint::edge(
+                        &mut target,
+                        &pixels,
+                        frame,
+                        drawing.colour,
+                        drawing.wider_path.as_ref(),
+                        &drawing.wider_glyphs,
+                    );
+                    if let Some(path) = &drawing.path {
+                        paint::fill(&mut target, frame, path, drawing.colour);
                     }
-                    for glyph in glyphs {
+                    for glyph in &drawing.glyphs {
                         paint::glyph(&mut target, frame, glyph);
                     }
                 }
@@ -297,25 +339,50 @@ impl Scene {
     }
 }
 
-fn shapes(object: &Object, number: usize, scale: f32) -> Marks {
+fn drawing(object: &Object, number: usize, scale: f32) -> Marks {
+    /// How far the edge goes around a shape, in points.
+    const EDGE: f32 = 1.5;
     let colour = object.ink.colour;
     let thickness = object.ink.thickness;
     let stroke = thickness.stroke(scale);
-    let (path, glyphs) = match &object.shape {
-        Shape::Arrow(arrow) => (paint::arrow(*arrow, stroke), Vec::new()),
-        Shape::Rectangle(area) => (paint::rectangle(*area, stroke), Vec::new()),
-        Shape::Text(text) => (None, text::glyphs(text, thickness, scale, colour)),
+    let edge = (EDGE * scale).max(1.0);
+    let shape = Drawing {
+        colour,
+        ..Drawing::default()
+    };
+    Marks::Drawing(match &object.shape {
+        Shape::Arrow(arrow) => Drawing {
+            path: paint::arrow(*arrow, stroke, 0.0),
+            wider_path: paint::arrow(*arrow, stroke, edge),
+            ..shape
+        },
+        Shape::Rectangle(area) => Drawing {
+            path: paint::rectangle(*area, stroke, 0.0),
+            wider_path: paint::rectangle(*area, stroke, edge),
+            ..shape
+        },
+        Shape::Text(text) => {
+            let glyphs = text::glyphs(text, thickness, scale, colour);
+            Drawing {
+                wider_glyphs: glyphs
+                    .iter()
+                    .filter_map(|glyph| glyph.wider(edge))
+                    .collect(),
+                glyphs,
+                ..shape
+            }
+        }
         Shape::Number(centre) => {
             let radius = thickness.badge_radius(scale);
-            let digits = text::digits(number, *centre, radius, colour.for_text_on_it());
-            (paint::circle(*centre, radius), digits)
+            Drawing {
+                path: paint::circle(*centre, radius),
+                wider_path: paint::circle(*centre, radius + edge),
+                glyphs: text::digits(number, *centre, radius, colour.for_text_on_it()),
+                ..shape
+            }
         }
-        Shape::Mask(_) => (None, Vec::new()),
-    };
-    Marks::Shapes(
-        path.map(|path| (path, colour)).into_iter().collect(),
-        glyphs,
-    )
+        Shape::Mask(_) => shape,
+    })
 }
 
 fn copy(picture: &RgbaImage, frame: Frame) -> Vec<u8> {

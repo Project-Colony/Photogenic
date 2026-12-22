@@ -272,6 +272,72 @@ fn the_last_object_drawn_is_above_the_others() {
     assert_eq!(on_the_line([(line, RED), (block(), thick)]), [255; 4]);
 }
 
+/// White on a white page: without its edge, nobody would see what was drawn.
+#[test]
+fn a_shape_has_a_dark_edge_only_where_its_colour_would_be_lost() {
+    let shapes = || {
+        let area = between(Point::new(40.0, 40.0), Point::new(260.0, 260.0));
+        let ends = (Point::new(300.0, 60.0), Point::new(480.0, 240.0));
+        [
+            Shape::Rectangle(area),
+            Shape::Arrow(Arrow::straight(ends.0, ends.1)),
+            Shape::Number(Point::new(400.0, 300.0)),
+            text((60.0, 300.0), "Texte"),
+        ]
+    };
+    for shape in shapes() {
+        let on = |ground: u8| {
+            let ground = Rgba([ground, ground, ground, 255]);
+            let mut document = document(RgbaImage::from_pixel(520, 400, ground));
+            document.add(shape.clone(), WHITE);
+            flatten(&document)
+        };
+        let darkest = on(255).pixels().map(|pixel| pixel[0]).min().unwrap();
+        // A digit is dark anyway, and has its own contrast.
+        assert!(darkest < 150, "{shape:?} is lost on white: {darkest}");
+        assert!(
+            on(60).pixels().all(|pixel| pixel[0] >= 60) || matches!(shape, Shape::Number(_)),
+            "{shape:?} needs no edge on a dark ground"
+        );
+    }
+}
+
+/// Where two shapes cross, the lower one counts as the ground.
+#[test]
+fn a_white_shape_shows_on_a_white_one() {
+    let mut document = document(RgbaImage::from_pixel(200, 200, Rgba([0, 0, 0, 255])));
+    document.add(
+        Shape::Number(Point::new(100.0, 100.0)),
+        Ink {
+            thickness: Thickness::Thick,
+            ..WHITE
+        },
+    );
+    let area = between(Point::new(90.0, 118.0), Point::new(190.0, 180.0));
+    document.add(Shape::Rectangle(area), WHITE);
+    let finished = flatten(&document);
+    let edge = (121..124)
+        .map(|y| finished.get_pixel(108, y)[0])
+        .min()
+        .unwrap();
+    assert!(edge < 200, "the line is lost on the badge: {edge}");
+}
+
+/// Letters with several accents go above their line, and under it.
+#[test]
+fn a_tall_letter_is_whole_on_the_border_of_two_tiles() {
+    let drawn_at = |y: f32| {
+        let mut document = document(RgbaImage::from_pixel(300, 400, Rgba([60, 60, 60, 255])));
+        document.add(
+            text((40.0, y), "A\u{301}\u{302}\u{303}\u{308} g\u{323}\u{331}"),
+            WHITE,
+        );
+        let finished = flatten(&document);
+        image::imageops::crop_imm(&finished, 0, y as u32 - 60, 300, 140).to_image()
+    };
+    assert!(drawn_at(257.0) == drawn_at(120.0));
+}
+
 #[test]
 fn an_emoji_keeps_its_colours_where_the_system_has_one() {
     let mut document = document(RgbaImage::from_pixel(100, 60, Rgba([0, 0, 0, 255])));
@@ -283,10 +349,11 @@ fn an_emoji_keeps_its_colours_where_the_system_has_one() {
         .filter(|pixel| pixel[0].abs_diff(pixel[2]) > 60)
         .count();
     let scene = Scene::new(&document, &Scene::default());
-    let Marks::Shapes(_, glyphs) = &*scene.items[0].marks else {
+    let Marks::Drawing(drawing) = &*scene.items[0].marks else {
         panic!("a text is made of letters");
     };
-    if glyphs
+    if drawing
+        .glyphs
         .iter()
         .any(|glyph| matches!(glyph.ink, text::GlyphInk::Coloured(_)))
     {

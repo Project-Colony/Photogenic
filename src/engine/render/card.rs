@@ -25,7 +25,8 @@ pub fn card(picture: &RgbaImage, caption: &str, font: Font, scale: u32) -> RgbaI
     let at = |points: f32| (points + MARGIN as f32) * scale as f32;
 
     // A soft shadow, or a white photo would be lost on a white picture.
-    for spread in [6.0, 4.0, 2.0] {
+    // Many thin ones, so that no step shows between them.
+    for spread in (1..=16).rev().map(|step| step as f32 * 0.4) {
         fill(
             &mut card,
             &rounded(
@@ -35,7 +36,7 @@ pub fn card(picture: &RgbaImage, caption: &str, font: Font, scale: u32) -> RgbaI
                 at(HEIGHT as f32 + spread),
                 (3.0 + spread) * scale as f32,
             ),
-            [0, 0, 0, 26],
+            [0, 0, 0, 6],
         );
     }
     let (right, bottom) = (at(WIDTH as f32), at(HEIGHT as f32));

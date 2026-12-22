@@ -7,6 +7,7 @@ use colony_ui::theme::ACCENT_OVERRIDES;
 use iced::{Font, Point, Rectangle, Size, Vector};
 use serde::{Deserialize, Serialize};
 use std::hash::{BuildHasher, RandomState};
+use std::sync::LazyLock;
 
 /// Never used twice in a document, and larger for a newer object.
 pub type ObjectId = u64;
@@ -81,18 +82,21 @@ impl Default for Ink {
 
 /// Red, green and blue. It does not follow the theme: a finished picture has
 /// to look the same everywhere.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Colour(pub [u8; 3]);
 
 impl Colour {
     pub const WHITE: Self = Self([255; 3]);
     pub const GREEN: Self = Self([0x21, 0xa0, 0x4d]);
-    const NEAR_BLACK: Self = Self([20, 24, 22]);
+    pub const NEAR_BLACK: Self = Self([20, 24, 22]);
 
     /// White, then the Colony accents, each with the key of its name in the
-    /// interface.
+    /// interface. Without amber: in a picture, it looks like the yellow.
     pub fn choices() -> impl Iterator<Item = (&'static str, Self)> {
-        let accents = ACCENT_OVERRIDES.iter().map(|accent| {
+        let accents = ACCENT_OVERRIDES
+            .iter()
+            .filter(|accent| accent.key != "amber");
+        let accents = accents.map(|accent| {
             let [_, red, green, blue] = accent.color.to_be_bytes();
             let colour = Self([red, green, blue]);
             // The Colony green is too pale for a white digit. This one is the
@@ -108,21 +112,29 @@ impl Colour {
 
     /// The colour for a digit on this one: white as long as it can be read.
     pub fn for_text_on_it(self) -> Self {
-        let linear = self.0.map(|channel| {
-            let share = f32::from(channel) / 255.0;
-            if share <= 0.04045 {
-                share / 12.92
-            } else {
-                ((share + 0.055) / 1.055).powf(2.4)
-            }
-        });
-        let luminance = 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2];
         // 3 to 1 is the least contrast for large letters (WCAG 2, 1.4.3).
-        if 1.05 / (luminance + 0.05) >= 3.0 {
+        if 1.05 / (self.luminance() + 0.05) >= 3.0 {
             Self::WHITE
         } else {
             Self::NEAR_BLACK
         }
+    }
+
+    /// How bright it looks, from 0 to 1 (WCAG 2). Asked for every pixel of an
+    /// edge, so the powers are worked out once.
+    pub fn luminance(self) -> f32 {
+        static LINEAR: LazyLock<[f32; 256]> = LazyLock::new(|| {
+            std::array::from_fn(|channel| {
+                let share = channel as f32 / 255.0;
+                if share <= 0.04045 {
+                    share / 12.92
+                } else {
+                    ((share + 0.055) / 1.055).powf(2.4)
+                }
+            })
+        });
+        let [red, green, blue] = self.0.map(|channel| LINEAR[usize::from(channel)]);
+        0.2126 * red + 0.7152 * green + 0.0722 * blue
     }
 }
 
@@ -282,7 +294,7 @@ mod tests {
     #[test]
     fn the_choices_are_white_and_the_accents() {
         let choices: Vec<_> = Colour::choices().collect();
-        assert_eq!(choices.len(), 1 + ACCENT_OVERRIDES.len());
+        assert_eq!(choices.len(), ACCENT_OVERRIDES.len(), "all but amber");
         assert_eq!(
             choices[1],
             ("settings_accent_red", Colour([0xe0, 0x55, 0x55]))
