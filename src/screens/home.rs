@@ -64,7 +64,7 @@ pub fn view<'a>(
     };
     let never = app.cannot_capture.as_ref().map(CaptureError::message);
     let why = never.as_deref().or(problem);
-    let mut content = column![].align_x(Horizontal::Center).spacing(look.px(26.0));
+    let mut content = column![].align_x(Horizontal::Center).spacing(look.px(18.0));
     if let Some(why) = why {
         let sentence = text(why.to_string())
             .size(look.sz(14.0))
@@ -85,7 +85,7 @@ pub fn view<'a>(
         });
     }
     let content = container(content)
-        .padding(Padding::from([look.px(12.0), 16.0]))
+        .padding(Padding::from([look.px(6.0), 16.0]))
         .center_x(Length::Fill);
     container(scrollable(content).width(Length::Fill))
         .padding(room.around)

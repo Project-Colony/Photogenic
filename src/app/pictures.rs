@@ -629,6 +629,20 @@ fn sizes(studio: &Studio) {
     let mut folded = studio.design(Size::new(480.0, 700.0), landscape_on(480, 700));
     folded.update(Message::Sheet(Sheet::Colours));
     studio.save(folded, "64-folded-colours");
+    let smallest = || {
+        let (width, height) = (420, 320);
+        studio.design(crate::ui::look::SMALLEST, landscape_on(width, height))
+    };
+    let mut question = smallest();
+    question.command("w");
+    studio.save(question, "66-smallest-question");
+    let mut menu = smallest();
+    menu.point_at(400.0, 300.0);
+    menu.button(mouse::Button::Right, true);
+    studio.save(menu, "67-smallest-menu");
+    let mut keys = smallest();
+    keys.update(Message::ShowKeys);
+    studio.save(keys, "68-smallest-preferences");
     let mut small = studio.home(Size::new(420.0, 460.0));
     small.app.prefs.welcomed = false;
     small.update(Message::KeyUp);
