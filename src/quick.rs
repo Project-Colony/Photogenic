@@ -2,7 +2,9 @@
 //! so that a game keeps the whole screen and the keyboard.
 
 use crate::engine::capture;
+use crate::engine::document::Document;
 use crate::engine::finish::{Destination, Wanted, finish};
+use crate::engine::render::flatten;
 use crate::engine::save;
 use crate::i18n::{t, t_with};
 use crate::preferences;
@@ -39,16 +41,10 @@ pub fn run(target: Target) -> ExitCode {
 fn take(target: Target) -> Result<String, String> {
     let capture = capture::take(false).map_err(|error| error.message())?;
     let screen = &capture.screens[0];
-    let picture = match (target, screen.active_window) {
-        (Target::Screen, _) => (*screen.picture).clone(),
-        (Target::Window, Some(window)) => image::imageops::crop_imm(
-            &*screen.picture,
-            window.x,
-            window.y,
-            window.width,
-            window.height,
-        )
-        .to_image(),
+    let document = Document::new(screen.picture.clone(), screen.scale);
+    let document = match (target, screen.active_window) {
+        (Target::Screen, _) => document,
+        (Target::Window, Some(window)) => document.cropped_to(window),
         (Target::Window, None) if capture.knows_windows => {
             return Err(t("quick_no_window").to_string());
         }
@@ -57,7 +53,7 @@ fn take(target: Target) -> Result<String, String> {
 
     let folder = save::default_folder();
     let finished = finish(
-        &picture,
+        &flatten(&document),
         Wanted {
             copy: true,
             save: folder.map(Destination::Folder),

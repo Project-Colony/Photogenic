@@ -51,6 +51,14 @@ impl Document {
         }
     }
 
+    /// Starts with this part only, the region or the window that was chosen.
+    /// The rest can still be brought back with the crop tool.
+    pub fn cropped_to(mut self, frame: Frame) -> Self {
+        self.set_crop(Some(frame));
+        self.kept = self.state.clone();
+        self
+    }
+
     /// The capture as it was taken, with what the masks hide. Only for the
     /// renderer: everything else has to go through it.
     pub(super) fn picture(&self) -> &Arc<RgbaImage> {
@@ -338,6 +346,14 @@ mod tests {
             Some(below)
         );
         assert_eq!(document.object_at(Point::new(300.0, 250.0), 6.0), None);
+    }
+
+    #[test]
+    fn a_chosen_region_is_not_work_to_keep_and_not_a_step() {
+        let region = Frame::new(10, 10, 50, 40);
+        let document = document().cropped_to(region);
+        assert_eq!(document.visible(), region);
+        assert!(!document.has_unkept_work() && !document.can_undo());
     }
 
     #[test]
