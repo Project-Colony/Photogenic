@@ -13,6 +13,7 @@ mod fake_desktop;
 mod i18n;
 mod logging;
 mod preferences;
+mod quick;
 
 use i18n::t_with;
 use std::ffi::OsString;
@@ -26,21 +27,33 @@ pub const NAME: &str = "Photogenic";
 #[derive(Debug, PartialEq)]
 enum Cli {
     Window,
+    /// A capture that is copied and saved without the editor.
+    Quick(quick::Target),
+    /// Photogenic started by itself to keep a copy, see `engine::clipboard`.
+    #[cfg(target_os = "linux")]
+    KeepCopy,
     Version,
     Help,
     Unknown(String),
 }
 
-/// Reads the first argument after the program name; there is nothing to
-/// combine it with.
-fn parse_args(mut args: impl Iterator<Item = OsString>) -> Cli {
-    let Some(arg) = args.next() else {
-        return Cli::Window;
-    };
-    match arg.to_str() {
-        Some("-V" | "--version") => Cli::Version,
-        Some("-h" | "--help") => Cli::Help,
-        _ => Cli::Unknown(arg.to_string_lossy().into_owned()),
+/// Reads the arguments after the program name. The first one that cannot be
+/// used is the one to report.
+fn parse_args(args: impl Iterator<Item = OsString>) -> Cli {
+    let args: Vec<_> = args.map(|arg| arg.to_string_lossy().into_owned()).collect();
+    let args: Vec<_> = args.iter().map(String::as_str).collect();
+    match args[..] {
+        [] => Cli::Window,
+        ["-V" | "--version", ..] => Cli::Version,
+        ["-h" | "--help", ..] => Cli::Help,
+        ["screen", "--copy"] => Cli::Quick(quick::Target::Screen),
+        ["window", "--copy"] => Cli::Quick(quick::Target::Window),
+        #[cfg(target_os = "linux")]
+        [engine::clipboard::KEEPER] => Cli::KeepCopy,
+        ["screen" | "window", "--copy", other, ..] | ["screen" | "window", other, ..] => {
+            Cli::Unknown(other.to_string())
+        }
+        [other, ..] => Cli::Unknown(other.to_string()),
     }
 }
 
@@ -64,6 +77,18 @@ fn main() -> ExitCode {
     }
     match cli {
         Cli::Window => {}
+        #[cfg(target_os = "linux")]
+        Cli::KeepCopy => {
+            // The one who asked has read the reason on standard output.
+            return match engine::clipboard::keep(std::io::stdin(), std::io::stdout()) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(_) => ExitCode::FAILURE,
+            };
+        }
+        Cli::Quick(target) => {
+            logging::init();
+            return quick::run(target);
+        }
         Cli::Version => {
             println!("{VERSION_LINE}");
             return ExitCode::SUCCESS;
@@ -149,6 +174,19 @@ mod tests {
             parse(&["file.txt", "--version"]),
             Cli::Unknown("file.txt".into())
         );
+        assert_eq!(
+            parse(&["screen", "--copy"]),
+            Cli::Quick(quick::Target::Screen)
+        );
+        assert_eq!(
+            parse(&["window", "--copy"]),
+            Cli::Quick(quick::Target::Window)
+        );
+        assert_eq!(
+            parse(&["window", "--copy", "--nope"]),
+            Cli::Unknown("--nope".into())
+        );
+        assert_eq!(parse(&["screen"]), Cli::Unknown("screen".into()));
         assert_eq!(parse(&[""]), Cli::Unknown(String::new()));
     }
 }
