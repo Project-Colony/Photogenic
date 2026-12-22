@@ -606,11 +606,15 @@ fn tab_reaches_every_control_and_enter_presses_it() {
             bench.named(Named::Tab);
         }
         bench.named(Named::Enter);
-        let red = Colour::choices().nth(1).unwrap().1;
+        assert!(
+            matches!(bench.app.sheet, Some(Sheet::Colours)),
+            "the colour in use opens the others"
+        );
+        bench.named(Named::Escape);
         bench.named(Named::Tab);
         bench.named(Named::Enter);
-        assert_ne!(bench.app.prefs.ink.colour, Colour::WHITE);
-        let _ = red;
+        let red = Colour::choices().nth(1).unwrap().1;
+        assert_eq!(bench.app.prefs.ink.colour, red);
     });
 }
 

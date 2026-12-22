@@ -4,7 +4,7 @@
 //! finished picture: the shade, the handles, the corners. It decides nothing:
 //! every move of the pointer goes to the program as it is.
 
-use super::press::paint;
+use super::press::{paint, refresh};
 use iced::advanced::image::{FilterMethod, Handle, Image, Renderer as _};
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::mouse::click;
@@ -47,6 +47,11 @@ pub struct Corners {
 }
 
 impl Corners {
+    /// Not around nothing: a region starts without a size.
+    fn is_drawn(&self) -> bool {
+        self.around.width >= 2.0 && self.around.height >= 2.0
+    }
+
     /// The three points of each corner, the same order as the inks.
     pub fn lines(&self) -> [[Point; 3]; 4] {
         let Rectangle {
@@ -277,6 +282,7 @@ impl<Message> Widget<Message, Theme, Renderer> for Viewfinder<'_, Message> {
 impl<Message> Viewfinder<'_, Message> {
     fn draw_marks(&self, frame: &mut Frame) {
         if let Some(area) = self.lit.filter(|_| self.thirds) {
+            refresh(frame, area);
             let line = Path::new(|path| {
                 for third in [1.0 / 3.0, 2.0 / 3.0] {
                     let (x, y) = (area.x + area.width * third, area.y + area.height * third);
@@ -289,6 +295,7 @@ impl<Message> Viewfinder<'_, Message> {
             frame.stroke(&line, stroke(Color::WHITE.scale_alpha(0.35), 1.0));
         }
         if let Some(area) = self.outline {
+            refresh(frame, area.expand(3.0));
             let line = Path::rectangle(area.position(), area.size());
             frame.stroke(&line, stroke(HALO, 3.5));
             frame.stroke(&line, stroke(self.accent, 1.5));
@@ -301,14 +308,20 @@ impl<Message> Viewfinder<'_, Message> {
                     frame.fill(&Path::circle(at, 5.0), self.accent);
                 }
                 Knob::Bar(at, along) => {
+                    refresh(frame, square(at, 18.0));
                     let line = Path::line(at - along * 12.0, at + along * 12.0);
                     frame.stroke(&line, stroke(HALO, 7.0));
                     frame.stroke(&line, stroke(Color::WHITE, 5.0));
                 }
             }
         }
-        if let Some(corners) = &self.corners {
+        if let Some(corners) = self.corners.as_ref().filter(|corners| corners.is_drawn()) {
             for (points, ink) in corners.lines().iter().zip(corners.inks) {
+                let middle = Point::new(
+                    (points[0].x + points[2].x) / 2.0,
+                    (points[0].y + points[2].y) / 2.0,
+                );
+                refresh(frame, square(middle, corners.arm / 2.0 + 6.0));
                 let line = Path::new(|path| {
                     path.move_to(points[0]);
                     path.line_to(points[1]);
@@ -334,6 +347,7 @@ impl<Message> Viewfinder<'_, Message> {
                     }
                 }
             });
+            refresh(frame, square(at, 24.0));
             frame.stroke(&arms, stroke(HALO, 5.0));
             frame.stroke(&arms, stroke(Color::WHITE, 2.0));
         }
@@ -343,6 +357,13 @@ impl<Message> Viewfinder<'_, Message> {
             frame.fill_rectangle(caret.position(), caret.size(), Color::WHITE);
         }
     }
+}
+
+fn square(middle: Point, half: f32) -> Rectangle {
+    Rectangle::new(
+        middle - Vector::new(half, half),
+        Size::new(half * 2.0, half * 2.0),
+    )
 }
 
 fn stroke<'a>(color: Color, width: f32) -> Stroke<'a> {

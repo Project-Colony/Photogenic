@@ -361,6 +361,14 @@ impl<'a, Message: Clone + 'a> From<Press<'a, Message>> for Element<'a, Message> 
     }
 }
 
+/// Has `area` drawn again whenever something moves in it. The software renderer
+/// of iced forgets the thickness of lines and the turn of images, and would
+/// leave their edges behind.
+pub(super) fn refresh(frame: &mut Frame, area: Rectangle) {
+    let nothing = iced::Color::TRANSPARENT;
+    frame.fill_rectangle(area.position(), area.size(), nothing);
+}
+
 /// Draws paths inside `bounds`.
 pub(super) fn paint(renderer: &mut Renderer, bounds: Rectangle, draw: impl FnOnce(&mut Frame)) {
     let mut frame = Frame::new(renderer, bounds.size());

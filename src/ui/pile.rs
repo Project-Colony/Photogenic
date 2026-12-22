@@ -2,7 +2,7 @@
 //! spread in a row under the pointer or the keyboard, and a click opens one.
 
 use super::focus::Focus;
-use super::press::paint;
+use super::press::{paint, refresh};
 use colony_ui::effects_enabled;
 use iced::advanced::image::{FilterMethod, Handle, Image, Renderer as _};
 use iced::advanced::layout::{self, Layout};
@@ -339,6 +339,13 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Pile<Message> {
             // Each photo has its layer, or the ring would be over the photos
             // that hide it.
             renderer.with_layer(bounds, |renderer| {
+                paint(renderer, bounds, |frame| {
+                    let corner = area.position() - (bounds.position() - Point::ORIGIN);
+                    refresh(
+                        frame,
+                        Rectangle::new(corner, area.size()).expand(18.0 * unit),
+                    );
+                });
                 renderer.draw_image(
                     Image::new(card.handle.clone())
                         .filter_method(FilterMethod::Linear)

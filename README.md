@@ -9,32 +9,54 @@
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/License-GPL--3.0--or--later-blue.svg)](LICENSE)
 [![Platforms](https://img.shields.io/badge/platforms-linux%20%7C%20windows%20%7C%20macOS-lightgrey)](#installation)
 
-Photogenic will capture a screen, a window or a region, then open the picture
-for annotation: arrows, rectangles, text, numbers and crop. A mask will replace
-what it covers with invented squares, so that nobody can recover it from the
-saved picture. The result will go to the clipboard and to a file.
+Photogenic captures a region, a window or a screen, then opens the picture for
+annotation: arrows, rectangles, text, numbers and crop. A mask replaces what it
+covers with invented squares, so that nobody can recover it from the saved
+picture. The result goes to the clipboard and to a file.
 
-> **Status:** in progress, no release. Two commands work, on Linux with Hyprland,
-> Sway or niri: they capture without the editor. They have been tested on a simulated desktop
-> only. The editor is not in the window yet, which only has Preferences.
+> **Status:** no release yet. The whole program has only run on simulated Wayland
+> desktops, not on a real one.
 
 ## What it does
 
-For now, only this:
+Captures work on Linux with Hyprland, Sway or niri. Elsewhere, Photogenic opens
+or pastes a picture and annotates it.
 
-- `photogenic screen --copy` captures the screen in use, copies the picture,
-  saves it in `Pictures/Photogenic` and says so in a notification. The copy
-  stays available after the program has ended. A file is never replaced.
-- `photogenic window --copy` does the same with the window in use. It needs
-  Hyprland, which says where the windows are.
-- A window with the program's name in the top-left corner. Click the name to
-  open or close Preferences; `Esc` closes it too.
-- Preferences: the Colony themes and accent colours, text size, high contrast,
-  a dyslexia-friendly font, reduced motion, and the interface language
-  (English, French or the system's). A change applies and is saved at once.
-- `photogenic --version` and `photogenic --help`, which print and exit without
-  opening a window. Any other argument is an error and exits with code 2, a
-  capture that fails with code 1.
+| Command | What it does |
+|---|---|
+| `photogenic region` | freezes the screen, then keeps the region you draw or the window you click |
+| `photogenic window` | captures the window in use (Hyprland only, the others do not say where windows are) |
+| `photogenic screen` | captures the screen in use |
+| `photogenic picture.png` | opens a PNG, JPEG or WebP file. The file is not changed |
+| `grim - \| photogenic -` | opens the picture that another program sends |
+| `photogenic` | opens a window with the last captures |
+
+With `--copy` after a capture command, the picture is copied and saved without
+the editor, and a notification says so.
+
+In the editor:
+
+- The bar has seven tools: move, arrow, rectangle, text, number, mask and crop.
+  Keys 1 to 7 choose them. An arrow follows the curve of your hand.
+- Every object can be moved, changed or deleted until the end. Undo and redo have
+  no limit. What was cropped can come back too.
+- There are nine colours and three thicknesses: click the colour in use to see
+  them.
+- The round button, or Enter, copies the picture, saves it as a new PNG in
+  `Pictures/Photogenic` and closes. A right click on it copies only or saves only.
+  A file is never replaced, and the copy stays available after the program has
+  closed.
+- The last five captures lie in the corner as photos. Click one to open it.
+- Everything can be done from the keyboard. F1 lists the keys.
+
+A click on the program's name opens Preferences: the folder of the captures, the
+mouse pointer in captures, the Colony themes, text size, high contrast, a
+dyslexia-friendly font, reduced motion, and English or French. Preferences also
+show the lines that put Photogenic on the Print key of Hyprland, Sway or niri.
+Photogenic never changes the configuration of your desktop.
+
+`photogenic --version` and `--help` print and exit. A wrong argument exits with
+code 2, a capture that fails without the editor with code 1.
 
 ## Installation
 
@@ -109,9 +131,9 @@ network code and connects to no server.
 
 | Data | Stored or sent | Where, and why |
 |---|---|---|
-| Your captures | stored on this computer | `Pictures/Photogenic` (or the name of that folder in your language), one PNG for each. The file holds the pixels and nothing about you or the program |
+| Your captures | stored on this computer | `Pictures/Photogenic` (or the name of that folder in your language), or the folder you choose, one PNG for each. The photos in the corner are made from these files and kept nowhere. The file holds the pixels and nothing about you or the program |
 | The copied picture | kept in memory | by a small process without a window, which ends when something else is copied. A clipboard history can keep its own copy |
-| Your preferences | stored on this computer | `preferences/preferences.json` in the config folder, written when you change one and read at launch |
+| Your preferences | stored on this computer | `preferences/preferences.json` in the config folder, with the last tool and colour, written when you change one or close the window and read at launch |
 | Log | stored on this computer | `photogenic.log` in the data folder: the version, then warnings and errors from the program and its graphics libraries. Each launch starts the file over |
 
 | Platform | Config folder | Data folder |
