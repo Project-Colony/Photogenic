@@ -1,6 +1,15 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 mod app;
+#[expect(
+    dead_code,
+    unused_imports,
+    reason = "most of it waits for the window of the editor"
+)]
+mod engine;
+#[cfg(all(test, target_os = "linux"))]
+#[path = "../tests/fake_desktop/mod.rs"]
+mod fake_desktop;
 mod i18n;
 mod logging;
 mod preferences;

@@ -8,17 +8,41 @@ license = "GPL-3.0-or-later"
 repository = "https://github.com/Project-Colony/Photogenic"
 
 [dependencies]
-iced = "0.14.0"
+iced = { version = "0.14.0", features = ["advanced"] }
 # The Colony theme, fonts, shared labels, paths and Preferences kit. It is
 # built on iced 0.14, so the two move together.
 colony-ui = "0.1.6"
+# The Pictures folder, whatever its name in the user's language.
+dirs = "7.0.0"
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
+# The local time in the names of the saved files.
+jiff = "1.1.1"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 # Reads the system language on Linux, Windows and macOS for the Automatic
 # language setting.
 sys-locale = "0.3.2"
+# Draws the arrows, rectangles and numbers, in the window and in the file.
+tiny-skia = "0.12.0"
 tracing = "0.1.45"
 tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# Shared memory only: its copy through the graphics card fails on NVIDIA
+# (waycrate/wayshot issue 428).
+libwayshot = { version = "0.10.0", default-features = false }
+notify-rust = "4.19.0"
+wl-clipboard-rs = "0.9.5"
+
+# Windows and macOS keep a copy after the program has closed.
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+arboard = "3.7.0"
+
+# The desktop of the tests: a compositor without a screen.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+wayland-protocols = { version = "0.32.13", features = ["server", "staging", "unstable"] }
+wayland-protocols-wlr = { version = "0.3.12", features = ["server"] }
+wayland-server = "0.31.14"
 
 [profile.release]
 lto = "thin"
