@@ -23,7 +23,7 @@ fn folder() -> Option<PathBuf> {
     }
 }
 
-fn take_in(folder: Option<&Path>) -> Option<CaptureLock> {
+pub fn take_in(folder: Option<&Path>) -> Option<CaptureLock> {
     let file = folder.and_then(|folder| File::create(folder.join("photogenic-capture.lock")).ok());
     let Some(file) = file else {
         return Some(CaptureLock { _file: None });

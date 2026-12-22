@@ -121,12 +121,12 @@ impl Document {
         hit(0.0).or_else(|| hit(reach))
     }
 
-    #[cfg(test)]
+    /// Also true for a step in progress that has changed something.
     pub fn can_undo(&self) -> bool {
-        !self.past.is_empty()
+        let is_changing = |before| before != &self.state;
+        !self.past.is_empty() || self.before.as_ref().is_some_and(is_changing)
     }
 
-    #[cfg(test)]
     pub fn can_redo(&self) -> bool {
         !self.future.is_empty()
     }
@@ -163,9 +163,17 @@ impl Document {
     }
 
     /// To call once a copy or a save of `finished`, a [`Self::snapshot`], has
-    /// worked.
+    /// worked. It can be the one of another picture, shown in the meantime.
     pub fn mark_kept(&mut self, finished: &Self) {
-        self.kept = finished.state.clone();
+        if Arc::ptr_eq(&self.picture, &finished.picture) {
+            self.kept = finished.state.clone();
+        }
+    }
+
+    /// Whether `other`, a [`Self::snapshot`], has the same objects and the same
+    /// crop.
+    pub fn is_same_work(&self, other: &Self) -> bool {
+        self.state == other.state
     }
 
     /// Opens a step: everything until [`Self::commit`] is undone at once.

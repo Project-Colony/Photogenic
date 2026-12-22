@@ -8,7 +8,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
          Without a command, {name} opens a window with the last captures.\n\n\
          Commands:\n\
          \x20 region         Freeze the screen and choose what to capture\n\
-         \x20 window         Capture the window in use (Hyprland)\n\
+         \x20 window         Capture the active window (Hyprland)\n\
          \x20 screen         Capture the screen in use\n\
          \x20 PICTURE        Open a PNG, JPEG or WebP file\n\
          \x20 -              Open the picture sent to standard input\n\n\
@@ -28,13 +28,59 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("copied", "Copied"),
     ("saved_to", "Saved to {path}"),
     (
+        "save_elsewhere",
+        "You can save it elsewhere with Ctrl+Shift+S.",
+    ),
+    (
+        "still_finishing",
+        "The picture is still being copied or saved. Close again to leave without waiting.",
+    ),
+    (
+        "menu_exists",
+        "Right click on the picture: undo, close, and the list of the keys.",
+    ),
+    (
         "finish_failed",
         "The picture could not be finished. Nothing is lost: try again, or save it under another name.",
     ),
     (
         "folder_unreachable",
-        "The folder {path} cannot be opened: {reason}",
+        "The folder {path} cannot be opened. {reason}",
     ),
+    (
+        "folder_not_shown",
+        "No program could show the folder {path}. Open it from your file manager.",
+    ),
+    (
+        "cause_full",
+        "The disk is full. Make some room, then try again.",
+    ),
+    (
+        "cause_refused",
+        "You are not allowed to use this place. Choose another one, or change its permissions.",
+    ),
+    (
+        "cause_read_only",
+        "This disk can only be read. Choose another place.",
+    ),
+    (
+        "cause_missing",
+        "It is no longer there. Check that its disk is connected.",
+    ),
+    (
+        "cause_not_a_folder",
+        "A file has the name of the folder. Rename it, or choose another place.",
+    ),
+    (
+        "cause_name",
+        "The name is too long, or has a character that is not accepted. Choose another one.",
+    ),
+    (
+        "cause_unknown",
+        "The system gave no usual reason. The details are in the log, see Preferences, About.",
+    ),
+    ("keys_are_there", "F1: all the keys"),
+    ("photo_open", "Open"),
     // Keys, as they are written on a keyboard
     ("key_enter", "Enter"),
     ("key_escape", "Esc"),
@@ -45,6 +91,9 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("key_arrows", "Arrow keys"),
     ("key_wheel", "wheel"),
     ("key_middle", "Middle button"),
+    ("key_right_click", "Right click"),
+    ("key_plus_minus", "plus, minus"),
+    ("key_f1", "F1"),
     ("key_thickness", "Shift+Page Up/Down"),
     ("key_comma", ","),
     ("key_zero", "0"),
@@ -54,6 +103,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("key_o", "O"),
     ("key_s", "S"),
     ("key_v", "V"),
+    ("key_w", "W"),
     ("key_z", "Z"),
     // The bar
     ("tool_move", "Move"),
@@ -63,10 +113,11 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("tool_number", "Number"),
     ("tool_mask", "Mask"),
     ("tool_crop", "Crop"),
+    ("text_ends", "Esc or a click beside it to finish"),
     ("colours", "Colour and thickness"),
     (
         "colours_more",
-        "press again for the others and the thickness",
+        "in use. Click for the other colours and the thickness",
     ),
     ("thickness_fine", "Fine"),
     ("thickness_medium", "Medium"),
@@ -76,8 +127,9 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "Copy, save and close. Right click for more",
     ),
     ("done_copies", "Copy and close. Right click for more"),
-    ("ending_copy", "Copy only"),
-    ("ending_save", "Save only"),
+    ("done_keeps_the_crop", "Keep this crop, then go on"),
+    ("ending_copy", "Copy without closing"),
+    ("ending_save", "Save without closing"),
     ("ending_save_as", "Save as..."),
     // Choosing a region
     ("choice_drag", "Drag"),
@@ -89,7 +141,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("choice_cancel", "cancel"),
     (
         "choice_no_window",
-        "There is no window in use on this screen. Choose what to capture.",
+        "There is no active window on this screen. Choose what to capture.",
     ),
     (
         "choice_unknown_windows",
@@ -106,45 +158,83 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "What you have drawn is neither copied nor saved.",
     ),
     ("question_copy_and_save", "Copy and save"),
+    ("question_copy_save_close", "Copy, save and close"),
+    ("question_copy_close", "Copy and close"),
     ("question_copy", "Copy"),
-    ("question_close_anyway", "Close"),
-    ("question_replace_anyway", "Open"),
+    ("question_close_anyway", "Close without keeping"),
+    ("question_replace_anyway", "Open without keeping"),
     ("question_back", "Keep drawing"),
     // Help
     ("help_title", "Keys"),
+    ("help_draw", "Drawing"),
+    ("help_end", "Finishing"),
+    ("help_view", "View"),
+    ("help_program", "Window"),
+    ("help_choice", "Choosing what to capture"),
+    ("help_menu", "the menu: undo, delete, close"),
+    ("help_close", "close"),
+    ("help_keys", "the keys"),
+    ("help_zoom_middle", "larger, smaller"),
+    ("help_choice_arrows", "show and move a pointer"),
+    (
+        "help_choice_space",
+        "set a corner of the region, then the other",
+    ),
+    ("help_choice_tab", "the next window"),
+    ("menu_undo", "Undo"),
+    ("menu_redo", "Redo"),
+    ("menu_delete", "Delete"),
     ("help_tools", "the tools, in the order of the bar"),
     ("help_done", "done: copy, save and close"),
-    ("help_copy", "copy and stay"),
-    ("help_save", "save and stay"),
+    ("help_copy", "copy without closing"),
+    ("help_save", "save without closing"),
     ("help_save_as", "save under a name"),
     ("help_undo", "undo, without limit"),
     ("help_redo", "redo"),
-    ("help_arrows", "move what is selected, or the pointer"),
-    ("help_space", "press and release at the pointer"),
+    (
+        "help_arrows",
+        "move what is selected, or show and move a pointer",
+    ),
+    ("help_space", "click where the keyboard pointer is"),
     ("help_delete", "delete what is selected"),
     ("help_shift", "straight arrow, square, faster arrow keys"),
     ("help_thickness", "thicker, finer"),
     ("help_zoom", "zoom at the pointer"),
     ("help_fit", "whole picture, real size"),
     ("help_pan", "move a large picture"),
-    ("help_hide", "hold to see only the picture"),
-    ("help_open", "open or paste a picture"),
+    (
+        "help_hide",
+        "hold to see only the picture, and to draw anywhere",
+    ),
     ("help_tab", "go to the next button"),
     ("help_escape", "end a text, deselect, close"),
-    ("help_full", "cover the screen or not"),
+    ("help_full", "full screen on or off"),
     // The window without a picture
-    ("home_capture", "Capture the screen"),
+    ("home_capture", "Take a capture"),
     ("home_open", "Open a picture"),
     ("home_paste", "Paste a picture"),
-    ("welcome_title", "Put Photogenic on the Print key"),
+    ("welcome_title", "Put Photogenic on the Print Screen key"),
     (
         "welcome_detail",
-        "Add these lines to the configuration of your desktop. Photogenic does not change it by itself.",
+        "Paste these lines at the end of {path}, then press Print Screen. Photogenic does not change this file by itself.",
+    ),
+    (
+        "welcome_detail_sway",
+        "Paste this at the end of {path}, reload Sway, then press Print Screen. Photogenic does not change this file by itself.",
+    ),
+    (
+        "welcome_detail_niri",
+        "Paste this into the binds block of {path}, in place of what starts with Print, then press Print Screen. Photogenic does not change this file by itself.",
+    ),
+    (
+        "welcome_detail_other",
+        "In the keyboard shortcuts of your desktop, give this command to the Print Screen key.",
     ),
     ("welcome_close", "Later"),
+    ("welcome_done", "Done"),
     ("welcome_others", "Other keys"),
-    ("home_no_photos", "Your captures will lie here"),
-    ("welcome_link", "Put Photogenic on the Print key"),
+    ("home_no_photos", "Your captures will appear here"),
+    ("welcome_link", "Put Photogenic on the Print Screen key"),
     ("shortcuts_copy", "Copy these lines"),
     ("shortcuts_copied", "Lines copied"),
     // The dialogs of the system
@@ -156,13 +246,13 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("preferences_cat_captures", "Captures"),
     ("captures_desc", "What is captured, and where the files go."),
     ("folder_title", "Folder"),
-    ("folder_pick", "Choose another"),
-    ("folder_show", "Open it"),
-    ("folder_usual", "Back to the usual one"),
+    ("folder_pick", "Choose another folder"),
+    ("folder_show", "Open this folder"),
+    ("folder_usual", "Usual folder"),
     ("captures_keep", "Save a file of each capture"),
     (
         "captures_keep_desc",
-        "Done copies the picture and writes a new PNG file. Without this, it only copies.",
+        "The Done button copies the picture and makes a PNG file. Otherwise it only copies.",
     ),
     ("captures_pointer", "Show the mouse pointer in captures"),
     (
@@ -182,9 +272,12 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("shortcuts_capture", "Capture keys"),
     (
         "shortcuts_capture_desc",
-        "Print captures a region. With Shift the region is copied without the editor, with Alt it is the window in use, with Ctrl the whole screen. Add the lines to the configuration of your desktop.",
+        "Print Screen captures a region. With Shift the region is copied without the editor, with Ctrl it is the whole screen.",
     ),
-    ("shortcuts_editor", "In the editor"),
+    (
+        "shortcuts_capture_window",
+        "With Alt, it is the active window.",
+    ),
     // Preferences, beyond the shared Colony labels
     ("preferences_section_language", "Language"),
     (
@@ -214,19 +307,19 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "preferences_save_failed",
-        "Cannot save preferences: {error}",
+        "The preferences could not be saved. {reason}",
     ),
     (
         "preferences_load_failed",
-        "Cannot read the saved preferences, so the defaults are in use: {error}",
+        "The saved preferences cannot be read, so the usual ones are in use. Your file stays as it is until you change something here.",
     ),
     // Colours
     ("colour_white", "White"),
     // Opening a picture
-    ("open_unreadable", "This picture cannot be read: {reason}"),
+    ("open_unreadable", "This picture cannot be read. {reason}"),
     (
         "open_nothing_piped",
-        "No picture came through standard input. Send one, for example: grim - | photogenic -",
+        "No picture came through standard input. Send one, for example: grim - | {program} -",
     ),
     (
         "open_too_large",
@@ -259,7 +352,11 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "capture_refused",
-        "The desktop refused the capture: {reason}",
+        "The desktop refused the capture. Try again. The details are in the log, see Preferences, About.",
+    ),
+    (
+        "capture_no_start",
+        "The capture could not start. Launch Photogenic again from your menu, then try again.",
     ),
     // Copying, pasting and saving
     (
@@ -270,7 +367,10 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "copy_timed_out",
         "The picture could not be copied: the desktop did not answer.",
     ),
-    ("copy_failed", "The picture could not be copied: {reason}"),
+    (
+        "copy_failed",
+        "The picture could not be copied. Try again, or save it.",
+    ),
     (
         "paste_no_picture",
         "There is no picture to paste. Copy a picture, or a picture file, first.",
@@ -283,20 +383,23 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "paste_timed_out",
         "The program that holds the copied picture did not answer.",
     ),
-    ("paste_failed", "The picture could not be pasted: {reason}"),
+    (
+        "paste_failed",
+        "The picture could not be pasted. Copy it again, or save it as a file and open that.",
+    ),
     (
         "save_failed",
-        "The picture could not be saved to {path}: {reason}",
+        "The picture could not be saved to {path}. {reason}",
     ),
     // Captures without the editor
     ("quick_done", "Copied, and saved to {path}"),
     (
         "quick_no_window",
-        "There is no window in use on the screen. To capture the whole screen: photogenic screen --copy",
+        "There is no active window on the screen. To capture the whole screen: {command}",
     ),
     (
         "quick_unknown_windows",
-        "This desktop does not say where its windows are, so a window cannot be captured. It works on Hyprland. To capture the whole screen: photogenic screen --copy",
+        "This desktop does not say where its windows are, so a window cannot be captured. It works on Hyprland. To capture the whole screen: {command}",
     ),
     (
         "save_no_folder",

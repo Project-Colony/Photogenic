@@ -271,6 +271,7 @@ pub fn prefs(folder: &Folder) -> Prefs {
             ..Captures::default()
         },
         welcomed: true,
+        knows_menu: true,
         ..Prefs::default()
     }
 }
@@ -630,7 +631,8 @@ fn the_name_opens_preferences_and_a_change_is_saved_at_once() {
         bench.click(120.0, 50.0);
         assert!(bench.app.page.is_some());
         bench.update(Message::Preference(Change::HighContrast(true)));
-        assert_eq!(preferences::load(&path).unwrap(), bench.app.prefs);
+        let saved = preferences::load(&path).unwrap();
+        assert_eq!(saved.standard, bench.app.prefs.standard);
         bench.named(Named::Escape);
         assert!(bench.app.page.is_none());
         assert!(bench.app.desk().is_some(), "the picture is still there");
@@ -664,5 +666,384 @@ fn the_picture_can_be_enlarged_and_moved() {
         assert!(view(&bench).zoom() > 1.5, "a digit without Ctrl is a tool");
         bench.update(Message::Act(Action::Fit));
         assert_eq!(view(&bench).zoom(), 1.0);
+    });
+}
+
+fn arrow(bench: &mut Bench) {
+    bench.drag(&[(300.0, 200.0), (380.0, 260.0), (460.0, 280.0)]);
+}
+
+fn asks_about_work(bench: &Bench) -> bool {
+    matches!(bench.app.sheet, Some(Sheet::Question(_))) && !bench.has_ended
+}
+
+/// A caret that blinks is an object too, and must not hide the others.
+#[test]
+fn an_open_text_without_a_letter_does_not_hide_the_work() {
+    with_globals(|| {
+        let folder = Folder::new("app-caret-close");
+        let mut bench = editing(&folder);
+        bench.tool(Tool::Text);
+        bench.click(300.0, 420.0);
+        bench.command("w");
+        assert!(bench.has_ended, "an empty text alone is no work");
+
+        let mut bench = editing(&folder);
+        arrow(&mut bench);
+        bench.tool(Tool::Text);
+        bench.click(700.0, 300.0);
+        bench.command("w");
+        assert!(asks_about_work(&bench));
+        assert_eq!(bench.objects().len(), 1);
+    });
+}
+
+#[test]
+fn a_picture_that_arrives_late_does_not_replace_new_work() {
+    with_globals(|| {
+        let folder = Folder::new("app-late");
+        let path = folder.0.join("small.png");
+        blank(300, 200).save(&path).unwrap();
+        let is_small = |bench: &Bench| {
+            let desk = bench.app.desk().unwrap();
+            desk.editor.document().frame() == Frame::new(0, 0, 300, 200)
+        };
+
+        let mut bench = editing(&folder);
+        let on_its_way = bench.app.update(Message::OpenPhoto(path.clone()));
+        arrow(&mut bench);
+        bench.run(on_its_way);
+        assert!(asks_about_work(&bench));
+        assert_eq!(bench.objects().len(), 1);
+
+        // Who has agreed to lose the work is not asked again.
+        let mut bench = editing(&folder);
+        arrow(&mut bench);
+        bench.update(Message::OpenPhoto(path.clone()));
+        assert!(asks_about_work(&bench));
+        bench.update(Message::Discard(After::Open(path.clone())));
+        assert!(is_small(&bench));
+
+        // But only for what was there to be lost.
+        let mut bench = editing(&folder);
+        arrow(&mut bench);
+        let on_its_way = bench
+            .app
+            .update(Message::Discard(After::Open(path.clone())));
+        bench.tool(Tool::Number);
+        bench.click(700.0, 300.0);
+        bench.run(on_its_way);
+        assert!(asks_about_work(&bench));
+
+        // Of two pictures, the last one asked for wins, not the slowest.
+        let other = folder.0.join("other.png");
+        blank(50, 40).save(&other).unwrap();
+        let mut bench = editing(&folder);
+        let slow = bench.app.update(Message::OpenPhoto(other));
+        bench.update(Message::OpenPhoto(path));
+        bench.run(slow);
+        assert!(is_small(&bench));
+    });
+}
+
+#[test]
+fn the_window_waits_for_a_file_that_is_being_written() {
+    with_globals(|| {
+        let folder = Folder::new("app-wait");
+        let mut bench = editing(&folder);
+        let writing = bench.app.update(Message::Finish(Way::Save, After::Stay));
+        bench.named(Named::Escape);
+        assert!(!bench.has_ended, "the thread would end with the program");
+        assert!(bench.app.leaving.is_some());
+        bench.run(writing);
+        assert!(bench.has_ended);
+        assert_eq!(std::fs::read_dir(&folder.0).unwrap().count(), 1);
+    });
+}
+
+#[test]
+fn a_disk_that_hangs_does_not_hold_the_window_for_ever() {
+    with_globals(|| {
+        let folder = Folder::new("app-hang");
+        let mut bench = editing(&folder);
+        let writing = bench.app.update(Message::Finish(Way::Save, After::Stay));
+        bench.command("w");
+        bench.command("w");
+        assert!(!bench.has_ended && bench.app.notice.is_none(), "too early");
+        bench.frame(Duration::from_secs(5));
+        bench.command("w");
+        assert!(!bench.has_ended && bench.app.notice.is_some(), "told first");
+        bench.command("w");
+        assert!(bench.has_ended);
+        // Not in a folder that the end of the test has removed.
+        bench.run(writing);
+    });
+}
+
+#[test]
+fn a_file_that_fails_brings_the_picture_back_and_says_what_worked() {
+    with_globals(|| {
+        let folder = Folder::new("app-half");
+        let mut bench = editing(&folder);
+        arrow(&mut bench);
+        let snapshot = bench.app.desk().unwrap().editor.document().snapshot();
+        // As after Enter, without a copy for real.
+        (bench.app.finishing, bench.app.leaving) = (1, Some(After::Close));
+        let error = crate::engine::finish::SaveError {
+            path: folder.0.clone(),
+            kind: std::io::ErrorKind::StorageFull,
+        };
+        let finished = Finished {
+            copied: Some(Ok(())),
+            saved: Some(Err(error)),
+        };
+        bench.update(Message::Finished(Arc::new(snapshot), Some(finished)));
+        assert!(!bench.has_ended && bench.app.leaving.is_none());
+        let notice = &bench.app.notice.as_ref().unwrap().text;
+        for word in ["disk is full", "Ctrl+Shift+S", "Copied"] {
+            assert!(notice.contains(word), "{notice}");
+        }
+    });
+}
+
+/// The rest of the screen comes back into view with the crop tool: the crop
+/// has to follow the hand, not the view.
+#[test]
+fn a_corner_of_a_region_moves_only_as_far_as_the_pointer() {
+    with_globals(|| {
+        let folder = Folder::new("app-region-corner");
+        let mut bench = choosing(&folder, false);
+        bench.drag(&[(200.0, 100.0), (300.0, 200.0), (500.0, 250.0)]);
+        bench.settle();
+        let shown = bench.app.motion.corners.target();
+        let corner = (shown.x + shown.width, shown.y + shown.height);
+        bench.drag(&[corner, (corner.0 + 1.0, corner.1)]);
+        let desk = bench.app.desk().unwrap();
+        assert_eq!(desk.editor.tool(), Tool::Crop);
+        let visible = desk.editor.document().visible();
+        assert_eq!((visible.x, visible.y), (200, 100));
+        assert!(visible.width.abs_diff(300) <= 2, "{visible:?}");
+        assert!(visible.height.abs_diff(150) <= 1, "{visible:?}");
+    });
+}
+
+#[test]
+fn the_capture_keys_work_again_as_soon_as_nothing_is_left_to_choose() {
+    with_globals(|| {
+        let folder = Folder::new("app-lock");
+        let lock = || crate::capture_lock::take_in(Some(&folder.0));
+        for start in [Start::Screen, Start::Window] {
+            let mut app = App::new(prefs(&folder));
+            app.lock = lock();
+            assert!(lock().is_none());
+            drop(app.begin(start(Ok(frozen(blank(1160, 560), &[TERMINAL])))));
+            assert!(app.desk().is_some());
+            assert!(lock().is_some(), "the editor holds nothing");
+        }
+    });
+}
+
+#[test]
+fn closing_leaves_the_preferences_of_others_and_a_broken_file_alone() {
+    with_globals(|| {
+        let folder = Folder::new("app-preferences-close");
+        let path = folder.0.join("preferences.json");
+        let window = |tool: Option<Tool>| {
+            let mut app = App::new(preferences::load(&path).unwrap_or_default());
+            app.prefs.knows_menu = true;
+            app.prefs_path = Some(path.clone());
+            app.show(Document::new(blank(1160, 560), 1.0));
+            let mut bench = Bench::new(app);
+            if let Some(tool) = tool {
+                bench.tool(tool);
+            }
+            bench
+        };
+
+        let broken = r#"{"captures": {"folder": "/mnt/Captures"},}"#;
+        std::fs::write(&path, broken).unwrap();
+        for tool in [None, Some(Tool::Mask)] {
+            let mut bench = window(tool);
+            bench.command("w");
+            assert!(bench.has_ended);
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), broken);
+        }
+
+        std::fs::remove_file(&path).unwrap();
+        let mut first = window(Some(Tool::Mask));
+        let mut second = window(None);
+        let captures = Captures {
+            with_pointer: true,
+            ..Captures::default()
+        };
+        second.update(Message::Captures(captures.clone()));
+        second.command("w");
+        first.command("w");
+        let saved = preferences::load(&path).unwrap();
+        assert_eq!((saved.captures, saved.tool), (captures, Tool::Mask));
+    });
+}
+
+#[test]
+fn enter_ends_a_crop_first_and_then_the_work() {
+    with_globals(|| {
+        let folder = Folder::new("app-crop-enter");
+        let mut bench = editing(&folder);
+        bench.tool(Tool::Rectangle);
+        bench.tool(Tool::Crop);
+        bench.drag(&[(150.0, 90.0), (500.0, 300.0), (900.0, 430.0)]);
+        bench.named(Named::Enter);
+        let desk = bench.app.desk().unwrap();
+        assert_eq!(desk.editor.tool(), Tool::Rectangle);
+        assert_eq!(
+            desk.editor.document().visible(),
+            Frame::new(150, 90, 750, 340)
+        );
+        assert!(bench.app.leaving.is_none() && bench.app.notice.is_none());
+        assert_eq!(std::fs::read_dir(&folder.0).unwrap().count(), 0);
+
+        // With nothing cut, Enter does what it always does.
+        bench.tool(Tool::Crop);
+        assert!(!bench.app.desk().unwrap().editor.has_new_crop());
+    });
+}
+
+#[test]
+fn a_right_click_opens_a_menu_that_undoes_deletes_and_closes() {
+    with_globals(|| {
+        let folder = Folder::new("app-menu");
+        let mut bench = editing(&folder);
+        arrow(&mut bench);
+        bench.named(Named::Escape);
+        let ask = |bench: &mut Bench| {
+            // On the arrow.
+            bench.point_at(460.0, 280.0);
+            bench.button(mouse::Button::Right, true);
+            bench.button(mouse::Button::Right, false);
+            assert!(matches!(bench.app.sheet, Some(Sheet::Menu(_))));
+        };
+        // The lines are under the pointer, one after the other.
+        let line = |bench: &mut Bench, index: u8| {
+            bench.click(540.0, 306.0 + 35.0 * f32::from(index));
+            assert!(!matches!(bench.app.sheet, Some(Sheet::Menu(_))));
+        };
+        ask(&mut bench);
+        line(&mut bench, 2);
+        assert!(bench.objects().is_empty(), "deleted");
+        ask(&mut bench);
+        line(&mut bench, 0);
+        assert_eq!(bench.objects().len(), 1, "undone");
+        ask(&mut bench);
+        line(&mut bench, 1);
+        assert!(bench.objects().is_empty(), "redone");
+        bench.command("z");
+        ask(&mut bench);
+        line(&mut bench, 4);
+        assert!(asks_about_work(&bench));
+    });
+}
+
+#[test]
+fn the_first_picture_says_once_where_undo_and_help_are() {
+    with_globals(|| {
+        let folder = Folder::new("app-greeting");
+        let mut app = App::new(prefs(&folder));
+        app.prefs.knows_menu = false;
+        app.show(Document::new(blank(1160, 560), 1.0));
+        let mut bench = Bench::new(app);
+        let said = bench.app.notice.as_ref().unwrap();
+        assert_eq!(said.text, t("menu_exists"));
+        bench.update(Message::DismissNotice);
+        assert!(bench.app.notice.is_none());
+    });
+}
+
+#[test]
+fn a_text_that_reaches_the_edge_of_the_picture_moves_back() {
+    with_globals(|| {
+        let folder = Folder::new("app-text-edge");
+        let mut bench = editing(&folder);
+        bench.tool(Tool::Text);
+        bench.click(1000.0, 550.0);
+        bench.write("a longer sentence");
+        bench.named(Named::Enter);
+        bench.write("two");
+        let end = |bench: &Bench| {
+            let bounds = bench.objects()[0].bounds(1.0);
+            (bounds.x + bounds.width, bounds.y + bounds.height)
+        };
+        let (right, bottom) = end(&bench);
+        assert!(right <= 1160.5 && bottom <= 560.5, "{right} {bottom}");
+        let caret = bench.app.desk().unwrap().typing().unwrap().caret;
+        assert!(caret.x < 1160.0 && caret.y + caret.height <= 560.5);
+    });
+}
+
+fn with_photos(folder: &Folder, mut app: App) -> Bench {
+    for index in 0..5 {
+        let path = folder.0.join(format!("{index}.png"));
+        blank(300, 180).save(path).unwrap();
+    }
+    app.window = Size::new(1160.0, 560.0);
+    let mut bench = Bench::new(app);
+    let load = bench.app.load_photos(false);
+    bench.run(load);
+    assert_eq!(bench.app.photos.len(), 5);
+    bench
+}
+
+/// The photos spread along the bottom, and never take a click meant for one of
+/// the three buttons.
+#[test]
+fn the_photos_leave_the_buttons_of_the_first_screen_alone() {
+    if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        // It would paste for real.
+        return;
+    }
+    with_globals(|| {
+        let folder = Folder::new("app-home-photos");
+        let mut bench = with_photos(&folder, App::new(prefs(&folder)));
+        bench.point_at(1040.0, 440.0);
+        bench.settle();
+        bench.settle();
+        // On the way to "Paste", at the middle of its disc.
+        for (x, y) in [(960.0, 340.0), (764.0, 300.0)] {
+            bench.point_at(x, y);
+        }
+        bench.button(mouse::Button::Left, true);
+        let pasting = bench.app.openings;
+        bench.button(mouse::Button::Left, false);
+        assert_eq!(bench.app.openings, pasting + 1);
+        assert!(bench.app.desk().is_none(), "no photo was opened");
+
+        // A photo at the far end of the row does open.
+        let mut bench = with_photos(&folder, App::new(prefs(&folder)));
+        bench.point_at(1040.0, 440.0);
+        bench.settle();
+        bench.settle();
+        bench.click(350.0, 470.0);
+        assert!(bench.app.desk().is_some());
+    });
+}
+
+#[test]
+fn a_drag_that_starts_on_a_photo_draws_on_the_picture() {
+    with_globals(|| {
+        let folder = Folder::new("app-photo-drag");
+        let mut app = App::new(prefs(&folder));
+        app.show(Document::new(blank(1160, 560), 1.0));
+        let mut bench = with_photos(&folder, app);
+        bench.tool(Tool::Rectangle);
+        bench.drag(&[(1040.0, 440.0), (1000.0, 400.0), (800.0, 250.0)]);
+        let Shape::Rectangle(area) = bench.objects()[0].shape else {
+            panic!("a rectangle");
+        };
+        assert_eq!(area.size(), Size::new(240.0, 190.0));
+        assert!(bench.app.opening.is_none());
+        bench.named(Named::Escape);
+        bench.command("z");
+        bench.click(1040.0, 440.0);
+        let shown = bench.app.desk().unwrap().editor.document().frame();
+        assert_eq!(shown, Frame::new(0, 0, 300, 180), "a click still opens it");
     });
 }

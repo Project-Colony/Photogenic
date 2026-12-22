@@ -1,17 +1,18 @@
 //! The Preferences page: the categories of the Colony kit, then the captures
 //! and the keys.
 
-use super::panels::keys;
-use crate::app::{App, Message, PAGE, Page};
+use super::panels::keys_of_the_editor;
+use super::places::Places;
+use crate::app;
+use crate::app::{App, Label, Message, PAGE, Page};
 use crate::i18n::{t, t_with};
 use crate::logging;
 use crate::preferences::{Captures, Language};
 use crate::ui::look::{mix, typography};
 use crate::ui::reach::Reach;
 use crate::ui::{Look, Press, Status, glass};
-use crate::{NAME, app};
 use colony_ui::Typography;
-use colony_ui::theme::Palette;
+use colony_ui::theme::{Palette, contrast_on};
 use colony_ui::widgets::{self, ABOUT_CATEGORY, PreferencesView, STANDARD_CATEGORIES};
 use iced::alignment::Vertical;
 use iced::widget::canvas::{Frame, Path};
@@ -19,7 +20,7 @@ use iced::widget::{Column, Row, column, container, row, scrollable, space, text}
 use iced::{Element, Length, Padding, Point, Size, border};
 use std::path::PathBuf;
 
-const LANGUAGE_SECTION: &str = "language";
+pub const LANGUAGE_SECTION: &str = "language";
 
 /// The program's own categories, after the ones of the kit.
 const CAPTURES_CATEGORY: usize = 3;
@@ -28,6 +29,12 @@ pub const KEYS_CATEGORY: usize = 4;
 pub fn view<'a>(app: &'a App, look: &Look) -> Element<'a, Message> {
     static CLOSED: std::sync::LazyLock<Page> = std::sync::LazyLock::new(Page::default);
     let page = app.page.as_ref().unwrap_or(&CLOSED);
+    let places = Places::new(app.window, look);
+    let label = Label {
+        ink: look.heading,
+        on_glass: false,
+    };
+    let name = super::name(look, label, 1.0, true);
     // The page has the sizes of the kit, whatever the window.
     let typo = typography();
     let look = Look { typo, ..*look };
@@ -80,26 +87,50 @@ pub fn view<'a>(app: &'a App, look: &Look) -> Element<'a, Message> {
         row![Reach::new(categories, &look), content].into()
     };
 
-    // The name stays where it was: it closes the page too.
-    let name = widgets::identity_button(&typo, NAME, 22, true, Message::TogglePreferences);
     let header = widgets::preferences_header(&typo, Message::TogglePreferences);
-    let mut page = column![
-        Reach::new(container(name).width(Length::Shrink), &look),
-        Reach::new(header, &look),
-        body
-    ]
-    .spacing(16)
-    .padding(if is_narrow { [16, 18] } else { [24, 34] })
-    .max_width(1240)
-    .height(Length::Fill);
+    let mut page = column![Reach::new(header, &look), body]
+        .spacing(16)
+        .max_width(1240)
+        .height(Length::Fill);
     if let Some(notice) = &app.notice {
-        page = page.push(widgets::toast(&typo, &notice.text, Message::DismissNotice));
+        page = page.push(if notice.is_problem {
+            problem(&look, &notice.text)
+        } else {
+            widgets::toast(&typo, &notice.text, Message::DismissNotice)
+        });
     }
+    // The name stays where it was: it closes the page too. The page is under
+    // it, from the same side.
+    let name = container(name)
+        .padding(Padding::ZERO.left((places.header_side - look.px(10.0)).max(0.0)))
+        .height(places.header * 2.0)
+        .align_y(Vertical::Center);
+    let side = if is_narrow { 18.0 } else { places.header_side };
+    let page = container(page).padding(Padding::ZERO.horizontal(side).bottom(18.0));
     let ground = look.ground;
-    container(page)
-        .center_x(Length::Fill)
+    container(column![name, page])
+        .width(Length::Fill)
         .height(Length::Fill)
         .style(move |_theme| container::background(ground))
+        .into()
+}
+
+/// The toast of the kit is for what went well.
+fn problem<'a>(look: &Look, words: &str) -> Element<'a, Message> {
+    let ink = look.error;
+    let line = row![
+        glass::words(look, words, 13.0, ink).width(Length::Fill),
+        glass::cross(look, ink, Message::DismissNotice),
+    ]
+    .spacing(12)
+    .align_y(Vertical::Center);
+    container(line)
+        .padding([8, 16])
+        .style(move |_theme| container::Style {
+            background: Some(ink.scale_alpha(0.08).into()),
+            border: border::rounded(8).color(ink).width(1),
+            ..container::Style::default()
+        })
         .into()
 }
 
@@ -111,7 +142,8 @@ fn category<'a>(
 ) -> Element<'a, Message> {
     let look = *look;
     let (fill, ink) = if is_chosen {
-        (look.accent, look.accent_ink)
+        // The ink of the same list in a wide window.
+        (look.accent, contrast_on(look.accent))
     } else {
         (mix(look.ground, look.accent, 0.1), look.heading)
     };
@@ -216,7 +248,9 @@ fn captures<'a>(app: &App, look: &Look) -> Element<'a, Message> {
     .into()
 }
 
-/// A setting that is on or off. The whole line can be pressed.
+/// A setting that is on or off, drawn like the one of the kit, whose switch is
+/// crushed by a long description in a narrow window. The whole line can be
+/// pressed.
 fn switch<'a>(
     look: &Look,
     title: &str,
@@ -224,52 +258,49 @@ fn switch<'a>(
     is_on: bool,
     message: Message,
 ) -> Element<'a, Message> {
-    let track = Size::new(look.px(38.0), look.px(22.0));
+    let track = Size::new(34.0, 18.0);
     let words = column![
-        glass::words(look, title, 13.0, look.heading),
-        glass::words(look, detail, 12.0, look.muted),
+        glass::words(look, title, 13.0, Palette::TEXT_PRIMARY()),
+        glass::words(look, detail, 11.0, look.muted),
     ]
-    .spacing(3)
+    .spacing(2)
     .width(Length::Fill);
     let line = row![words, space().width(track.width)]
-        .spacing(16)
+        .spacing(10)
         .align_y(Vertical::Center);
     let look = *look;
     Press::new(line, move |frame: &mut Frame, status: Status| {
-        let hover = mix(look.ground, look.accent, 0.1 * status.hover);
-        let area = Path::rounded_rectangle(Point::ORIGIN, frame.size(), border::radius(9));
+        let area = Path::rounded_rectangle(Point::ORIGIN, frame.size(), border::radius(6));
+        let hover = Palette::BG_CARD_HOVER().scale_alpha(status.hover);
         frame.fill(&area, hover);
         let at = Point::new(
-            frame.width() - track.width - 10.0,
+            frame.width() - track.width - 4.0,
             (frame.height() - track.height) / 2.0,
         );
         let fill = if is_on {
             look.accent
         } else {
-            mix(look.ground, look.muted, 0.55)
+            Palette::BG_CARD_HOVER()
         };
         let radius = track.height / 2.0;
         frame.fill(&Path::rounded_rectangle(at, track, radius.into()), fill);
-        let x = if is_on {
-            at.x + track.width - radius
-        } else {
-            at.x + radius
-        };
-        let knob = Path::circle(Point::new(x, at.y + radius), radius - 3.0);
-        frame.fill(&knob, if is_on { look.accent_ink } else { look.ground });
+        let x = at.x + if is_on { track.width - radius } else { radius };
+        let knob = Path::circle(Point::new(x, at.y + radius), radius - 2.0);
+        frame.fill(&knob, Palette::TEXT_PRIMARY());
         if status.focused {
-            glass::ring(frame, look.heading, 9.0);
+            glass::ring(frame, look.heading, 6.0);
         }
     })
     .width(Length::Fill)
-    .padding([9, 10])
+    .padding([6, 4])
     .on_press(message)
     .into()
 }
 
 fn shortcuts_page<'a>(app: &App, look: &Look) -> Element<'a, Message> {
+    let shortcuts = app.shortcuts();
     let lines = container(
-        text(app.shortcuts.clone())
+        text(shortcuts.clone())
             .size(look.sz(12.0))
             .font(look.typo.regular)
             .color(look.heading),
@@ -281,34 +312,47 @@ fn shortcuts_page<'a>(app: &App, look: &Look) -> Element<'a, Message> {
         border: border::rounded(8),
         ..container::Style::default()
     });
-    let copy = super::home::quiet(look, t("shortcuts_copy"))
-        .on_press(Message::CopyShortcuts(app.shortcuts.clone()));
-    let keys = keys().into_iter().map(|(key, does)| {
-        row![
-            glass::words(look, key, 13.0, look.heading).width(look.px(170.0)),
-            glass::words(look, t(does), 13.0, look.muted).width(Length::Fill),
-        ]
-        .spacing(10)
-        .into()
-    });
-    widgets::category_heading(&look.typo, t("preferences_cat_keys"), t("shortcuts_desc"))
-        .push(glass::bold(
-            look,
-            t("shortcuts_capture"),
-            13.0,
-            look.heading,
-        ))
-        .push(glass::words(
-            look,
-            t("shortcuts_capture_desc"),
-            12.0,
-            look.muted,
-        ))
-        .push(lines)
-        .push(copy)
-        .push(space().height(12))
-        .push(glass::bold(look, t("shortcuts_editor"), 13.0, look.heading))
-        .push(Column::with_children(keys).spacing(8))
+    let copy = super::home::quiet(
+        look,
+        t(if app.has_copied_lines {
+            "shortcuts_copied"
+        } else {
+            "shortcuts_copy"
+        }),
+    )
+    .on_press(Message::CopyShortcuts(shortcuts));
+    let sentence = |words: String| glass::words(look, words, 12.0, look.muted);
+    let title = |key| glass::bold(look, t(key), 13.0, look.heading);
+    let page =
+        widgets::category_heading(&look.typo, t("preferences_cat_keys"), t("shortcuts_desc"))
+            .push(title("shortcuts_capture"));
+    let page = if let Some(never) = &app.cannot_capture {
+        page.push(sentence(never.message()))
+    } else {
+        let mut what = t("shortcuts_capture_desc").to_string();
+        if app.desktop.knows_windows() {
+            what = format!("{what} {}", t("shortcuts_capture_window"));
+        }
+        page.push(sentence(what))
+            .push(sentence(super::home::where_to_paste(app.desktop)))
+            .push(lines)
+            .push(copy)
+    };
+    keys_of_the_editor()
+        .into_iter()
+        .fold(page, |page, keys| {
+            let lines = keys.lines.into_iter().map(|(key, does)| {
+                row![
+                    glass::words(look, key, 13.0, look.heading).width(look.px(170.0)),
+                    glass::words(look, t(does), 13.0, look.muted).width(Length::Fill),
+                ]
+                .spacing(10)
+                .into()
+            });
+            page.push(space().height(10))
+                .push(title(keys.title))
+                .push(Column::with_children(lines).spacing(8))
+        })
         .into()
 }
 

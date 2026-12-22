@@ -10,8 +10,8 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
          Sans commande, {name} ouvre une fenêtre avec les dernières captures.\n\n\
          Commandes\u{a0}:\n\
          \x20 region         Fige l’écran et laisse choisir ce qu’il faut capturer\n\
-         \x20 window         Capture la fenêtre utilisée (Hyprland)\n\
-         \x20 screen         Capture l’écran utilisé\n\
+         \x20 window         Capture la fenêtre active (Hyprland)\n\
+         \x20 screen         Capture l’écran actif\n\
          \x20 IMAGE          Ouvre un fichier PNG, JPEG ou WebP\n\
          \x20 -              Ouvre l’image envoyée sur l’entrée standard\n\n\
          Options\u{a0}:\n\
@@ -33,13 +33,59 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("copied", "Copié"),
     ("saved_to", "Enregistré dans {path}"),
     (
+        "save_elsewhere",
+        "Vous pouvez l’enregistrer ailleurs avec Ctrl+Maj+S.",
+    ),
+    (
+        "still_finishing",
+        "L’image est encore en train d’être copiée ou enregistrée. Fermez de nouveau pour partir sans attendre.",
+    ),
+    (
+        "menu_exists",
+        "Clic droit sur l’image\u{a0}: annuler, fermer, et la liste des touches.",
+    ),
+    (
         "finish_failed",
         "L’image n’a pas pu être terminée. Rien n’est perdu\u{a0}: recommencez, ou enregistrez-la sous un autre nom.",
     ),
     (
         "folder_unreachable",
-        "Le dossier {path} ne peut pas être ouvert\u{a0}: {reason}",
+        "Le dossier {path} ne peut pas être ouvert. {reason}",
     ),
+    (
+        "folder_not_shown",
+        "Aucun programme n’a pu montrer le dossier {path}. Ouvrez-le depuis votre gestionnaire de fichiers.",
+    ),
+    (
+        "cause_full",
+        "Le disque est plein. Libérez de la place, puis réessayez.",
+    ),
+    (
+        "cause_refused",
+        "Vous n’avez pas le droit d’utiliser cet endroit. Choisissez-en un autre, ou changez ses permissions.",
+    ),
+    (
+        "cause_read_only",
+        "Ce disque peut seulement être lu. Choisissez un autre endroit.",
+    ),
+    (
+        "cause_missing",
+        "Il n’y a plus rien à cet endroit. Vérifiez que son disque est branché.",
+    ),
+    (
+        "cause_not_a_folder",
+        "Un fichier porte le nom du dossier. Renommez-le, ou choisissez un autre endroit.",
+    ),
+    (
+        "cause_name",
+        "Le nom est trop long, ou contient un caractère refusé. Choisissez-en un autre.",
+    ),
+    (
+        "cause_unknown",
+        "Le système n’a pas donné de raison habituelle. Le détail est dans le journal, voir Préférences, À propos.",
+    ),
+    ("keys_are_there", "F1\u{a0}: toutes les touches"),
+    ("photo_open", "Ouvrir"),
     // Keys, as they are written on a keyboard
     ("key_enter", "Entrée"),
     ("key_escape", "Échap"),
@@ -50,6 +96,9 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("key_arrows", "Flèches"),
     ("key_wheel", "molette"),
     ("key_middle", "Bouton du milieu"),
+    ("key_right_click", "Clic droit"),
+    ("key_plus_minus", "plus, moins"),
+    ("key_f1", "F1"),
     ("key_thickness", "Maj+Page haut/bas"),
     ("key_comma", ","),
     ("key_zero", "0"),
@@ -59,6 +108,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("key_o", "O"),
     ("key_s", "S"),
     ("key_v", "V"),
+    ("key_w", "W"),
     ("key_z", "Z"),
     // The bar
     ("tool_move", "Déplacer"),
@@ -68,10 +118,11 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("tool_number", "Numéro"),
     ("tool_mask", "Masquer"),
     ("tool_crop", "Recadrer"),
+    ("text_ends", "Échap ou un clic à côté pour finir"),
     ("colours", "Couleur et épaisseur"),
     (
         "colours_more",
-        "appuyez encore pour les autres et l’épaisseur",
+        "en cours. Cliquez pour les autres couleurs et l’épaisseur",
     ),
     ("thickness_fine", "Fin"),
     ("thickness_medium", "Moyen"),
@@ -81,8 +132,9 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "Copier, enregistrer et fermer. Clic droit pour plus",
     ),
     ("done_copies", "Copier et fermer. Clic droit pour plus"),
-    ("ending_copy", "Copier seulement"),
-    ("ending_save", "Enregistrer seulement"),
+    ("done_keeps_the_crop", "Garder ce recadrage, puis continuer"),
+    ("ending_copy", "Copier sans fermer"),
+    ("ending_save", "Enregistrer sans fermer"),
     ("ending_save_as", "Enregistrer sous…"),
     // Choosing a region
     ("choice_drag", "Glisser"),
@@ -94,7 +146,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("choice_cancel", "annuler"),
     (
         "choice_no_window",
-        "Aucune fenêtre n’est utilisée sur cet écran. Choisissez ce qu’il faut capturer.",
+        "Aucune fenêtre active sur cet écran. Choisissez ce qu’il faut capturer.",
     ),
     (
         "choice_unknown_windows",
@@ -111,37 +163,62 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "Ce que vous avez dessiné n’est ni copié ni enregistré.",
     ),
     ("question_copy_and_save", "Copier et enregistrer"),
+    ("question_copy_save_close", "Copier, enregistrer et fermer"),
+    ("question_copy_close", "Copier et fermer"),
     ("question_copy", "Copier"),
-    ("question_close_anyway", "Fermer"),
-    ("question_replace_anyway", "Ouvrir"),
+    ("question_close_anyway", "Fermer sans garder"),
+    ("question_replace_anyway", "Ouvrir sans garder"),
     ("question_back", "Continuer à dessiner"),
     // Help
     ("help_title", "Touches"),
+    ("help_draw", "Dessiner"),
+    ("help_end", "Terminer"),
+    ("help_view", "Voir"),
+    ("help_program", "Fenêtre"),
+    ("help_choice", "Choisir ce qu’il faut capturer"),
+    ("help_menu", "le menu\u{a0}: annuler, effacer, fermer"),
+    ("help_close", "fermer"),
+    ("help_keys", "les touches"),
+    ("help_zoom_middle", "agrandir, réduire"),
+    ("help_choice_arrows", "montrer et déplacer un pointeur"),
+    (
+        "help_choice_space",
+        "poser un coin de la zone, puis l’autre",
+    ),
+    ("help_choice_tab", "la fenêtre suivante"),
+    ("menu_undo", "Annuler"),
+    ("menu_redo", "Rétablir"),
+    ("menu_delete", "Effacer"),
     ("help_tools", "les outils, dans l’ordre de la barre"),
     ("help_done", "terminer\u{a0}: copier, enregistrer et fermer"),
-    ("help_copy", "copier et rester"),
-    ("help_save", "enregistrer et rester"),
+    ("help_copy", "copier sans fermer"),
+    ("help_save", "enregistrer sans fermer"),
     ("help_save_as", "enregistrer sous un nom"),
     ("help_undo", "annuler, sans limite"),
     ("help_redo", "rétablir"),
-    ("help_arrows", "déplacer ce qui est choisi, ou le pointeur"),
-    ("help_space", "appuyer puis relâcher au pointeur"),
+    (
+        "help_arrows",
+        "déplacer ce qui est choisi, ou montrer et déplacer un pointeur",
+    ),
+    ("help_space", "cliquer à l’endroit du pointeur du clavier"),
     ("help_delete", "effacer ce qui est choisi"),
     (
         "help_shift",
-        "flèche droite, carré, flèches du clavier plus rapides",
+        "flèche rectiligne, carré, déplacement plus rapide au clavier",
     ),
     ("help_thickness", "plus épais, plus fin"),
     ("help_zoom", "zoomer au pointeur"),
     ("help_fit", "image entière, taille réelle"),
     ("help_pan", "déplacer une grande image"),
-    ("help_hide", "maintenir pour ne voir que l’image"),
-    ("help_open", "ouvrir ou coller une image"),
+    (
+        "help_hide",
+        "maintenir pour ne voir que l’image, et dessiner partout",
+    ),
     ("help_tab", "aller au bouton suivant"),
     ("help_escape", "finir un texte, désélectionner, fermer"),
-    ("help_full", "couvrir l’écran ou non"),
+    ("help_full", "plein écran, ou fenêtre"),
     // The window without a picture
-    ("home_capture", "Capturer l’écran"),
+    ("home_capture", "Faire une capture"),
     ("home_open", "Ouvrir une image"),
     ("home_paste", "Coller une image"),
     (
@@ -150,11 +227,24 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "welcome_detail",
-        "Ajoutez ces lignes à la configuration de votre bureau. Photogenic ne la modifie pas lui-même.",
+        "Collez ces lignes à la fin de {path}, puis appuyez sur Impr écran. Photogenic ne modifie pas ce fichier lui-même.",
+    ),
+    (
+        "welcome_detail_sway",
+        "Collez ceci à la fin de {path}, rechargez Sway, puis appuyez sur Impr écran. Photogenic ne modifie pas ce fichier lui-même.",
+    ),
+    (
+        "welcome_detail_niri",
+        "Collez ceci dans le bloc binds de {path}, à la place de ce qui commence par Print, puis appuyez sur Impr écran. Photogenic ne modifie pas ce fichier lui-même.",
+    ),
+    (
+        "welcome_detail_other",
+        "Dans les raccourcis clavier de votre bureau, donnez cette commande à la touche Impr écran.",
     ),
     ("welcome_close", "Plus tard"),
+    ("welcome_done", "Terminé"),
     ("welcome_others", "Autres touches"),
-    ("home_no_photos", "Vos captures se poseront ici"),
+    ("home_no_photos", "Vos captures apparaîtront ici"),
     ("welcome_link", "Mettre Photogenic sur la touche Impr écran"),
     ("shortcuts_copy", "Copier ces lignes"),
     ("shortcuts_copied", "Lignes copiées"),
@@ -170,13 +260,13 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "Ce qui est capturé, et où vont les fichiers.",
     ),
     ("folder_title", "Dossier"),
-    ("folder_pick", "Choisir un autre"),
-    ("folder_show", "L’ouvrir"),
-    ("folder_usual", "Revenir au dossier habituel"),
+    ("folder_pick", "Choisir un autre dossier"),
+    ("folder_show", "Ouvrir ce dossier"),
+    ("folder_usual", "Dossier habituel"),
     ("captures_keep", "Enregistrer un fichier de chaque capture"),
     (
         "captures_keep_desc",
-        "Terminer copie l’image et écrit un nouveau fichier PNG. Sans cela, l’image est seulement copiée.",
+        "Le bouton Terminer copie l’image et crée un fichier PNG. Sinon, elle est seulement copiée.",
     ),
     (
         "captures_pointer",
@@ -199,9 +289,12 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("shortcuts_capture", "Touches de capture"),
     (
         "shortcuts_capture_desc",
-        "Impr écran capture une zone. Avec Maj, la zone est copiée sans l’éditeur, avec Alt c’est la fenêtre utilisée, avec Ctrl tout l’écran. Ajoutez ces lignes à la configuration de votre bureau.",
+        "Impr écran capture une zone. Avec Maj, la zone est copiée sans l’éditeur, avec Ctrl c’est tout l’écran.",
     ),
-    ("shortcuts_editor", "Dans l’éditeur"),
+    (
+        "shortcuts_capture_window",
+        "Avec Alt, c’est la fenêtre active.",
+    ),
     // Preferences, beyond the shared Colony labels
     ("preferences_section_language", "Langue"),
     (
@@ -237,22 +330,22 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "preferences_save_failed",
-        "Impossible d’enregistrer les préférences\u{a0}: {error}",
+        "Les préférences n’ont pas pu être enregistrées. {reason}",
     ),
     (
         "preferences_load_failed",
-        "Impossible de lire les préférences enregistrées, les valeurs par défaut sont utilisées\u{a0}: {error}",
+        "Les préférences enregistrées sont illisibles, celles d’origine sont utilisées. Votre fichier reste tel quel tant que vous ne changez rien ici.",
     ),
     // Colours
     ("colour_white", "Blanc"),
     // Opening a picture
     (
         "open_unreadable",
-        "Impossible de lire cette image\u{a0}: {reason}",
+        "Cette image ne peut pas être lue. {reason}",
     ),
     (
         "open_nothing_piped",
-        "Aucune image n’est arrivée par l’entrée standard. Envoyez-en une, par exemple\u{a0}: grim - | photogenic -",
+        "Aucune image n’est arrivée par l’entrée standard. Envoyez-en une, par exemple\u{a0}: grim - | {program} -",
     ),
     (
         "open_too_large",
@@ -285,7 +378,11 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "capture_refused",
-        "Le bureau a refusé la capture\u{a0}: {reason}",
+        "Le bureau a refusé la capture. Réessayez. Le détail est dans le journal, voir Préférences, À propos.",
+    ),
+    (
+        "capture_no_start",
+        "La capture n’a pas pu démarrer. Relancez Photogenic depuis votre menu, puis réessayez.",
     ),
     // Copying, pasting and saving
     (
@@ -298,7 +395,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "copy_failed",
-        "L’image n’a pas pu être copiée\u{a0}: {reason}",
+        "L’image n’a pas pu être copiée. Réessayez, ou enregistrez-la.",
     ),
     (
         "paste_no_picture",
@@ -314,21 +411,21 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "paste_failed",
-        "L’image n’a pas pu être collée\u{a0}: {reason}",
+        "L’image n’a pas pu être collée. Copiez-la de nouveau, ou enregistrez-la dans un fichier et ouvrez-le.",
     ),
     (
         "save_failed",
-        "L’image n’a pas pu être enregistrée dans {path}\u{a0}: {reason}",
+        "L’image n’a pas pu être enregistrée dans {path}. {reason}",
     ),
     // Captures without the editor
     ("quick_done", "Image copiée, et enregistrée dans {path}"),
     (
         "quick_no_window",
-        "Aucune fenêtre n’est utilisée sur l’écran. Pour capturer tout l’écran\u{a0}: photogenic screen --copy",
+        "Aucune fenêtre active sur l’écran. Pour capturer tout l’écran\u{a0}: {command}",
     ),
     (
         "quick_unknown_windows",
-        "Ce bureau ne dit pas où sont ses fenêtres, on ne peut donc pas en capturer une. Cela marche sur Hyprland. Pour capturer tout l’écran\u{a0}: photogenic screen --copy",
+        "Ce bureau ne dit pas où sont ses fenêtres, on ne peut donc pas en capturer une. Cela marche sur Hyprland. Pour capturer tout l’écran\u{a0}: {command}",
     ),
     (
         "save_no_folder",

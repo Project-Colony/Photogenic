@@ -28,6 +28,8 @@ const FILES: &str = "text/uri-list";
 /// What the keeper answers. Anything else is an error message.
 const OFFERED: &str = "offered";
 const NOT_HERE: &str = "not on this desktop";
+/// The last bytes of every PNG.
+const END: &[u8] = b"IEND\xae\x42\x60\x82";
 
 /// Copies a picture given as PNG. It stays available once this program has
 /// ended. `Ok` means that the desktop shows it as the current copy.
@@ -90,16 +92,24 @@ pub fn copy(png: &[u8]) -> Result<(), CopyError> {
 }
 
 /// Wayland never says that a copy was accepted. The proof is to ask what is
-/// offered, as a program that pastes would.
+/// offered, as a program that pastes would. Several times: the keeper answers
+/// just before it hands its offer over.
 fn verify() -> Result<(), CopyError> {
-    let types = within_limit(|| paste::get_mime_types(ClipboardType::Regular, Seat::Unspecified))
-        .ok_or(CopyError::TimedOut)?
-        .map_err(|error| CopyError::Failed(error.to_string()))?;
-    if types.contains(PNG) {
-        Ok(())
-    } else {
-        Err(CopyError::Failed("replaced at once".to_string()))
+    const TRIES: u32 = 12;
+    const PAUSE: Duration = Duration::from_millis(40);
+    let mut last = CopyError::TimedOut;
+    for _ in 0..TRIES {
+        let types =
+            within_limit(|| paste::get_mime_types(ClipboardType::Regular, Seat::Unspecified))
+                .ok_or(CopyError::TimedOut)?;
+        last = match types {
+            Ok(types) if types.contains(PNG) => return Ok(()),
+            Ok(_) => CopyError::Failed("replaced at once".to_string()),
+            Err(error) => CopyError::Failed(error.to_string()),
+        };
+        thread::sleep(PAUSE);
     }
+    Err(last)
 }
 
 /// The other side of [`copy`]: reads the picture from `input`, offers it,
@@ -107,6 +117,11 @@ fn verify() -> Result<(), CopyError> {
 pub fn keep(mut input: impl Read, mut output: impl Write) -> io::Result<()> {
     let mut png = Vec::new();
     input.read_to_end(&mut png)?;
+    // Whoever sends it can end in the middle, and the pipe does not say so.
+    if !png.ends_with(END) {
+        writeln!(output, "cut on the way")?;
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
 
     let mut options = Options::new();
     options.foreground(true);
@@ -254,15 +269,26 @@ mod tests {
         if std::env::var_os("WAYLAND_DISPLAY").is_some() {
             return;
         }
-        assert!(keep(&b"png"[..], &mut answer).is_err());
+        let png = crate::engine::save::png(&RgbaImage::new(3, 3)).unwrap();
+        assert!(keep(&png[..], &mut answer).is_err());
         assert_eq!(answer, format!("{NOT_HERE}\n").as_bytes());
+    }
+
+    #[test]
+    fn a_picture_cut_on_its_way_is_never_offered() {
+        let png = crate::engine::save::png(&RgbaImage::new(30, 30)).unwrap();
+        for length in [0, 12, png.len() - 1] {
+            let mut answer = Vec::new();
+            assert!(keep(&png[..length], &mut answer).is_err());
+            assert_eq!(answer, b"cut on the way\n");
+        }
     }
 
     /// Runs [`paste_here`] on a desktop of its own, in another process: the
     /// name of the display is read from the environment.
     fn pasted(test: &str, contents: Vec<(&'static str, Vec<u8>)>) -> String {
         let folder = Folder::new(test);
-        let desktop = FakeDesktop::start(&folder.0, Vec::new(), Clipboard::Test(contents), false);
+        let desktop = FakeDesktop::start(&folder.0, Vec::new(), Clipboard::Test(contents));
         let output = Command::new(std::env::current_exe().unwrap())
             .args(["--ignored", "--exact", "--nocapture"])
             .arg("engine::clipboard::system::tests::paste_here")

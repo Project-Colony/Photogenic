@@ -81,7 +81,7 @@ pub fn show(folder: &Path) -> io::Result<()> {
 
 /// Another Photogenic, which captures the screen once this window has left it.
 pub fn start_again() -> io::Result<()> {
-    quiet(std::env::current_exe()?)
+    quiet(crate::shortcuts::program())
         .arg(REGION)
         .env(LATER, "1")
         .spawn()

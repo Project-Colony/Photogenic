@@ -69,6 +69,14 @@ fn screen(name: &'static str, x: i32, frame: RgbaImage) -> FakeScreen {
         width: frame.width() as i32,
         height: frame.height() as i32,
         frame,
+        is_stuck: false,
+    }
+}
+
+fn stuck(name: &'static str, x: i32) -> FakeScreen {
+    FakeScreen {
+        is_stuck: true,
+        ..screen(name, x, picture(64, 64))
     }
 }
 
@@ -106,7 +114,6 @@ fn a_screen_is_copied_and_saved_and_the_copy_outlives_the_program() {
         &folder.0,
         vec![screen("DP-1", 0, shown.clone())],
         Clipboard::Empty,
-        false,
     );
 
     let done = photogenic(&folder, &desktop.runtime, &["screen", "--copy"]);
@@ -138,7 +145,6 @@ fn the_keeper_ends_when_something_else_is_copied() {
         &folder.0,
         vec![screen("DP-1", 0, picture(64, 64))],
         Clipboard::Empty,
-        false,
     );
     photogenic(&folder, &desktop.runtime, &["screen", "--copy"]);
     assert_eq!(keepers(&folder), 1);
@@ -172,7 +178,6 @@ fn the_window_in_use_is_cut_out_of_the_screen_in_use() {
             screen("DP-2", 300, second.clone()),
         ],
         Clipboard::Empty,
-        false,
     );
 
     let refused = photogenic(&folder, &desktop.runtime, &["window", "--copy"]);
@@ -207,7 +212,7 @@ fn a_rotated_screen_is_upright_on_every_desktop() {
             height: 160,
             ..screen("DP-1", 0, frame)
         };
-        let desktop = FakeDesktop::start(&folder.0, vec![rotated], Clipboard::Empty, false);
+        let desktop = FakeDesktop::start(&folder.0, vec![rotated], Clipboard::Empty);
         let done = photogenic(&folder, &desktop.runtime, &["screen", "--copy"]);
         assert!(done.status.success(), "{done:?}");
         assert!(image::open(&folder.saved()[0]).unwrap().into_rgba8() == upright);
@@ -217,18 +222,55 @@ fn a_rotated_screen_is_upright_on_every_desktop() {
 #[test]
 fn a_desktop_that_never_answers_is_given_up() {
     let folder = Folder::new("stuck");
-    let desktop = FakeDesktop::start(
-        &folder.0,
-        vec![screen("DP-1", 0, picture(64, 64))],
-        Clipboard::Empty,
-        true,
-    );
+    let desktop = FakeDesktop::start(&folder.0, vec![stuck("DP-1", 0)], Clipboard::Empty);
     let start = Instant::now();
     let failed = photogenic(&folder, &desktop.runtime, &["screen", "--copy"]);
     assert_eq!(failed.status.code(), Some(1));
     assert!(start.elapsed() < Duration::from_secs(10));
     let reason = String::from_utf8(failed.stderr).unwrap();
     assert!(reason.contains("in time"), "{reason}");
+}
+
+/// A monitor that sleeps gives no picture. The one in use does, and it is the
+/// one that is wanted.
+#[test]
+fn a_screen_that_never_answers_does_not_take_the_others_away() {
+    let folder = Folder::new("asleep");
+    let shown = picture(420, 300);
+    let desktop = FakeDesktop::start(
+        &folder.0,
+        vec![stuck("DP-1", 0), screen("DP-2", 300, shown.clone())],
+        Clipboard::Empty,
+    );
+    // Without knowing which screen is in use, then knowing it.
+    for count in 1..=2 {
+        let start = Instant::now();
+        let done = photogenic(&folder, &desktop.runtime, &["screen", "--copy"]);
+        assert!(done.status.success(), "{done:?}");
+        assert!(start.elapsed() < Duration::from_secs(2), "it waited");
+        let files = folder.saved();
+        assert_eq!(files.len(), count);
+        assert!(image::open(&files[count - 1]).unwrap().into_rgba8() == shown);
+        if count == 1 {
+            hyprland(&desktop.runtime);
+        }
+    }
+}
+
+/// The other way round: a picture of another screen than the one in use would
+/// be a surprise.
+#[test]
+fn the_screen_in_use_that_does_not_answer_is_an_error() {
+    let folder = Folder::new("in-use");
+    let desktop = FakeDesktop::start(
+        &folder.0,
+        vec![screen("DP-1", 0, picture(64, 64)), stuck("DP-2", 300)],
+        Clipboard::Empty,
+    );
+    hyprland(&desktop.runtime);
+    let failed = photogenic(&folder, &desktop.runtime, &["screen", "--copy"]);
+    assert_eq!(failed.status.code(), Some(1));
+    assert!(folder.saved().is_empty());
 }
 
 #[test]

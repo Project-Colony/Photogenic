@@ -1,6 +1,8 @@
 //! Pictures that come from outside: a file, standard input, the clipboard.
 
 use crate::i18n::{t, t_with};
+use crate::shortcuts;
+use crate::trouble;
 use image::{DynamicImage, ImageDecoder, ImageError, ImageReader, Limits, RgbaImage};
 use std::fs::File;
 use std::io::{self, Cursor, IsTerminal, Read};
@@ -14,8 +16,8 @@ const MAX_PIXELS: u64 = 200_000_000;
 /// Why a picture cannot be opened.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OpenError {
-    /// The file or the pipe cannot be read, with the system's reason.
-    Unreadable(String),
+    /// The file or the pipe cannot be read.
+    Unreadable(io::ErrorKind),
     /// Nothing is sent to standard input.
     NothingPiped,
     TooLarge,
@@ -28,8 +30,13 @@ pub enum OpenError {
 impl OpenError {
     pub fn message(&self) -> String {
         match self {
-            Self::Unreadable(reason) => t_with("open_unreadable", &[("reason", reason)]),
-            Self::NothingPiped => t("open_nothing_piped").to_string(),
+            Self::Unreadable(kind) => {
+                t_with("open_unreadable", &[("reason", trouble::plain(*kind))])
+            }
+            Self::NothingPiped => t_with(
+                "open_nothing_piped",
+                &[("program", &shortcuts::program_in_shell())],
+            ),
             Self::TooLarge => t("open_too_large").to_string(),
             Self::NotAPicture => t("open_not_a_picture").to_string(),
             Self::Damaged => t("open_damaged").to_string(),
@@ -38,8 +45,21 @@ impl OpenError {
 }
 
 pub fn file(path: &Path) -> Result<RgbaImage, OpenError> {
-    let file = File::open(path).map_err(|error| OpenError::Unreadable(error.to_string()))?;
-    decode(&read(file)?)
+    file_up_to(path, MAX_PIXELS)
+}
+
+/// The same for the photos of the pile, which nobody asked to open: a file
+/// that would take a lot of memory is refused.
+pub fn small_file(path: &Path) -> Result<RgbaImage, OpenError> {
+    file_up_to(path, 40_000_000)
+}
+
+fn file_up_to(path: &Path, max_pixels: u64) -> Result<RgbaImage, OpenError> {
+    let file = File::open(path).map_err(unreadable)?;
+    if file.metadata().is_ok_and(|details| details.is_dir()) {
+        return Err(OpenError::NotAPicture);
+    }
+    decode_up_to(&read(file)?, max_pixels)
 }
 
 /// The picture that another program sends: `grim - | photogenic -`.
@@ -61,11 +81,15 @@ pub fn read(source: impl Read) -> Result<Vec<u8>, OpenError> {
     source
         .take(MAX_BYTES + 1)
         .read_to_end(&mut bytes)
-        .map_err(|error| OpenError::Unreadable(error.to_string()))?;
+        .map_err(unreadable)?;
     if bytes.len() as u64 > MAX_BYTES {
         return Err(OpenError::TooLarge);
     }
     Ok(bytes)
+}
+
+fn unreadable(error: io::Error) -> OpenError {
+    OpenError::Unreadable(trouble::noted("a picture cannot be read", &error))
 }
 
 /// The first frame of a picture, turned the way a camera held it.
@@ -73,21 +97,25 @@ pub fn read(source: impl Read) -> Result<Vec<u8>, OpenError> {
 /// shortcut: a colour profile is ignored, so a photo from a wide-gamut camera
 /// looks a little dull. Convert it to sRGB if Photogenic gets used on photos.
 pub fn decode(bytes: &[u8]) -> Result<RgbaImage, OpenError> {
-    // A decoder that panics on a hostile file only loses that picture.
-    panic::catch_unwind(|| decode_now(bytes)).unwrap_or(Err(OpenError::Damaged))
+    decode_up_to(bytes, MAX_PIXELS)
 }
 
-fn decode_now(bytes: &[u8]) -> Result<RgbaImage, OpenError> {
+fn decode_up_to(bytes: &[u8], max_pixels: u64) -> Result<RgbaImage, OpenError> {
+    // A decoder that panics on a hostile file only loses that picture.
+    panic::catch_unwind(|| decode_now(bytes, max_pixels)).unwrap_or(Err(OpenError::Damaged))
+}
+
+fn decode_now(bytes: &[u8], max_pixels: u64) -> Result<RgbaImage, OpenError> {
     let mut reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .map_err(|_| OpenError::Damaged)?;
     let mut limits = Limits::default();
-    limits.max_alloc = Some(MAX_PIXELS * 4);
+    limits.max_alloc = Some(max_pixels * 4);
     reader.limits(limits);
 
     let mut decoder = reader.into_decoder().map_err(open_error)?;
     let (width, height) = decoder.dimensions();
-    if u64::from(width) * u64::from(height) > MAX_PIXELS {
+    if u64::from(width) * u64::from(height) > max_pixels {
         return Err(OpenError::TooLarge);
     }
     if width == 0 || height == 0 {
@@ -131,10 +159,10 @@ mod tests {
             assert!(picture.get_pixel(5, 5)[0] > 190, "{format:?}");
             assert_eq!(picture.get_pixel(5, 5)[3], 255, "{format:?}");
         }
-        assert!(matches!(
+        assert_eq!(
             file(&folder.0.join("missing.png")),
-            Err(OpenError::Unreadable(_))
-        ));
+            Err(OpenError::Unreadable(io::ErrorKind::NotFound))
+        );
     }
 
     #[test]

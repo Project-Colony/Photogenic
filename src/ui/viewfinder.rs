@@ -22,6 +22,8 @@ pub enum Pointed {
     Pressed(Point, Modifiers),
     PressedTwice(Point, Modifiers),
     Released,
+    /// Pressed with the other button.
+    Asked(Point),
     /// Dragged with the middle button.
     Panned(Vector),
     /// The wheel, in lines.
@@ -192,6 +194,7 @@ impl<Message> Widget<Message, Theme, Renderer> for Viewfinder<'_, Message> {
                         state.last_click = Some(click);
                     }
                     mouse::Button::Middle => state.panning = true,
+                    mouse::Button::Right => tell(Pointed::Asked(at)),
                     _ => return,
                 }
                 shell.capture_event();

@@ -12,6 +12,7 @@ mod preferences;
 mod quick;
 mod screens;
 mod shortcuts;
+mod trouble;
 mod ui;
 
 use engine::capture::{self, Capture, CaptureError};
@@ -195,7 +196,7 @@ fn open_window(start: Start, lock: Option<capture_lock::CaptureLock>) -> ExitCod
     );
     let settings = iced::window::Settings {
         size: ui::look::DRAWN_FOR,
-        min_size: Some(iced::Size::new(320.0, 240.0)),
+        min_size: Some(ui::look::SMALLEST),
         fullscreen: covers,
         decorations: !covers,
         #[cfg(target_os = "linux")]
@@ -208,9 +209,11 @@ fn open_window(start: Start, lock: Option<capture_lock::CaptureLock>) -> ExitCod
     // iced asks for the first state once, through a function it could call
     // again.
     let first = RefCell::new(Some((start, lock)));
+    let last_words = app::LastWords::default();
+    let told = last_words.clone();
     let boot = move || {
         let (start, lock) = first.take().unwrap_or((Start::Home, None));
-        app::App::boot(start, lock)
+        app::App::boot(start, lock, last_words.clone())
     };
 
     // The Colony fonts: JetBrainsMono Nerd Font for the interface and its
@@ -232,6 +235,11 @@ fn open_window(start: Start, lock: Option<capture_lock::CaptureLock>) -> ExitCod
         .default_font(colony_ui::ui_font())
         .run();
 
+    // Once the window is gone, or it would cover the screen for as long as the
+    // desktop takes to show it.
+    if let Some(words) = told.lock().ok().and_then(|mut told| told.take()) {
+        quick::notify(&words);
+    }
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {

@@ -6,13 +6,17 @@ use image::metadata::Orientation;
 use image::{DynamicImage, RgbaImage};
 use libwayshot::output::{OutputInfo, SingleOutputInfo};
 use libwayshot::reexport::Transform;
-use libwayshot::{Error, WayshotConnection};
-use std::sync::mpsc::{self, RecvTimeoutError};
-use std::time::Duration;
+use libwayshot::{Error, WayshotConnection, WayshotTarget};
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, Instant};
 
 /// libwayshot waits for the compositor without a limit, and the compositor can
-/// be stuck. The time is for one screen, which takes about 40 ms.
+/// be stuck. A screen takes about 40 ms.
 const LIMIT: Duration = Duration::from_secs(3);
+/// How long the other screens can still take once the one in use is there. One
+/// that sleeps never answers, and must not hold each capture for `LIMIT`.
+const LIMIT_OF_OTHERS: Duration = Duration::from_millis(500);
 
 /// The picture of a screen, and its place on the desktop in points.
 pub struct Shot {
@@ -49,41 +53,106 @@ impl Shot {
     }
 }
 
-/// Every screen, `first` before the others: they are read one after the other,
-/// and that is the one where something moves.
-pub fn take(with_pointer: bool, first: Option<&str>) -> Result<Vec<Shot>, CaptureError> {
-    let first = first.map(str::to_string);
-    let (sender, receiver) = mpsc::channel();
-    // Left behind if the compositor never answers: a thread cannot be stopped.
-    std::thread::spawn(move || {
-        let connection = match WayshotConnection::new() {
-            Ok(connection) => connection,
-            Err(error) => {
-                let _ = sender.send(Err(capture_error(error)));
-                return;
-            }
-        };
-        let mut outputs = connection.get_all_outputs().to_vec();
-        outputs.sort_by_key(|output| Some(&output.name) != first.as_ref());
-        for output in &outputs {
-            let shot = shoot(&connection, output, with_pointer).map_err(capture_error);
-            if sender.send(shot).is_err() {
-                return;
-            }
-        }
+/// Every screen that answers. Without the one `in_use`, or without any, the
+/// error says why.
+pub fn take(with_pointer: bool, in_use: Option<&str>) -> Result<Vec<Shot>, CaptureError> {
+    let names = within_limit(|| {
+        let connection = WayshotConnection::new()?;
+        let outputs = connection.get_all_outputs().iter();
+        Ok(outputs.map(|output| output.name.clone()).collect())
     });
+    let names: Vec<String> = names
+        .ok_or(CaptureError::TimedOut)?
+        .map_err(capture_error)?;
+    let in_use = in_use.filter(|in_use| names.iter().any(|name| name == in_use));
 
-    let mut shots = Vec::new();
-    loop {
-        match receiver.recv_timeout(LIMIT) {
-            Ok(shot) => shots.push(shot?),
-            Err(RecvTimeoutError::Timeout) => return Err(CaptureError::TimedOut),
-            Err(RecvTimeoutError::Disconnected) if shots.is_empty() => {
-                return Err(CaptureError::Refused("no screen".to_string()));
+    let (sender, receiver) = mpsc::channel();
+    for name in &names {
+        let (sender, name) = (sender.clone(), name.clone());
+        // Its own connection too: a screen that never answers holds neither
+        // the others nor this function.
+        thread::spawn(move || {
+            let shot = shoot_named(&name, with_pointer);
+            let _ = sender.send((name, shot));
+        });
+    }
+    drop(sender);
+
+    let mut shots: Vec<Shot> = Vec::new();
+    let mut refused = None;
+    let mut end = Instant::now() + LIMIT;
+    while let Ok((name, shot)) = receiver.recv_timeout(end - Instant::now().min(end)) {
+        let is_in_use = in_use.is_none_or(|in_use| in_use == name);
+        match shot {
+            Ok(shot) => {
+                shots.push(shot);
+                if is_in_use {
+                    end = end.min(Instant::now() + LIMIT_OF_OTHERS);
+                }
             }
-            Err(RecvTimeoutError::Disconnected) => return Ok(shots),
+            Err(error) => {
+                tracing::warn!("no picture of the screen {name}: {error}");
+                if is_in_use {
+                    refused = Some(capture_error(error));
+                }
+            }
         }
     }
+    let has = |name: &str| shots.iter().any(|shot| shot.name == name);
+    for name in names.iter().filter(|name| !has(name)) {
+        tracing::warn!("the screen {name} is left out");
+    }
+    if shots.is_empty() || in_use.is_some_and(|in_use| !has(in_use)) {
+        return Err(match refused {
+            Some(refused) => refused,
+            None if names.is_empty() => CaptureError::Refused("no screen".to_string()),
+            None => CaptureError::TimedOut,
+        });
+    }
+    // As the desktop lists them, whichever came first.
+    shots.sort_by_key(|shot| names.iter().position(|name| *name == shot.name));
+    Ok(shots)
+}
+
+/// What prevents every capture on this desktop. Asks for the shape of a
+/// picture of the first screen, which is not made.
+pub fn why_not() -> Option<CaptureError> {
+    let answer = within_limit(|| {
+        let connection = WayshotConnection::new()?;
+        match connection.get_all_outputs() {
+            [] => Ok(()),
+            [output, ..] => connection
+                .get_available_frame_formats(&WayshotTarget::Screen(output.wl_output.clone()))
+                .map(|_| ()),
+        }
+    });
+    answer?.err().map(capture_error).filter(|error| {
+        matches!(
+            error,
+            CaptureError::NoWayland | CaptureError::NotOnThisDesktop
+        )
+    })
+}
+
+/// `None` when the compositor does not answer. The thread is then left behind:
+/// it cannot be stopped.
+fn within_limit<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, Error> + Send + 'static,
+) -> Option<Result<T, Error>> {
+    let (sender, receiver) = mpsc::channel();
+    thread::spawn(move || {
+        let _ = sender.send(work());
+    });
+    receiver.recv_timeout(LIMIT).ok()
+}
+
+fn shoot_named(name: &str, with_pointer: bool) -> Result<Shot, Error> {
+    let connection = WayshotConnection::new()?;
+    let mut outputs = connection.get_all_outputs().iter();
+    let output = outputs
+        .find(|output| output.name == name)
+        .ok_or(Error::NoOutputs)?;
+    shoot(&connection, output, with_pointer)
 }
 
 fn shoot(

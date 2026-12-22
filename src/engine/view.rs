@@ -30,6 +30,9 @@ pub struct View {
     /// What lies over the top and the bottom of the window. A picture small
     /// enough goes between the two.
     margins: (f32, f32),
+    /// The size of what lies in the bottom right corner of the window. A
+    /// picture that would be under it goes beside it, if it can.
+    corner: Size,
 }
 
 impl View {
@@ -41,11 +44,13 @@ impl View {
             zoom: Zoom::Fit,
             centre: area.to_rectangle().center(),
             margins: (0.0, 0.0),
+            corner: Size::ZERO,
         }
     }
 
-    pub fn set_margins(&mut self, top: f32, bottom: f32) {
+    pub fn set_margins(&mut self, top: f32, bottom: f32, corner: Size) {
         self.margins = (top, bottom);
+        self.corner = corner;
     }
 
     /// Shows a picture much taller than the window from its top, as wide as
@@ -178,14 +183,25 @@ impl View {
 
     fn middle(&self) -> Point {
         let (top, bottom) = self.margins;
-        let height = self.area.height as f32 * self.zoom() / self.scale_factor;
+        let ratio = self.zoom() / self.scale_factor;
+        let width = self.area.width as f32 * ratio;
+        let height = self.area.height as f32 * ratio;
         let is_between = height <= self.window.height - top - bottom;
         let shift = if is_between {
             (top - bottom) / 2.0
         } else {
             0.0
         };
-        Point::new(self.window.width / 2.0, self.window.height / 2.0 + shift)
+        let y = self.window.height / 2.0 + shift;
+        let beside = self.window.width - self.corner.width;
+        let is_under = (self.window.width + width) / 2.0 > beside
+            && y + height / 2.0 > self.window.height - self.corner.height;
+        let x = if is_under && width <= beside {
+            beside - width / 2.0
+        } else {
+            self.window.width / 2.0
+        };
+        Point::new(x, y)
     }
 
     /// Where the corner of the whole picture is in the window. On a whole
@@ -343,13 +359,27 @@ mod tests {
     fn a_small_picture_goes_between_the_margins_and_a_large_one_ignores_them() {
         let window = Size::new(1000.0, 600.0);
         let mut view = View::new(window, 1.0, Frame::new(0, 0, 400, 300));
-        view.set_margins(100.0, 150.0);
+        view.set_margins(100.0, 150.0, Size::ZERO);
         assert_eq!(view.to_window(Point::ORIGIN), Point::new(300.0, 125.0));
         assert_eq!(view.shown(), Frame::new(0, 0, 400, 300));
 
         let mut view = View::new(window, 1.0, Frame::new(0, 0, 1000, 600));
-        view.set_margins(100.0, 150.0);
+        view.set_margins(100.0, 150.0, Size::ZERO);
         assert_eq!(view.to_window(Point::ORIGIN), Point::ORIGIN);
+    }
+
+    #[test]
+    fn a_picture_goes_beside_the_corner_only_when_it_has_to_and_can() {
+        let window = Size::new(1000.0, 600.0);
+        let left = |width, height| {
+            let mut view = View::new(window, 1.0, Frame::new(0, 0, width, height));
+            view.set_margins(0.0, 0.0, Size::new(250.0, 200.0));
+            view.to_window(Point::ORIGIN).x
+        };
+        assert_eq!(left(400, 300), 300.0, "it is not under the corner");
+        assert_eq!(left(600, 100), 200.0, "it is above the corner");
+        assert_eq!(left(600, 500), 150.0);
+        assert_eq!(left(900, 500), 50.0, "there is no room beside");
     }
 
     #[test]

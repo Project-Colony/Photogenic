@@ -8,7 +8,7 @@ pub mod preferences;
 
 use crate::app::{Action, App, Label, Message, Stage};
 use crate::engine::editor::Tool;
-use crate::engine::geometry::Grip;
+use crate::engine::geometry::{Grip, between};
 use crate::i18n::{t, t_with};
 use crate::ui::glass::{self, words};
 use crate::ui::motion::Between;
@@ -41,20 +41,21 @@ pub fn view(app: &App) -> Element<'_, Message> {
     }
     match &app.stage {
         Stage::Home { problem } if is_settled => {
-            if !app.is_opening {
+            if app.opening.is_none() {
                 layers = layers.push(home::view(app, &look, &places, problem.as_deref()));
             }
             layers = layers.push(header(app, &look, &places));
         }
         Stage::Choosing(choosing) if is_settled => {
             layers = layers
-                .push(panels::size_of_choice(choosing, &look, &places))
-                .push(panels::how_to_choose(choosing, &look, &places));
+                .push(panels::how_to_choose(choosing, &look, &places))
+                .push(panels::size_of_choice(choosing, &look, &places));
         }
         Stage::Editing(desk) if is_settled => {
             layers = layers
                 .push(header(app, &look, &places))
-                .push(bar::view(app, desk, &look, &places));
+                .push(bar::view(app, desk, &look, &places))
+                .push(panels::how_to_end_a_text(desk, &look, &places));
         }
         _ => {}
     }
@@ -70,11 +71,17 @@ pub fn view(app: &App) -> Element<'_, Message> {
         if let Some(sheet) = &app.sheet {
             layers = layers.push(panels::sheet(app, sheet, &look, &places));
         }
-        if app.is_opening {
+        if app.opening.is_some() {
             layers = layers.push(panels::opening(&look, &places));
-        } else if let Some(notice) = &app.notice {
-            layers = layers.push(panels::notice(notice, &look, &places));
+            return layers.into();
         }
+    }
+    if let Some(notice) = app.notice.as_ref().filter(|_| !is_bare) {
+        let bottom = match app.stage {
+            Stage::Home { .. } => 26.0 * places.unit,
+            _ => places.window.height - places.bar.y + 14.0 * places.unit,
+        };
+        layers = layers.push(panels::notice(notice, bottom, &look, &places));
     }
     layers.into()
 }
@@ -85,17 +92,26 @@ pub fn corners(app: &App, places: &Places) -> Corners {
         .desk()
         .is_some_and(|desk| desk.editor.tool() == Tool::Crop);
     let mut around = app.motion.corners.value(app.now);
-    if app.is_opening && colony_ui::effects_enabled() {
+    if app.opening.is_some() && colony_ui::effects_enabled() {
         // A lens that looks for its distance.
         let time = app.now.elapsed().as_secs_f32();
         around = around.shrink(6.0 * places.unit * (1.0 + (time * 7.0).sin()));
     }
-    Corners {
+    let mut corners = Corners {
         around,
         arm: places.arm * if is_crop { 0.7 } else { 1.0 },
         width: 3.0 * places.unit.max(0.7) * if is_crop { 1.5 } else { 1.0 },
         inks: app.inks.corners,
+    };
+    if !is_crop && app.desk().is_some() {
+        // In a narrow window the bar hides the lower ones, but for their ends.
+        for ([a, _, c], ink) in corners.lines().into_iter().zip(&mut corners.inks) {
+            if between(a, c).intersects(&places.bar) {
+                *ink = Color::TRANSPARENT;
+            }
+        }
     }
+    corners
 }
 
 /// The picture, its corners, and what can be caught on it.
@@ -280,18 +296,12 @@ fn field<'a>(app: &'a App, look: &Look) -> Option<Element<'a, Message>> {
 fn header<'a>(app: &'a App, look: &Look, places: &Places) -> Element<'a, Message> {
     let shown = app.motion.rest.value(app.now);
     let side = look.px(10.0);
-    let name = plate(
-        look,
-        words(look, NAME, 17.0, app.inks.name.ink.scale_alpha(shown)).font(look.typo.bold),
-        app.inks.name,
-        shown,
-    )
-    .on_press(Message::TogglePreferences);
+    let is_home = matches!(app.stage, Stage::Home { .. });
     let name = glass::hint(
         look,
-        name,
+        name(look, app.inks.name, shown, is_home),
         t("settings_title"),
-        &command("key_comma"),
+        &format!("{}   {}", command("key_comma"), t("keys_are_there")),
         tooltip::Position::Bottom,
     );
 
@@ -308,6 +318,23 @@ fn header<'a>(app: &'a App, look: &Look, places: &Places) -> Element<'a, Message
     .height(places.header * 2.0)
     .align_y(Vertical::Center)
     .into()
+}
+
+/// The name, with the gear of Preferences where no picture is under it.
+fn name<'a>(look: &Look, label: Label, shown: f32, has_gear: bool) -> Press<'a, Message> {
+    let ink = label.ink.scale_alpha(shown);
+    let gear = has_gear.then(|| {
+        text(colony_ui::widgets::icons::GEAR)
+            .size(look.sz(13.0))
+            .font(colony_ui::fonts::glyph_font())
+            .color(ink)
+    });
+    let name = words(look, NAME, 17.0, ink).font(look.typo.bold);
+    let line = row![name]
+        .push(gear)
+        .spacing(look.px(10.0))
+        .align_y(Vertical::Center);
+    plate(look, line, label, shown).on_press(Message::TogglePreferences)
 }
 
 fn size_label<'a>(
@@ -405,14 +432,29 @@ fn pile<'a>(app: &App, look: &Look, places: &Places) -> Element<'a, Message> {
         .map(|photo| Card {
             handle: photo.handle.clone(),
             margin: app::desk::PHOTO_MARGIN,
+            name: photo
+                .path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
             on_press: Message::OpenPhoto(photo.path.clone()),
         })
         .collect();
     let is_home = matches!(app.stage, Stage::Home { .. });
+    let is_drawing = app.desk().is_some_and(|desk| desk.editor.is_busy());
     Pile {
         cards,
         unit: places.pile_unit,
         raised: if is_home { 0.0 } else { places.pile_raised },
+        // Above the bar, or at the bottom when there is none.
+        row: if is_home { home::ROW } else { 204.0 },
+        spreads: if is_home {
+            home::Room::new(look, places).has_free_row(app)
+        } else {
+            !is_drawing
+        },
+        on_drag: (!is_home).then_some(Message::Pointed),
         opacity: app.motion.rest.value(app.now),
         landing: app.motion.landing.value(app.now),
         empty: (is_home && app.prefs.captures.show_last).then(|| Outline {
@@ -420,7 +462,8 @@ fn pile<'a>(app: &App, look: &Look, places: &Places) -> Element<'a, Message> {
             words: t("home_no_photos"),
             font: look.typo.regular,
         }),
-        ring: look.accent,
+        open: t("photo_open"),
+        look: *look,
     }
     .into()
 }

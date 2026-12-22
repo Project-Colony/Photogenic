@@ -14,17 +14,18 @@ pub mod tests;
 
 use crate::capture_lock::CaptureLock;
 use crate::engine::background;
-use crate::engine::capture::{Capture, CaptureError};
+use crate::engine::capture::{self, Capture, CaptureError};
 use crate::engine::clipboard::{self, PasteError};
 use crate::engine::document::Document;
-use crate::engine::document::object::{Colour, Thickness};
+use crate::engine::document::object::{Colour, Ink, Thickness};
 use crate::engine::editor::Tool;
 use crate::engine::finish::Finished;
 use crate::engine::open::{self, OpenError};
 use crate::i18n::{self, t, t_with};
 use crate::preferences::{self, Captures, Language, Prefs};
 use crate::screens::places::Places;
-use crate::shortcuts;
+use crate::shortcuts::{self, Desktop};
+use crate::trouble;
 use crate::ui::look::Look;
 use crate::ui::motion::Glide;
 use crate::ui::viewfinder::Pointed;
@@ -40,7 +41,7 @@ use iced::{event, window};
 use image::RgbaImage;
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 /// The field over the picture.
 pub const FIELD: &str = "text";
@@ -49,6 +50,8 @@ pub const PAGE: &str = "page";
 
 /// How long a message that asks for nothing stays.
 const NOTICE: Duration = Duration::from_secs(4);
+/// The same for the first one, which has to be read.
+const FIRST_NOTICE: Duration = Duration::from_secs(12);
 const QUICK: Duration = Duration::from_millis(160);
 const FLIGHT: Duration = Duration::from_millis(280);
 
@@ -61,12 +64,19 @@ pub struct App {
 
     pub stage: Stage,
     /// A picture is on its way, from a file or the clipboard.
-    pub is_opening: bool,
+    pub opening: Option<Opening>,
+    openings: usize,
     pub sheet: Option<Sheet>,
     pub notice: Option<Notice>,
     notices: usize,
-    /// The work is being copied or saved, before what follows.
+    /// How many threads are copying or saving. The program must not end
+    /// before them.
+    finishing: usize,
+    /// What follows once they are done. The window shows nothing else.
     pub leaving: Option<After>,
+    leaving_since: Instant,
+    /// Told by a notification once the window has closed.
+    last_words: LastWords,
 
     pub window: Size,
     scale_factor: f32,
@@ -83,13 +93,30 @@ pub struct App {
     pub motion: Motion,
     pub inks: Inks,
     pub photos: Vec<photos::Photo>,
-    /// The lines that bind the capture keys.
-    pub shortcuts: String,
+    /// Why this desktop cannot be captured, whatever is tried.
+    pub cannot_capture: Option<CaptureError>,
+    /// For the lines that bind the capture keys.
+    pub desktop: Desktop,
+    program: PathBuf,
+    /// The button that copied these lines says so.
+    pub has_copied_lines: bool,
+    /// As they were in the file at launch, or are since.
+    saved_tool: (Tool, Ink),
     /// Held until something is chosen, so that a second press on the capture
     /// key does not capture this window.
     lock: Option<CaptureLock>,
     /// `--copy`: the region is copied and saved at once.
     is_quick: bool,
+}
+
+pub type LastWords = Arc<Mutex<Option<String>>>;
+
+pub struct Opening {
+    /// Two pictures can be on their way: only the last one asked for counts.
+    number: usize,
+    /// The work that the user has agreed to lose for it. What was drawn since
+    /// then is something else.
+    given_up: Option<Document>,
 }
 
 /// What moves by itself.
@@ -130,6 +157,16 @@ pub struct Page {
     pub expanded: HashSet<String>,
 }
 
+impl Page {
+    /// With the language in sight: it is alone in its category.
+    fn open(category: usize) -> Self {
+        Self {
+            category,
+            expanded: HashSet::from([screens::preferences::LANGUAGE_SECTION.to_string()]),
+        }
+    }
+}
+
 pub enum Stage {
     /// Without a picture. The sentence says why a capture did not come.
     Home {
@@ -147,6 +184,8 @@ pub enum Sheet {
     Colours,
     /// The other ways to end.
     Endings,
+    /// What a click with the other button on the picture offers, there.
+    Menu(Point),
     /// There is work that is neither copied nor saved.
     Question(After),
 }
@@ -193,14 +232,14 @@ pub enum Message {
     Typed(text_editor::Action),
 
     Finish(Way, After),
-    Finished(Arc<Document>, After, Option<Finished>),
+    Finished(Arc<Document>, Option<Finished>),
     Discard(After),
 
     OpenPhoto(PathBuf),
     Browsed(Option<PathBuf>),
     SaveAs(Option<PathBuf>),
-    Opened(Option<Result<Arc<RgbaImage>, OpenError>>),
-    Pasted(Option<Result<Arc<RgbaImage>, PasteError>>),
+    Opened(usize, Option<Result<Arc<RgbaImage>, OpenError>>),
+    Pasted(usize, Option<Result<Arc<RgbaImage>, PasteError>>),
     Photos(Option<Vec<photos::Photo>>, bool),
 
     TogglePreferences,
@@ -228,7 +267,11 @@ pub enum Message {
 impl App {
     /// The state at launch, with the saved preferences in effect before the
     /// first frame is drawn.
-    pub fn boot(start: Start, lock: Option<CaptureLock>) -> (Self, Task<Message>) {
+    pub fn boot(
+        start: Start,
+        lock: Option<CaptureLock>,
+        last_words: LastWords,
+    ) -> (Self, Task<Message>) {
         let prefs_path = preferences::file_path();
         let loaded = prefs_path
             .as_deref()
@@ -243,11 +286,15 @@ impl App {
         let mut app = Self::new(prefs);
         app.prefs_path = prefs_path;
         app.lock = lock;
+        app.last_words = last_words;
         let notice = error.map_or_else(Task::none, |error| {
             tracing::warn!("cannot read the preferences: {error}");
-            app.warn(t_with("preferences_load_failed", &[("error", &error)]))
+            app.warn(t("preferences_load_failed").to_string())
         });
         let begun = app.begin(start);
+        if matches!(app.stage, Stage::Home { .. }) {
+            app.cannot_capture = capture::why_not();
+        }
         let photos = app.load_photos(false);
         let settled = app.settle(true);
         (app, Task::batch([notice, begun, photos, settled]))
@@ -255,27 +302,32 @@ impl App {
 
     pub fn new(prefs: Prefs) -> Self {
         let window = crate::ui::look::DRAWN_FOR;
-        let tool = prefs.tool as u8;
+        let now = Instant::now();
+        let saved_tool = (prefs.tool, prefs.ink);
         Self {
             prefs,
             prefs_path: None,
             page: None,
             stage: Stage::Home { problem: None },
-            is_opening: false,
+            opening: None,
+            openings: 0,
             sheet: None,
             notice: None,
             notices: 0,
+            finishing: 0,
             leaving: None,
+            leaving_since: now,
+            last_words: LastWords::default(),
             window,
             scale_factor: 1.0,
             is_full: false,
-            now: Instant::now(),
+            now,
             cross: None,
             steps: 0,
             is_bare: false,
             motion: Motion {
                 corners: Glide::new(Rectangle::default(), QUICK),
-                disc: Glide::new(f32::from(tool), QUICK),
+                disc: Glide::new(f32::from(saved_tool.0 as u8), QUICK),
                 bar: Glide::new(1.0, QUICK),
                 rest: Glide::new(1.0, QUICK),
                 flight: Glide::new(0.0, FLIGHT),
@@ -283,7 +335,11 @@ impl App {
             },
             inks: Inks::plain(Color::WHITE),
             photos: Vec::new(),
-            shortcuts: shortcuts::lines(),
+            cannot_capture: None,
+            desktop: Desktop::current(),
+            program: shortcuts::program(),
+            has_copied_lines: false,
+            saved_tool,
             lock: None,
             is_quick: false,
         }
@@ -294,23 +350,24 @@ impl App {
             Start::Home => Task::none(),
             Start::File(path) => self.open(path),
             Start::StandardInput => {
-                self.is_opening = true;
+                let number = self.expect_a_picture();
                 Task::perform(
                     background::run(|| open::standard_input().map(Arc::new)),
-                    Message::Opened,
+                    move |answer| Message::Opened(number, answer),
                 )
             }
+            // A capture that failed opens an ordinary window.
             Start::Region { capture, is_quick } => {
-                self.is_quick = is_quick;
-                self.is_full = true;
+                self.is_full = capture.is_ok();
+                self.is_quick = is_quick && self.is_full;
                 self.freeze(capture)
             }
             Start::Window(capture) => {
-                self.is_full = true;
+                self.is_full = capture.is_ok();
                 self.take_window(capture)
             }
             Start::Screen(capture) => {
-                self.is_full = true;
+                self.is_full = capture.is_ok();
                 match capture {
                     Ok(capture) => {
                         let screen = &capture.screens[0];
@@ -385,6 +442,8 @@ impl App {
     fn show_on(&mut self, document: Document, table: Table) {
         let desk = Desk::new(document, self.prefs.tool, self.prefs.ink, table);
         self.stage = Stage::Editing(Box::new(desk));
+        // Nothing left to choose: the capture keys work again.
+        self.lock = None;
         (self.cross, self.sheet) = (None, None);
         self.motion.flight.jump(0.0);
     }
@@ -444,12 +503,16 @@ impl App {
             }
 
             Message::Finish(way, after) => return self.finish(way, after),
-            Message::Finished(document, after, finished) => {
-                return self.finished(&document, after, finished);
-            }
+            Message::Finished(document, finished) => return self.finished(&document, finished),
             Message::Discard(after) => {
                 self.sheet = None;
-                return self.go(after);
+                let is_opening = matches!(after, After::Open(_));
+                let given_up = self.desk().map(|desk| desk.editor.document().snapshot());
+                let gone = self.go(after);
+                if let Some(opening) = self.opening.as_mut().filter(|_| is_opening) {
+                    opening.given_up = given_up;
+                }
+                return gone;
             }
 
             Message::OpenPhoto(path) => return self.leave(After::Open(path)),
@@ -465,21 +528,13 @@ impl App {
                 });
                 return Task::batch([back, saved]);
             }
-            Message::Opened(answer) => {
-                self.is_opening = false;
-                match answer {
-                    Some(Ok(picture)) => return self.go(After::Show(picture)),
-                    Some(Err(problem)) => return self.warn(problem.message()),
-                    None => return self.warn(t("open_damaged").to_string()),
-                }
+            Message::Opened(number, answer) => {
+                let answer = answer.unwrap_or(Err(OpenError::Damaged));
+                return self.arrived(number, answer.map_err(|problem| problem.message()));
             }
-            Message::Pasted(answer) => {
-                self.is_opening = false;
-                match answer {
-                    Some(Ok(picture)) => return self.leave(After::Show(picture)),
-                    Some(Err(problem)) => return self.warn(problem.message()),
-                    None => return self.warn(t("open_damaged").to_string()),
-                }
+            Message::Pasted(number, answer) => {
+                let answer = answer.unwrap_or(Err(PasteError::Open(OpenError::Damaged)));
+                return self.arrived(number, answer.map_err(|problem| problem.message()));
             }
             Message::Photos(photos, is_new) => {
                 if let Some(photos) = photos {
@@ -493,9 +548,10 @@ impl App {
 
             Message::TogglePreferences => {
                 self.sheet = None;
+                self.has_copied_lines = false;
                 self.page = match self.page {
                     Some(_) => None,
-                    None => Some(Page::default()),
+                    None => Some(Page::open(0)),
                 };
                 if self.page.is_none() {
                     return self.load_photos(false);
@@ -503,10 +559,8 @@ impl App {
             }
             Message::ShowKeys => {
                 self.sheet = None;
-                self.page = Some(Page {
-                    category: screens::preferences::KEYS_CATEGORY,
-                    ..Page::default()
-                });
+                self.has_copied_lines = false;
+                self.page = Some(Page::open(screens::preferences::KEYS_CATEGORY));
             }
             Message::Category(category) => {
                 if let Some(page) = &mut self.page {
@@ -522,21 +576,18 @@ impl App {
                 }
             }
             Message::Preference(change) => {
-                self.prefs.standard.update(change);
-                let saved = self.save_preferences();
+                let saved = self.change_preferences(|prefs| prefs.standard.update(change));
                 if matches!(change, Change::Theme { .. }) {
                     return Task::batch([saved, self.say(t("theme_applied").to_string())]);
                 }
                 return saved;
             }
             Message::Language(language) => {
-                self.prefs.language = language;
                 i18n::set_locale(language.locale());
-                return self.save_preferences();
+                return self.change_preferences(|prefs| prefs.language = language);
             }
             Message::Captures(captures) => {
-                self.prefs.captures = captures;
-                return self.save_preferences();
+                return self.change_preferences(|prefs| prefs.captures = captures.clone());
             }
             Message::PickFolder => return self.pick_folder(),
             Message::FolderPicked(folder) => {
@@ -544,18 +595,16 @@ impl App {
                 let Some(folder) = folder else {
                     return back;
                 };
-                self.prefs.captures.folder = Some(folder);
-                return Task::batch([back, self.save_preferences()]);
+                let saved =
+                    self.change_preferences(|prefs| prefs.captures.folder = Some(folder.clone()));
+                return Task::batch([back, saved]);
             }
             Message::ShowFolder => return self.show_folder(),
             Message::CopyShortcuts(lines) => {
-                let said = self.say(t("shortcuts_copied").to_string());
-                return Task::batch([iced::clipboard::write(lines), said]);
+                self.has_copied_lines = true;
+                return iced::clipboard::write(lines);
             }
-            Message::Welcomed => {
-                self.prefs.welcomed = true;
-                return self.save_preferences();
-            }
+            Message::Welcomed => return self.change_preferences(|prefs| prefs.welcomed = true),
 
             Message::DismissNotice => self.notice = None,
             Message::NoticeOver(number) => {
@@ -617,9 +666,19 @@ impl App {
         let places = Places::new(self.window, &look);
         if let Stage::Editing(desk) = &mut self.stage {
             let bottom = places.window.height - places.bar.y + 24.0 * places.unit;
-            desk.table
-                .view
-                .set_margins(places.header + 28.0 * places.unit, bottom);
+            // With the corners of the viewfinder around the picture.
+            let around = 28.0 * places.unit;
+            let pile = places.pile();
+            let corner = if places.shows_pile && !self.photos.is_empty() {
+                Size::new(
+                    places.window.width - pile.x + around,
+                    places.window.height - pile.y,
+                )
+            } else {
+                Size::ZERO
+            };
+            let view = &mut desk.table.view;
+            view.set_margins(places.header + around, bottom, corner);
         }
         let wants_keyboard = match &mut self.stage {
             Stage::Home { .. } => false,
@@ -643,10 +702,25 @@ impl App {
         }
         self.inks = self.read_inks(&look, &places);
 
+        let greeted = self.greet();
         if wants_keyboard {
-            return operation::focus(FIELD);
+            return Task::batch([greeted, operation::focus(FIELD)]);
         }
-        Task::none()
+        greeted
+    }
+
+    /// The bar has no undo, no help and no way out, so the first picture says
+    /// where they are. Once.
+    fn greet(&mut self) -> Task<Message> {
+        let is_calm = self.notice.is_none() && self.leaving.is_none() && self.page.is_none();
+        if self.prefs.knows_menu || !is_calm || self.desk().is_none() {
+            return Task::none();
+        }
+        let saved = self.change_preferences(|prefs| prefs.knows_menu = true);
+        Task::batch([
+            saved,
+            self.say_for(t("menu_exists").to_string(), FIRST_NOTICE),
+        ])
     }
 
     /// Where the four corners of the viewfinder go, and whether they are being
@@ -732,6 +806,10 @@ impl App {
 
     /// Says what was done, for a few seconds.
     fn say(&mut self, text: String) -> Task<Message> {
+        self.say_for(text, NOTICE)
+    }
+
+    fn say_for(&mut self, text: String, time: Duration) -> Task<Message> {
         self.notices += 1;
         let number = self.notices;
         self.notice = Some(Notice {
@@ -743,9 +821,8 @@ impl App {
             // The tests run every task to its end.
             return Task::none();
         }
-        Task::perform(background::run(|| std::thread::sleep(NOTICE)), move |_| {
-            Message::NoticeOver(number)
-        })
+        let wait = background::run(move || std::thread::sleep(time));
+        Task::perform(wait, move |_| Message::NoticeOver(number))
     }
 
     /// Says what went wrong, until the user has read it.
@@ -760,40 +837,104 @@ impl App {
         Task::none()
     }
 
-    /// Writes the preferences after a change; there is no Save button. A
-    /// failure is shown, and the change still applies until the window closes.
-    fn save_preferences(&mut self) -> Task<Message> {
+    /// Changes the preferences and their file; there is no Save button. The
+    /// change is made to what the file holds now: another window can have
+    /// changed something else. A failure is shown, and the change still
+    /// applies until the window closes.
+    fn change_preferences(&mut self, change: impl Fn(&mut Prefs)) -> Task<Message> {
+        change(&mut self.prefs);
         let Some(path) = &self.prefs_path else {
             return Task::none();
         };
-        match preferences::save(path, &self.prefs) {
-            Ok(()) => Task::none(),
-            Err(error) => self.warn(t_with(
-                "preferences_save_failed",
-                &[("error", &error.to_string())],
-            )),
+        let mut saved = preferences::load(path).unwrap_or_else(|_| self.prefs.clone());
+        change(&mut saved);
+        let Err(error) = preferences::save(path, &saved) else {
+            return Task::none();
+        };
+        let kind = trouble::noted("cannot save the preferences", &error);
+        self.warn(t_with(
+            "preferences_save_failed",
+            &[("reason", trouble::plain(kind))],
+        ))
+    }
+
+    /// Keeps the last tool and ink for the next capture. Nobody asked for it,
+    /// so a file that cannot be read is left alone.
+    fn save_tool(&mut self) {
+        let last = (self.prefs.tool, self.prefs.ink);
+        let Some(path) = self.prefs_path.as_ref().filter(|_| last != self.saved_tool) else {
+            return;
+        };
+        let saved = preferences::load(path).and_then(|mut prefs| {
+            (prefs.tool, prefs.ink) = last;
+            preferences::save(path, &prefs).map_err(|error| error.to_string())
+        });
+        match saved {
+            Ok(()) => self.saved_tool = last,
+            Err(error) => tracing::warn!("the last tool is not kept: {error}"),
         }
     }
 
+    /// The lines that bind the capture keys of this desktop.
+    pub fn shortcuts(&self) -> String {
+        shortcuts::lines_for(self.desktop, &self.program)
+    }
+
     fn paste(&mut self) -> Task<Message> {
-        self.is_opening = true;
+        let number = self.expect_a_picture();
         Task::perform(
             background::run(|| clipboard::paste().map(Arc::new)),
-            Message::Pasted,
+            move |answer| Message::Pasted(number, answer),
         )
     }
 
     fn open(&mut self, path: PathBuf) -> Task<Message> {
-        self.is_opening = true;
+        let number = self.expect_a_picture();
         Task::perform(
             background::run(move || open::file(&path).map(Arc::new)),
-            Message::Opened,
+            move |answer| Message::Opened(number, answer),
         )
+    }
+
+    fn expect_a_picture(&mut self) -> usize {
+        self.openings += 1;
+        self.opening = Some(Opening {
+            number: self.openings,
+            given_up: None,
+        });
+        self.openings
+    }
+
+    /// The picture `number` is there, or the reason why it is not.
+    fn arrived(&mut self, number: usize, picture: Result<Arc<RgbaImage>, String>) -> Task<Message> {
+        let is_awaited = |opening: &mut Opening| opening.number == number;
+        let Some(opening) = self.opening.take_if(is_awaited) else {
+            return Task::none();
+        };
+        if self.leaving.is_some() {
+            return Task::none();
+        }
+        // The last picture can have flown away before this one was asked for.
+        self.motion.flight.go(0.0, self.now);
+        let picture = match picture {
+            Ok(picture) => picture,
+            Err(problem) => return self.warn(problem),
+        };
+        // It took some time, in which the user could draw.
+        let is_given_up = self
+            .desk()
+            .zip(opening.given_up)
+            .is_some_and(|(desk, work)| desk.editor.document().is_same_work(&work));
+        if is_given_up {
+            self.go(After::Show(picture))
+        } else {
+            self.leave(After::Show(picture))
+        }
     }
 
     pub fn is_moving(&self) -> bool {
         let motion = &self.motion;
-        self.is_opening && colony_ui::effects_enabled()
+        self.opening.is_some() && colony_ui::effects_enabled()
             || motion.corners.is_moving(self.now)
             || [
                 &motion.disc,

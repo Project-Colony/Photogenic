@@ -2,7 +2,7 @@
 //! shows them and changes no configuration by itself.
 
 use crate::{COPY, REGION, SCREEN, WINDOW};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Desktop {
@@ -35,6 +35,42 @@ impl Desktop {
             Self::Other
         }
     }
+
+    /// Hyprland alone says where its windows are.
+    pub fn knows_windows(self) -> bool {
+        matches!(self, Self::HyprlandLua | Self::HyprlandConf)
+    }
+
+    /// The file that holds the keys, as the user would write its name.
+    pub fn configuration(self) -> Option<&'static str> {
+        match self {
+            Self::HyprlandLua => Some("~/.config/hypr/hyprland.lua"),
+            Self::HyprlandConf => Some("~/.config/hypr/hyprland.conf"),
+            Self::Sway => Some("~/.config/sway/config"),
+            Self::Niri => Some("~/.config/niri/config.kdl"),
+            Self::Other => None,
+        }
+    }
+}
+
+/// This program, wherever it is: Colony installs it outside of `PATH`.
+pub fn program() -> PathBuf {
+    std::env::current_exe().map_or_else(|_| env!("CARGO_PKG_NAME").into(), without_mark)
+}
+
+/// Linux marks the address of a running program whose file was replaced, by an
+/// update for one. The new file is at the same address.
+fn without_mark(program: PathBuf) -> PathBuf {
+    program
+        .to_str()
+        .and_then(|path| path.strip_suffix(" (deleted)"))
+        .map(PathBuf::from)
+        .unwrap_or(program)
+}
+
+/// The same as one word for a shell, for the commands that a message shows.
+pub fn program_in_shell() -> String {
+    quoted(&program().to_string_lossy())
 }
 
 /// What puts Photogenic on the key alone, out of `lines`.
@@ -44,21 +80,16 @@ pub fn first(lines: &str) -> String {
     first.join("\n")
 }
 
-/// The lines for this desktop and this program: Colony installs it outside of
-/// `PATH`, so they hold its whole address.
-pub fn lines() -> String {
-    let program = std::env::current_exe().unwrap_or_else(|_| env!("CARGO_PKG_NAME").into());
-    lines_for(Desktop::current(), &program)
-}
-
 /// The keys, and what each starts: Print with nothing, Shift, Alt or Ctrl.
-fn bindings() -> [(&'static str, String); 4] {
+fn bindings(desktop: Desktop) -> impl Iterator<Item = (&'static str, String)> {
     [
         ("", REGION.to_string()),
         ("SHIFT", format!("{REGION} {COPY}")),
         ("ALT", WINDOW.to_string()),
         ("CTRL", SCREEN.to_string()),
     ]
+    .into_iter()
+    .filter(move |(_, command)| command != WINDOW || desktop.knows_windows())
 }
 
 pub fn lines_for(desktop: Desktop, program: &Path) -> String {
@@ -111,7 +142,7 @@ pub fn lines_for(desktop: Desktop, program: &Path) -> String {
     };
     let lines: Vec<_> = free_the_key
         .into_iter()
-        .chain(bindings().into_iter().map(bind))
+        .chain(bindings(desktop).map(bind))
         .collect();
     lines.join("\n")
 }
@@ -165,6 +196,21 @@ mod tests {
             "Ctrl+Print { spawn \"/p\" \"screen\"; }"
         );
         assert_eq!(first(Desktop::Other).unwrap(), "/p screen");
+        for desktop in [Desktop::Sway, Desktop::Niri, Desktop::Other] {
+            let lines = lines_for(desktop, Path::new("/p"));
+            assert!(!lines.contains("window"), "it only works on Hyprland");
+            assert_eq!(lines.lines().count(), 3);
+        }
+    }
+
+    #[test]
+    fn a_program_replaced_by_an_update_is_still_found() {
+        for (told, meant) in [
+            ("/apps/photogenic (deleted)", "/apps/photogenic"),
+            ("/apps/photogenic", "/apps/photogenic"),
+        ] {
+            assert_eq!(without_mark(told.into()), PathBuf::from(meant));
+        }
     }
 
     #[test]

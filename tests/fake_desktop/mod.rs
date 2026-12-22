@@ -50,6 +50,8 @@ pub struct FakeScreen {
     pub y: i32,
     pub width: i32,
     pub height: i32,
+    /// Accepts to be captured, and never is: it sleeps, or the desktop hangs.
+    pub is_stuck: bool,
 }
 
 pub enum Clipboard {
@@ -62,8 +64,6 @@ pub enum Clipboard {
 
 pub struct State {
     screens: Vec<FakeScreen>,
-    /// Accepts to capture, and never does.
-    is_stuck: bool,
     pub clipboard: Clipboard,
     devices: Vec<ExtDataControlDeviceV1>,
 }
@@ -78,12 +78,7 @@ pub struct FakeDesktop {
 pub const DISPLAY: &str = "wayland-test";
 
 impl FakeDesktop {
-    pub fn start(
-        folder: &Path,
-        screens: Vec<FakeScreen>,
-        clipboard: Clipboard,
-        is_stuck: bool,
-    ) -> Self {
+    pub fn start(folder: &Path, screens: Vec<FakeScreen>, clipboard: Clipboard) -> Self {
         static COUNT: AtomicU32 = AtomicU32::new(0);
         let runtime = folder.join(format!("run{}", COUNT.fetch_add(1, Ordering::Relaxed)));
         std::fs::create_dir_all(&runtime).unwrap();
@@ -103,7 +98,6 @@ impl FakeDesktop {
 
         let state = Arc::new(Mutex::new(State {
             screens,
-            is_stuck,
             clipboard,
             devices: Vec::new(),
         }));
@@ -243,7 +237,7 @@ impl Dispatch<ZwlrScreencopyFrameV1, usize> for State {
         _: &mut DataInit<'_, Self>,
     ) {
         if let zwlr_screencopy_frame_v1::Request::Copy { buffer } = request
-            && !state.is_stuck
+            && !state.screens[*index].is_stuck
         {
             // The fourth byte means nothing in this format.
             let pixels: Vec<u8> = state.screens[*index]

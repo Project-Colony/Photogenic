@@ -14,13 +14,14 @@ use crate::engine::view::Zoom;
 use crate::i18n::{t, t_with};
 use crate::quick;
 use crate::screens::{self, places::Places};
+use crate::trouble;
 use crate::ui::viewfinder::Pointed;
 use crate::ui::{Look, focus};
 use iced::keyboard::Modifiers;
+use iced::time::Duration;
 use iced::widget::operation;
 use iced::{Point, Rectangle, Size, Task, Vector};
-use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 
 /// How much a notch of the wheel enlarges.
 const NOTCH: f32 = 1.2;
@@ -28,13 +29,18 @@ const NOTCH: f32 = 1.2;
 const SLIDE: f32 = 60.0;
 /// How far from a corner of the viewfinder it can be caught.
 const CORNER_REACH: f32 = 12.0;
+/// How long a slow disk is waited for before the window can be closed anyway.
+const PATIENCE: Duration = Duration::from_secs(3);
 /// How near a stroke has to come for the bar to step aside.
 const TOO_NEAR: f32 = 40.0;
 
 impl App {
     pub(super) fn act(&mut self, action: Action) -> Task<Message> {
         if self.leaving.is_some() {
-            return Task::none();
+            return match action {
+                Action::Close | Action::Escape => self.insist(),
+                _ => Task::none(),
+            };
         }
         match action {
             Action::Focus(forward) => {
@@ -122,6 +128,7 @@ impl App {
                 }
             }
             Action::NextScreen => choosing.next_screen(window, scale_factor),
+            Action::Help => self.sheet = Some(Sheet::Help),
             _ => {}
         }
         Task::none()
@@ -165,7 +172,13 @@ impl App {
             return Task::none();
         };
         match action {
-            Action::Accept => return self.finish(Way::Done, After::Close),
+            Action::Accept => {
+                if desk.editor.accept_crop() {
+                    self.prefs.tool = desk.editor.tool();
+                    return Task::none();
+                }
+                return self.finish(Way::Done, After::Close);
+            }
             Action::Copy => return self.finish(Way::Copy, After::Stay),
             Action::Save => return self.finish(Way::Save, After::Stay),
             Action::SaveAs => return self.ask_where_to_save(),
@@ -262,11 +275,14 @@ impl App {
             return Task::none();
         }
         // A press beside a sheet closes it, and nothing more.
-        if self.sheet.is_some() {
-            if matches!(pointed, Pointed::Pressed(..) | Pointed::PressedTwice(..)) {
+        match (&self.sheet, pointed) {
+            (None, _) => {}
+            (Some(Sheet::Menu(_) | Sheet::Colours | Sheet::Endings), Pointed::Asked(_)) => {}
+            (Some(_), Pointed::Pressed(..) | Pointed::PressedTwice(..)) => {
                 self.sheet = None;
+                return Task::none();
             }
-            return Task::none();
+            _ => return Task::none(),
         }
         match &self.stage {
             Stage::Home { .. } => Task::none(),
@@ -293,7 +309,7 @@ impl App {
                     return self.keep(frame);
                 }
             }
-            Pointed::Panned(_) | Pointed::Scrolled(..) => {}
+            Pointed::Panned(_) | Pointed::Scrolled(..) | Pointed::Asked(_) => {}
         }
         Task::none()
     }
@@ -337,6 +353,13 @@ impl App {
                 desk.release();
                 self.step_aside(None);
             }
+            Pointed::Asked(at) => {
+                if !desk.editor.is_busy() {
+                    let pointer = desk.pointer(at, Modifiers::empty());
+                    desk.editor.select_at(pointer);
+                    self.sheet = Some(Sheet::Menu(at));
+                }
+            }
             Pointed::Panned(by) => desk.table.view.pan(by),
             Pointed::Scrolled(at, lines, modifiers) => {
                 let view = &mut desk.table.view;
@@ -372,6 +395,7 @@ impl App {
             return None;
         }
         let places = Places::new(self.window, &Look::current(self.window));
+        let corners = screens::corners(self, &places);
         [
             Grip::TopLeft,
             Grip::TopRight,
@@ -379,10 +403,13 @@ impl App {
             Grip::BottomRight,
         ]
         .into_iter()
-        .zip(screens::corners(self, &places).lines())
-        .find(|(_, line)| {
-            line.windows(2)
-                .any(|ends| distance_to_segment(at, ends[0], ends[1]) <= CORNER_REACH)
+        .zip(corners.lines().into_iter().zip(corners.inks))
+        .find(|(_, (line, ink))| {
+            let is_drawn = ink.a > 0.0;
+            is_drawn
+                && line
+                    .windows(2)
+                    .any(|ends| distance_to_segment(at, ends[0], ends[1]) <= CORNER_REACH)
         })
         .map(|(grip, _)| grip)
     }
@@ -397,10 +424,10 @@ impl App {
 
     /// Goes on with `after`, once nothing can be lost.
     pub(super) fn leave(&mut self, after: After) -> Task<Message> {
-        let has_work = self.desk().is_some_and(|desk| {
+        let has_work = self.desk_mut().is_some_and(|desk| {
             // An empty text is an object until it is finished.
-            let text = desk.editor.typing().map(|text| text.content.trim());
-            desk.editor.document().has_unkept_work() && text != Some("")
+            desk.editor.finish_text();
+            desk.editor.document().has_unkept_work()
         });
         if has_work {
             self.page = None;
@@ -414,9 +441,14 @@ impl App {
         match after {
             After::Stay => Task::none(),
             After::Close => {
-                // For the last tool, colour and thickness.
-                let saved = self.save_preferences();
-                saved.chain(iced::exit())
+                self.save_tool();
+                if self.finishing > 0 {
+                    // The end of the program would take the copy or the file
+                    // with it: `finished` closes the window.
+                    self.wait_for(After::Close);
+                    return Task::none();
+                }
+                iced::exit()
             }
             After::Open(path) => self.open(path),
             After::Show(picture) => {
@@ -428,6 +460,26 @@ impl App {
                 Task::none()
             }
         }
+    }
+
+    /// Shows nothing but the picture that leaves, until it is copied or saved.
+    fn wait_for(&mut self, after: After) {
+        self.leaving = Some(after);
+        self.leaving_since = self.now;
+        (self.sheet, self.notice, self.page) = (None, None, None);
+        self.motion.flight.go(1.0, self.now);
+    }
+
+    /// The window is asked to close while a copy or a file is being made. A
+    /// disk of the network can hang for ever: the second time is an answer.
+    fn insist(&mut self) -> Task<Message> {
+        if self.now.duration_since(self.leaving_since) < PATIENCE {
+            return Task::none();
+        }
+        if self.notice.is_some() {
+            return iced::exit();
+        }
+        self.warn(t("still_finishing").to_string())
     }
 
     pub(super) fn finish(&mut self, way: Way, after: After) -> Task<Message> {
@@ -457,30 +509,30 @@ impl App {
         };
 
         self.sheet = None;
+        self.finishing += 1;
         if !matches!(after, After::Stay) {
-            self.leaving = Some(after.clone());
-            self.motion.flight.go(1.0, self.now);
+            self.wait_for(after);
         }
         let work = {
             let document = document.clone();
             move || finish(&flatten(&document), wanted)
         };
         Task::perform(background::run(work), move |finished| {
-            Message::Finished(document.clone(), after.clone(), finished)
+            Message::Finished(document.clone(), finished)
         })
     }
 
     pub(super) fn finished(
         &mut self,
         document: &Document,
-        after: After,
         finished: Option<Finished>,
     ) -> Task<Message> {
-        self.leaving = None;
+        self.finishing -= 1;
         let problems = finished
             .as_ref()
             .map_or_else(|| vec![t("finish_failed").to_string()], Finished::problems);
         let copied = matches!(&finished, Some(finished) if matches!(finished.copied, Some(Ok(()))));
+        let is_lost = matches!(&finished, Some(finished) if matches!(finished.saved, Some(Err(_))));
         let file = finished.and_then(|finished| finished.saved?.ok());
         let is_new = file.is_some();
         if (copied || is_new)
@@ -491,19 +543,32 @@ impl App {
         let shown = file.as_deref().map(dialogs::short);
         if !problems.is_empty() {
             // The picture comes back: nothing is lost.
+            self.leaving = None;
             self.motion.flight.go(0.0, self.now);
             self.is_quick = false;
+            // What worked is said too, and where else the picture can go.
+            let copied = copied.then(|| t("copied").to_string());
             let saved = shown.map(|path| t_with("saved_to", &[("path", &path)]));
-            let text: Vec<_> = problems.into_iter().chain(saved).collect();
+            let elsewhere = is_lost.then(|| t("save_elsewhere").to_string());
+            let text = problems.into_iter().chain(elsewhere);
+            let text: Vec<_> = text.chain(copied).chain(saved).collect();
             return Task::batch([self.warn(text.join("\n")), self.load_photos(is_new)]);
         }
-        if self.is_quick {
-            let done = quick::done(file.as_deref());
-            let told = background::run(move || quick::notify(&done));
-            return Task::future(told).discard().chain(self.go(after));
-        }
-        if !matches!(after, After::Stay) {
-            return self.go(after);
+        if self.leaving.is_some() {
+            if self.finishing > 0 {
+                return Task::none();
+            }
+            if self.is_quick {
+                let mut words = self
+                    .last_words
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                *words = Some(quick::done(file.as_deref()));
+            }
+            return self
+                .leaving
+                .take()
+                .map_or_else(Task::none, |after| self.go(after));
         }
         let said = match shown {
             Some(path) => self.say(t_with("saved_to", &[("path", &path)])),
@@ -515,12 +580,15 @@ impl App {
     /// A new capture. This window would be on it, so another Photogenic takes
     /// it once this one is gone.
     fn capture(&mut self) -> Task<Message> {
-        if !cfg!(target_os = "linux") {
+        if self.cannot_capture.is_some() {
             return Task::none();
         }
         match dialogs::start_again() {
             Ok(()) => iced::exit(),
-            Err(error) => self.warn(t_with("capture_refused", &[("reason", &error.to_string())])),
+            Err(error) => {
+                trouble::noted("cannot start again", &error);
+                self.warn(t("capture_no_start").to_string())
+            }
         }
     }
 
@@ -556,27 +624,21 @@ impl App {
     }
 
     pub(super) fn show_folder(&mut self) -> Task<Message> {
-        let shown = self
-            .prefs
-            .captures
-            .folder()
-            .ok_or_else(|| t("save_no_folder").to_string())
-            .and_then(|folder: PathBuf| {
-                std::fs::create_dir_all(&folder)
-                    .and_then(|()| dialogs::show(&folder))
-                    .map_err(|error| {
-                        let path = dialogs::short(&folder);
-                        let reason = error.to_string();
-                        t_with(
-                            "folder_unreachable",
-                            &[("path", &path), ("reason", &reason)],
-                        )
-                    })
-            });
-        match shown {
-            Ok(()) => Task::none(),
-            Err(problem) => self.warn(problem),
+        let Some(folder) = self.prefs.captures.folder() else {
+            return self.warn(t("save_no_folder").to_string());
+        };
+        let path = dialogs::short(&folder);
+        if let Err(error) = std::fs::create_dir_all(&folder) {
+            let kind = trouble::noted("cannot make the folder", &error);
+            let reason = trouble::plain(kind);
+            let words = [("path", &*path), ("reason", reason)];
+            return self.warn(t_with("folder_unreachable", &words));
         }
+        if let Err(error) = dialogs::show(&folder) {
+            trouble::noted("no file manager", &error);
+            return self.warn(t_with("folder_not_shown", &[("path", &path)]));
+        }
+        Task::none()
     }
 }
 

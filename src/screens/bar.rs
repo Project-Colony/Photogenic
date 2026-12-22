@@ -4,7 +4,7 @@
 use super::command;
 use super::places::{BAR, FOLDED, Places};
 use crate::app::desk::Desk;
-use crate::app::{Action, After, App, Message, Sheet, Way};
+use crate::app::{Action, App, Message, Sheet};
 use crate::engine::document::object::{Colour, Ink, Thickness};
 use crate::engine::editor::Tool;
 use crate::i18n::t;
@@ -14,7 +14,9 @@ use crate::ui::{Look, Press, Status};
 use iced::alignment::Vertical;
 use iced::widget::canvas::{Frame, Path, Stroke};
 use iced::widget::{Stack, canvas, container, mouse_area, pin, row, space, tooltip};
-use iced::{Color, Element, Length, Padding, Point, Rectangle, Renderer, Theme, border, mouse};
+use iced::{
+    Color, Element, Length, Padding, Point, Rectangle, Renderer, Theme, Vector, border, mouse,
+};
 
 /// The colours of the design: white, red, yellow, green.
 const USUAL: [&str; 4] = [
@@ -43,7 +45,10 @@ pub fn view<'a>(app: &App, desk: &Desk, look: &Look, places: &Places) -> Element
         let icon = icon(each, desk.editor.document().next_number());
         let button =
             tool_button(look, icon, each == tool, unit).on_press(Message::Act(Action::Tool(each)));
-        let key = (index + 1).to_string();
+        let mut key = (index + 1).to_string();
+        if each == Tool::Text {
+            key = format!("{key}   {}", t("text_ends"));
+        }
         hint(look, button, t(name(each)), &key, tooltip::Position::Top)
     });
     let tools = row(tools).spacing(GAP * unit);
@@ -91,9 +96,11 @@ pub fn view<'a>(app: &App, desk: &Desk, look: &Look, places: &Places) -> Element
     })
     .width(DISC * unit)
     .height(DISC * unit)
-    .on_press(Message::Finish(Way::Done, After::Close))
+    .on_press(Message::Act(Action::Accept))
     .on_more(Message::Sheet(Sheet::Endings));
-    let explained = if app.prefs.captures.keep_files {
+    let explained = if desk.editor.has_new_crop() {
+        "done_keeps_the_crop"
+    } else if app.prefs.captures.keep_files {
         "done_copies_and_saves"
     } else {
         "done_copies"
@@ -238,12 +245,8 @@ fn in_bar(chosen: Colour) -> impl Iterator<Item = (&'static str, Colour)> {
     let usual = USUAL
         .iter()
         .filter_map(|usual| Colour::choices().find(|(name, _)| name == usual));
-    let kept = if is_usual {
-        USUAL.len()
-    } else {
-        USUAL.len() - 1
-    };
-    let other = Colour::choices().filter(move |(_, colour)| !is_usual && *colour == chosen);
+    let other = Colour::choices().find(|(_, colour)| !is_usual && *colour == chosen);
+    let kept = USUAL.len() - usize::from(other.is_some());
     usual.take(kept).chain(other)
 }
 
@@ -263,7 +266,7 @@ fn dot<'a>(
         Message::Colour(colour)
     };
     let side = if opens { DISC } else { DOT };
-    let button = Press::new(space(), draw_dot(look, colour, chosen, unit))
+    let button = Press::new(space(), draw_dot(look, colour, chosen, unit, true))
         .width(side * unit)
         .height(DISC * unit)
         .on_press(message)
@@ -281,6 +284,7 @@ fn draw_dot(
     colour: Colour,
     chosen: Option<Thickness>,
     unit: f32,
+    has_more: bool,
 ) -> impl Fn(&mut Frame, Status) + 'static {
     let look = *look;
     let alpha = look.glass_ink.a;
@@ -309,6 +313,13 @@ fn draw_dot(
                             .with_width(1.5 * unit),
                     );
                 }
+                if has_more {
+                    // Three sizes: they are behind this dot.
+                    for (x, radius) in [(-5.0, 0.9), (-0.5, 1.5), (5.0, 2.2)] {
+                        let at = middle + Vector::new(x, 18.6) * unit;
+                        frame.fill(&Path::circle(at, radius * unit), look.glass_muted);
+                    }
+                }
             }
             None => frame.fill(&Path::circle(middle, 9.0 * grown * unit), fill),
         }
@@ -334,7 +345,7 @@ pub fn colours<'a>(ink: Ink, look: &Look, places: &Places) -> Element<'a, Messag
     let unit = places.bar_unit * if places.folded { 0.9 } else { 1.0 };
     let dots = Colour::choices().map(|(name, colour)| {
         let chosen = (colour == ink.colour).then_some(Thickness::Medium);
-        let button = Press::new(space(), draw_dot(look, colour, chosen, unit * 1.15))
+        let button = Press::new(space(), draw_dot(look, colour, chosen, unit * 1.15, false))
             .width(34.0 * unit)
             .height(40.0 * unit)
             .on_press(Message::Colour(colour));
@@ -399,21 +410,8 @@ pub fn endings<'a>(look: &Look, places: &Places) -> Element<'a, Message> {
         ),
     ]
     .map(|(name, key, action)| {
-        let line = row![
-            glass::words(look, t(name), 13.0, look.glass_ink),
-            space().width(Length::Fill),
-            glass::words(look, key, 12.0, look.glass_muted),
-        ]
-        .align_y(Vertical::Center);
-        let look = *look;
-        Press::new(line, move |frame: &mut Frame, status: Status| {
-            let nothing = look.glass_ink.scale_alpha(0.0);
-            glass::rounded(frame, &status, nothing, look.glass_ink, look.glass_ink);
-        })
-        .width(look.px(270.0).min(places.window.width - 40.0))
-        .padding(Padding::from([look.px(9.0), look.px(14.0)]))
-        .on_press(Message::Act(action))
-        .into()
+        let width = look.px(290.0).min(places.window.width - 40.0);
+        glass::menu_line(look, t(name), &key, Some(Message::Act(action)), width).into()
     });
     above_bar(
         glass::panel(look, iced::widget::column(lines)).padding(look.px(8.0)),
@@ -449,6 +447,11 @@ const _: () = {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_colour_from_an_edited_file_leaves_no_hole_in_the_bar() {
+        assert_eq!(in_bar(Colour([1, 2, 3])).count(), 4);
+    }
 
     #[test]
     fn the_colour_in_use_is_always_in_the_bar() {

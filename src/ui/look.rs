@@ -9,6 +9,8 @@ use iced::{Color, Size};
 
 /// The window that the sizes are written for.
 pub const DRAWN_FOR: Size = Size::new(1160.0, 560.0);
+/// Nothing is cut above this size.
+pub const SMALLEST: Size = Size::new(420.0, 320.0);
 /// A larger window enlarges the controls a little. They lie over a picture, so
 /// not as much as the window.
 const LARGEST: f32 = 1.25;

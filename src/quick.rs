@@ -7,8 +7,12 @@ use crate::engine::finish::{Destination, Wanted, finish};
 use crate::engine::render::flatten;
 use crate::i18n::{t, t_with};
 use crate::preferences::{self, Captures};
+use crate::shortcuts;
+use crate::{COPY, SCREEN};
 use std::path::Path;
 use std::process::ExitCode;
+#[cfg(target_os = "linux")]
+use std::{sync::mpsc, thread, time::Duration};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Target {
@@ -49,9 +53,9 @@ fn take(target: Target, captures: &Captures) -> Result<String, String> {
         (Target::Region | Target::Screen, _) => document,
         (Target::Window, Some(window)) => document.cropped_to(window),
         (Target::Window, None) if capture.knows_windows => {
-            return Err(t("quick_no_window").to_string());
+            return Err(try_the_screen("quick_no_window"));
         }
-        (Target::Window, None) => return Err(t("quick_unknown_windows").to_string()),
+        (Target::Window, None) => return Err(try_the_screen("quick_unknown_windows")),
     };
 
     let folder = captures.folder().filter(|_| captures.keep_files);
@@ -72,6 +76,13 @@ fn take(target: Target, captures: &Captures) -> Result<String, String> {
     Ok(done(finished.saved.and_then(Result::ok).as_deref()))
 }
 
+/// A sentence that ends with the command for the whole screen, as it can be
+/// typed: the program is not in `PATH`.
+fn try_the_screen(key: &str) -> String {
+    let command = format!("{} {SCREEN} {COPY}", shortcuts::program_in_shell());
+    t_with(key, &[("command", &command)])
+}
+
 /// What became of a capture that was copied, and saved to `file`.
 pub fn done(file: Option<&Path>) -> String {
     match file {
@@ -80,16 +91,24 @@ pub fn done(file: Option<&Path>) -> String {
     }
 }
 
-/// A desktop without notifications is not a failure of the capture.
+/// A desktop without notifications is not a failure of the capture, and one
+/// that never answers does not hold the program.
 #[cfg(target_os = "linux")]
 pub fn notify(message: &str) {
-    let shown = notify_rust::Notification::new()
+    const LIMIT: Duration = Duration::from_secs(2);
+    let mut notification = notify_rust::Notification::new();
+    notification
         .appname(crate::NAME)
         .summary(crate::NAME)
-        .body(message)
-        .show();
-    if let Err(error) = shown {
-        tracing::warn!("no notification: {error}");
+        .body(message);
+    let (sender, receiver) = mpsc::channel();
+    thread::spawn(move || {
+        let _ = sender.send(notification.show().map(|_| ()));
+    });
+    match receiver.recv_timeout(LIMIT) {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => tracing::warn!("no notification: {error}"),
+        Err(_) => tracing::warn!("no notification: the desktop does not answer"),
     }
 }
 

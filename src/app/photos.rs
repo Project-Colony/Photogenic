@@ -44,30 +44,22 @@ fn develop(folder: &Path, font: Font, locale: Locale) -> Vec<Photo> {
         tracing::warn!("cannot list {}: {error}", folder.display());
         Vec::new()
     });
-    std::thread::scope(|scope| {
-        let workers: Vec<_> = found
-            .into_iter()
-            .map(|photo| {
-                let caption = caption(photo.taken, &now, locale);
-                scope.spawn(move || {
-                    let (width, height) = card::PICTURE;
-                    let picture =
-                        photos::thumbnail(&photo, width * PHOTO_SCALE, height * PHOTO_SCALE)
-                            .ok()?;
-                    let card = card::card(&picture, &caption, font, PHOTO_SCALE);
-                    let (width, height) = card.dimensions();
-                    Some(Photo {
-                        path: photo.path,
-                        handle: Handle::from_rgba(width, height, card.into_raw()),
-                    })
-                })
+    // One at a time: five large files at once would fill the memory.
+    found
+        .into_iter()
+        .filter_map(|photo| {
+            let caption = caption(photo.taken, &now, locale);
+            let (width, height) = card::PICTURE;
+            let picture =
+                photos::thumbnail(&photo, width * PHOTO_SCALE, height * PHOTO_SCALE).ok()?;
+            let card = card::card(&picture, &caption, font, PHOTO_SCALE);
+            let (width, height) = card.dimensions();
+            Some(Photo {
+                path: photo.path,
+                handle: Handle::from_rgba(width, height, card.into_raw()),
             })
-            .collect();
-        workers
-            .into_iter()
-            .filter_map(|worker| worker.join().ok().flatten())
-            .collect()
-    })
+        })
+        .collect()
 }
 
 /// The time of today's captures, the day of the others.

@@ -25,8 +25,8 @@ or pastes a picture and annotates it.
 | Command | What it does |
 |---|---|
 | `photogenic region` | freezes the screen, then keeps the region you draw or the window you click |
-| `photogenic window` | captures the window in use (Hyprland only, the others do not say where windows are) |
-| `photogenic screen` | captures the screen in use |
+| `photogenic window` | captures the active window (Hyprland only, the others do not say where windows are) |
+| `photogenic screen` | captures the screen that has the keyboard |
 | `photogenic picture.png` | opens a PNG, JPEG or WebP file. The file is not changed |
 | `grim - \| photogenic -` | opens the picture that another program sends |
 | `photogenic` | opens a window with the last captures |
@@ -40,19 +40,24 @@ In the editor:
   Keys 1 to 7 choose them. An arrow follows the curve of your hand.
 - Every object can be moved, changed or deleted until the end. Undo and redo have
   no limit. What was cropped can come back too.
-- There are nine colours and three thicknesses: click the colour in use to see
-  them.
+- With the crop tool, Enter keeps the crop and goes back to the tool from before.
+  The next Enter ends the work.
+- There are eight colours and three thicknesses: click the colour in use to see
+  them. On a light ground, a light shape gets a thin dark edge.
 - The round button, or Enter, copies the picture, saves it as a new PNG in
-  `Pictures/Photogenic` and closes. A right click on it copies only or saves only.
+  `Pictures/Photogenic` and closes. A right click on it copies or saves without
+  closing.
   A file is never replaced, and the copy stays available after the program has
   closed.
 - The last five captures lie in the corner as photos. Click one to open it.
-- Everything can be done from the keyboard. F1 lists the keys.
+- A right click on the picture opens a menu with undo, redo, delete, the list of
+  the keys (F1) and close. Everything can be done from the keyboard too.
 
 A click on the program's name opens Preferences: the folder of the captures, the
 mouse pointer in captures, the Colony themes, text size, high contrast, a
 dyslexia-friendly font, reduced motion, and English or French. Preferences also
-show the lines that put Photogenic on the Print key of Hyprland, Sway or niri.
+show the lines that put Photogenic on the Print Screen key of Hyprland, Sway or
+niri, and the file they go to.
 Photogenic never changes the configuration of your desktop.
 
 `photogenic --version` and `--help` print and exit. A wrong argument exits with
@@ -133,7 +138,7 @@ network code and connects to no server.
 |---|---|---|
 | Your captures | stored on this computer | `Pictures/Photogenic` (or the name of that folder in your language), or the folder you choose, one PNG for each. The photos in the corner are made from these files and kept nowhere. The file holds the pixels and nothing about you or the program |
 | The copied picture | kept in memory | by a small process without a window, which ends when something else is copied. A clipboard history can keep its own copy |
-| Your preferences | stored on this computer | `preferences/preferences.json` in the config folder, with the last tool and colour, written when you change one or close the window and read at launch |
+| Your preferences | stored on this computer | `preferences/preferences.json` in the config folder, with the last tool and colour, written when you change one, open your first picture or close the window, and read at launch |
 | Log | stored on this computer | `photogenic.log` in the data folder: the version, then warnings and errors from the program and its graphics libraries. Each launch starts the file over |
 
 | Platform | Config folder | Data folder |

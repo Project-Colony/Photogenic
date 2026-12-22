@@ -1,12 +1,14 @@
 //! Pictures of the screens, taken before Photogenic shows anything.
 
 #[cfg(target_os = "linux")]
+mod focus;
+#[cfg(target_os = "linux")]
 mod hyprland;
 #[cfg(target_os = "linux")]
 mod wayland;
 
 use super::geometry::Frame;
-use crate::i18n::{t, t_with};
+use crate::i18n::t;
 use image::RgbaImage;
 use std::sync::Arc;
 
@@ -57,22 +59,27 @@ impl CaptureError {
             Self::NoWayland => t("capture_no_wayland").to_string(),
             Self::NotOnThisDesktop => t("capture_not_on_this_desktop").to_string(),
             Self::TimedOut => t("capture_timed_out").to_string(),
-            Self::Refused(reason) => t_with("capture_refused", &[("reason", reason)]),
+            Self::Refused(reason) => {
+                tracing::warn!("no capture: {reason}");
+                t("capture_refused").to_string()
+            }
         }
     }
 }
 
 /// Takes a picture of every screen, with the mouse pointer or without. Waits
-/// a few seconds at most.
+/// a few seconds at most. A screen that gives nothing is left out, unless it
+/// is the one in use.
 #[cfg(target_os = "linux")]
 pub fn take(with_pointer: bool) -> Result<Capture, CaptureError> {
     // Before the capture, while the windows are where the picture will show
     // them.
     let desktop = hyprland::desktop();
-    let focused = desktop
-        .as_ref()
-        .and_then(|desktop| desktop.focused_screen());
-    let mut shots = wayland::take(with_pointer, focused)?;
+    let focused = match &desktop {
+        Some(desktop) => desktop.focused_screen().map(str::to_string),
+        None => focus::screen(),
+    };
+    let mut shots = wayland::take(with_pointer, focused.as_deref())?;
     if let Some(focused) = focused {
         shots.sort_by_key(|shot| shot.name != focused);
     }
@@ -98,7 +105,19 @@ pub fn take(with_pointer: bool) -> Result<Capture, CaptureError> {
     })
 }
 
+/// Why no capture can work here, known without making one. `None` when there
+/// is hope.
+#[cfg(target_os = "linux")]
+pub fn why_not() -> Option<CaptureError> {
+    wayland::why_not()
+}
+
 #[cfg(not(target_os = "linux"))]
 pub fn take(_with_pointer: bool) -> Result<Capture, CaptureError> {
     Err(CaptureError::NotOnThisSystem)
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn why_not() -> Option<CaptureError> {
+    Some(CaptureError::NotOnThisSystem)
 }

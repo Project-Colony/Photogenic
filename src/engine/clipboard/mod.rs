@@ -8,7 +8,7 @@
 mod system;
 
 use super::open::OpenError;
-use crate::i18n::{t, t_with};
+use crate::i18n::t;
 
 #[cfg(target_os = "linux")]
 pub use system::{KEEPER, keep};
@@ -31,7 +31,10 @@ impl CopyError {
         match self {
             Self::NotOnThisDesktop => t("copy_not_on_this_desktop").to_string(),
             Self::TimedOut => t("copy_timed_out").to_string(),
-            Self::Failed(reason) => t_with("copy_failed", &[("reason", reason)]),
+            Self::Failed(reason) => {
+                tracing::warn!("no copy: {reason}");
+                t("copy_failed").to_string()
+            }
         }
     }
 }
@@ -57,7 +60,10 @@ impl PasteError {
             Self::NoPicture => t("paste_no_picture").to_string(),
             Self::NotOnThisDesktop => t("paste_not_on_this_desktop").to_string(),
             Self::TimedOut => t("paste_timed_out").to_string(),
-            Self::Failed(reason) => t_with("paste_failed", &[("reason", reason)]),
+            Self::Failed(reason) => {
+                tracing::warn!("no paste: {reason}");
+                t("paste_failed").to_string()
+            }
             Self::Open(error) => error.message(),
         }
     }

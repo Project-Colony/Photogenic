@@ -212,10 +212,8 @@ impl Studio {
 
     fn app(&self, window: Size) -> App {
         let mut app = App::new(prefs(&self.folder));
-        app.shortcuts = crate::shortcuts::lines_for(
-            crate::shortcuts::Desktop::HyprlandLua,
-            std::path::Path::new("/home/ada/.local/share/Colony/apps/photogenic"),
-        );
+        app.desktop = Desktop::HyprlandLua;
+        app.program = "/home/ada/.local/share/Colony/apps/photogenic".into();
         app.window = window;
         app
     }
@@ -353,6 +351,7 @@ fn states(studio: &Studio) {
     let mut bench = studio.main();
     bench.point_at(1040.0, 440.0);
     bench.settle();
+    bench.settle();
     studio.save(bench, "15-photos-spread");
 
     let mut bench = studio.main();
@@ -383,6 +382,13 @@ fn states(studio: &Studio) {
     studio.save(bench, "19-cropped");
 
     let mut bench = studio.main();
+    bench.tool(Tool::Move);
+    bench.point_at(640.0, 187.0);
+    bench.button(mouse::Button::Right, true);
+    bench.settle();
+    studio.save(bench, "18b-menu");
+
+    let mut bench = studio.main();
     bench.tool(Tool::Rectangle);
     bench.point_at(250.0, 260.0);
     bench.button(mouse::Button::Left, true);
@@ -403,10 +409,12 @@ fn states(studio: &Studio) {
         "save_failed",
         &[
             ("path", long),
-            ("reason", "No space left on device (os error 28)"),
+            ("reason", trouble::plain(std::io::ErrorKind::StorageFull)),
         ],
     );
-    let _ = bench.app.warn(problem);
+    let _ = bench
+        .app
+        .warn([problem.as_str(), t("save_elsewhere")].join("\n"));
     studio.save(bench, "23-problem-long");
 
     let mut bench = studio.main();
@@ -436,6 +444,15 @@ fn states(studio: &Studio) {
     app.show(Document::new(white_page(1160, 560), 1.0));
     let mut bench = studio.bench(app);
     bench.drag(&[(300.0, 200.0), (400.0, 210.0), (520.0, 300.0)]);
+    bench.tool(Tool::Rectangle);
+    bench.drag(&[(560.0, 100.0), (600.0, 110.0), (720.0, 200.0)]);
+    bench.tool(Tool::Number);
+    bench.click(800.0, 150.0);
+    bench.tool(Tool::Text);
+    bench.click(560.0, 280.0);
+    bench.write("Sur une page");
+    bench.named(Named::Escape);
+    bench.named(Named::Escape);
     studio.save(bench, "27-white-page");
 
     let mut app = studio.app(DESIGN);
@@ -482,6 +499,9 @@ fn choice(studio: &Studio) {
         keys.named(Named::ArrowDown);
     }
     studio.save(keys, "33-choice-with-keys");
+    let mut help = bench(DESIGN);
+    help.named(Named::F1);
+    studio.save(help, "34-choice-help");
 }
 
 fn home(studio: &Studio) {
@@ -489,6 +509,30 @@ fn home(studio: &Studio) {
     first.app.prefs.welcomed = false;
     first.update(Message::KeyUp);
     studio.save(first, "40-first-run");
+    let mut copied = studio.home(DESIGN);
+    copied.app.prefs.welcomed = false;
+    copied.update(Message::CopyShortcuts(String::new()));
+    studio.save(copied, "40b-first-run-copied");
+    let mut other = studio.home(DESIGN);
+    other.app.prefs.welcomed = false;
+    other.app.desktop = Desktop::Other;
+    other.update(Message::KeyUp);
+    studio.save(other, "40c-first-run-other");
+    let mut never = studio.home(DESIGN);
+    never.app.prefs.welcomed = false;
+    never.app.cannot_capture = Some(CaptureError::NotOnThisDesktop);
+    studio.save(never, "40d-no-capture-here");
+    let mut spread = studio.home(DESIGN);
+    spread.point_at(1040.0, 440.0);
+    spread.settle();
+    spread.settle();
+    studio.save(spread, "41b-home-spread");
+    let mut help = studio.home(DESIGN);
+    help.named(Named::F1);
+    studio.save(help, "41c-home-help");
+    let mut said = studio.home(DESIGN);
+    let _ = said.app.warn(OpenError::NotAPicture.message());
+    studio.save(said, "41d-home-problem-notice");
     studio.save(studio.home(DESIGN), "41-home");
     studio.save(studio.home(SCREEN), "42-home-1920x1080");
 
@@ -503,7 +547,7 @@ fn home(studio: &Studio) {
     studio.save(studio.bench(app), "44-home-problem");
 
     let mut app = studio.app(DESIGN);
-    app.is_opening = true;
+    app.expect_a_picture();
     studio.save(studio.bench(app), "45-opening");
 
     let mut dark = studio.home(DESIGN);
@@ -597,12 +641,19 @@ fn preferences(studio: &Studio) {
     for (category, name) in [
         (0, "70-preferences-general"),
         (1, "71-preferences-appearance"),
+        (2, "71b-preferences-accessibility"),
         (3, "72-preferences-captures"),
         (4, "73-preferences-keys"),
         (5, "74-preferences-about"),
     ] {
         studio.save(page(category), name);
     }
+    let mut bench = page(3);
+    let _ = bench.app.warn(t_with(
+        "preferences_save_failed",
+        &[("reason", t("cause_refused"))],
+    ));
+    studio.save(bench, "72b-preferences-problem");
     let mut bench = page(3);
     theme(&mut bench, "catppuccin", "mocha");
     bench.point_at(700.0, 420.0);

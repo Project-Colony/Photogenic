@@ -122,11 +122,14 @@ pub struct Editor {
     selected: Option<ObjectId>,
     typing: Option<ObjectId>,
     gesture: Option<Gesture>,
+    /// The tool and the crop from before the crop tool.
+    before_crop: (Tool, Option<Frame>),
 }
 
 impl Editor {
     pub fn new(document: Document, tool: Tool, ink: Ink) -> Self {
         Self {
+            before_crop: (Tool::default(), document.crop()),
             document,
             tool,
             ink,
@@ -172,10 +175,29 @@ impl Editor {
 
     pub fn set_tool(&mut self, tool: Tool) {
         self.stop();
-        self.tool = tool;
         if tool == Tool::Crop {
             self.selected = None;
+            if self.tool != Tool::Crop {
+                self.before_crop = (self.tool, self.document.crop());
+            }
         }
+        self.tool = tool;
+    }
+
+    /// Whether the crop tool has cut something that was not accepted yet.
+    pub fn has_new_crop(&self) -> bool {
+        self.tool == Tool::Crop && self.document.crop() != self.before_crop.1
+    }
+
+    /// Ends the crop, and goes back to the tool from before. False when there
+    /// was nothing to end.
+    pub fn accept_crop(&mut self) -> bool {
+        self.stop();
+        let is_new = self.has_new_crop();
+        if is_new {
+            self.set_tool(self.before_crop.0);
+        }
+        is_new
     }
 
     /// For the selected object, and for the next ones.
@@ -223,6 +245,15 @@ impl Editor {
         self.selected = self
             .selected
             .filter(|id| self.document.object(*id).is_some());
+    }
+
+    /// Chooses what is under the pointer, whatever the tool. What was chosen
+    /// stays when nothing is there.
+    pub fn select_at(&mut self, pointer: Pointer) {
+        if self.typing.is_none() && self.tool != Tool::Crop {
+            let below = self.document.object_at(pointer.at, REACH * pointer.pixel);
+            self.selected = below.or(self.selected);
+        }
     }
 
     pub fn delete_selected(&mut self) {
@@ -525,12 +556,24 @@ impl Editor {
         self.typing = Some(id);
     }
 
-    /// The whole content of the field, after each key.
+    /// The whole content of the field, after each key. A text that reaches the
+    /// edge of the picture moves back: what is outside would be missing from
+    /// the file, and typed blind.
     pub fn type_text(&mut self, content: &str) {
-        if let Some(object) = self.typing.and_then(|id| self.document.object_mut(id))
-            && let Shape::Text(text) = &mut object.shape
-        {
-            content.clone_into(&mut text.content);
+        let (visible, scale) = (
+            self.document.visible().to_rectangle(),
+            self.document.scale(),
+        );
+        if let Some(object) = self.typing.and_then(|id| self.document.object_mut(id)) {
+            if let Shape::Text(text) = &mut object.shape {
+                content.clone_into(&mut text.content);
+            }
+            let size = object.bounds(scale).size();
+            if let Shape::Text(text) = &mut object.shape {
+                let last = |start: f32, length: f32, size: f32| start + (length - size).max(0.0);
+                text.at.x = text.at.x.min(last(visible.x, visible.width, size.width));
+                text.at.y = text.at.y.min(last(visible.y, visible.height, size.height));
+            }
         }
     }
 

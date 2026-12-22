@@ -158,6 +158,9 @@ impl Desk {
     /// Takes the crop by the corner that a corner of the viewfinder stands for.
     pub fn catch_corner(&mut self, corner: Grip, at: Point, modifiers: Modifiers) {
         self.editor.set_tool(Tool::Crop);
+        // The tool shows again what was cut, which can move the picture under
+        // the pointer. That comes first, or the crop would follow the move.
+        self.table.refresh(self.editor.document(), self.area());
         let area = self.editor.document().visible().to_rectangle();
         self.held = Some(corner.place(area) - self.table.view.to_picture(at));
         let pointer = self.pointer(at, modifiers);
@@ -245,6 +248,7 @@ impl Desk {
             at: bounds.position(),
             // Room for the next letter, so that the line does not move.
             width: bounds.width + size * 2.0,
+            height: bounds.height,
             size,
             font: text.font,
             caret,
@@ -255,6 +259,7 @@ impl Desk {
 pub struct Typing {
     pub at: Point,
     pub width: f32,
+    pub height: f32,
     pub size: f32,
     pub font: Font,
     pub caret: Rectangle,

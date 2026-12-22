@@ -4,15 +4,15 @@
 use super::places::Places;
 use super::{bar, command};
 use crate::app::choosing::Choosing;
-use crate::app::{After, App, Message, Notice, Sheet, Way};
+use crate::app::desk::Desk;
+use crate::app::{Action, After, App, Message, Notice, Sheet, Stage, Way};
+use crate::engine::document::object::Shape;
 use crate::i18n::{t, t_with};
 use crate::ui::glass::{Weight, bold, button, panel, words};
-use crate::ui::icons::{self, Icon};
-use crate::ui::{Look, Press, Status, glass};
+use crate::ui::{Look, glass};
 use iced::alignment::{Horizontal, Vertical};
-use iced::widget::canvas::Frame;
 use iced::widget::{Column, column, container, mouse_area, pin, row, scrollable, space, text};
-use iced::{Element, Length, Padding, Point};
+use iced::{Element, Length, Padding, Point, Size};
 
 pub fn sheet<'a>(
     app: &'a App,
@@ -24,7 +24,8 @@ pub fn sheet<'a>(
         (Sheet::Colours, Some(desk)) => bar::colours(desk.editor.ink(), look, places),
         (Sheet::Endings, Some(_)) => bar::endings(look, places),
         (Sheet::Question(after), _) => question(app, after, look, places),
-        (Sheet::Help, _) => help(look, places),
+        (Sheet::Help, _) => help(app, look, places),
+        (Sheet::Menu(at), Some(desk)) => menu(desk, *at, look, places),
         _ => space().into(),
     }
 }
@@ -42,14 +43,26 @@ fn over_everything<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, 
 }
 
 fn question<'a>(app: &App, after: &After, look: &Look, places: &Places) -> Element<'a, Message> {
-    let (title, leave) = match after {
-        After::Close | After::Stay => ("question_close", "question_close_anyway"),
-        After::Open(_) | After::Show(_) => ("question_replace", "question_replace_anyway"),
-    };
-    let done = if app.prefs.captures.keep_files {
-        "question_copy_and_save"
-    } else {
-        "question_copy"
+    let is_kept = app.prefs.captures.keep_files;
+    let (title, done, leave) = match after {
+        After::Close | After::Stay => (
+            "question_close",
+            if is_kept {
+                "question_copy_save_close"
+            } else {
+                "question_copy_close"
+            },
+            "question_close_anyway",
+        ),
+        After::Open(_) | After::Show(_) => (
+            "question_replace",
+            if is_kept {
+                "question_copy_and_save"
+            } else {
+                "question_copy"
+            },
+            "question_replace_anyway",
+        ),
     };
     let answers = row![
         button(
@@ -88,80 +101,233 @@ fn kept<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
     iced::widget::opaque(content)
 }
 
-/// The keys of the editor, as pairs of string keys: what to press, what
+/// Keys that go together: the name of the group, then what to press and what
 /// happens.
-pub fn keys() -> Vec<(String, &'static str)> {
-    let shifted = |key| format!("{}+{}", command("key_shift"), t(key));
-    vec![
-        ("1 - 7".to_string(), "help_tools"),
-        (t("key_enter").to_string(), "help_done"),
-        (command("key_c"), "help_copy"),
-        (command("key_s"), "help_save"),
-        (shifted("key_s"), "help_save_as"),
-        (command("key_z"), "help_undo"),
-        (shifted("key_z"), "help_redo"),
-        (t("key_arrows").to_string(), "help_arrows"),
-        (t("key_space").to_string(), "help_space"),
-        (t("key_delete").to_string(), "help_delete"),
-        (t("key_shift").to_string(), "help_shift"),
-        (t("key_thickness").to_string(), "help_thickness"),
-        (command("key_wheel"), "help_zoom"),
-        (
-            format!("{}, {}", command("key_zero"), command("key_one")),
-            "help_fit",
-        ),
-        (t("key_middle").to_string(), "help_pan"),
-        ("H".to_string(), "help_hide"),
-        (
-            format!("{}, {}", command("key_o"), command("key_v")),
-            "help_open",
-        ),
-        (t("key_tab").to_string(), "help_tab"),
-        (t("key_escape").to_string(), "help_escape"),
-        ("F11".to_string(), "help_full"),
+pub struct Keys {
+    pub title: &'static str,
+    pub lines: Vec<(String, &'static str)>,
+}
+
+fn shifted(key: &str) -> String {
+    format!("{}+{}", command("key_shift"), t(key))
+}
+
+pub fn keys_of_the_editor() -> [Keys; 4] {
+    [
+        Keys {
+            title: "help_draw",
+            lines: vec![
+                ("1 - 7".to_string(), "help_tools"),
+                (t("key_shift").to_string(), "help_shift"),
+                (t("key_thickness").to_string(), "help_thickness"),
+                (t("key_arrows").to_string(), "help_arrows"),
+                (t("key_space").to_string(), "help_space"),
+                (t("key_delete").to_string(), "help_delete"),
+                (command("key_z"), "help_undo"),
+                (shifted("key_z"), "help_redo"),
+                (t("key_right_click").to_string(), "help_menu"),
+            ],
+        },
+        Keys {
+            title: "help_end",
+            lines: vec![
+                (t("key_enter").to_string(), "help_done"),
+                (command("key_c"), "help_copy"),
+                (command("key_s"), "help_save"),
+                (shifted("key_s"), "help_save_as"),
+                (t("key_escape").to_string(), "help_escape"),
+                (command("key_w"), "help_close"),
+            ],
+        },
+        Keys {
+            title: "help_view",
+            lines: vec![
+                (command("key_wheel"), "help_zoom"),
+                (command("key_plus_minus"), "help_zoom_middle"),
+                (
+                    format!("{}, {}", command("key_zero"), command("key_one")),
+                    "help_fit",
+                ),
+                (t("key_middle").to_string(), "help_pan"),
+                ("H".to_string(), "help_hide"),
+                ("F11".to_string(), "help_full"),
+            ],
+        },
+        Keys {
+            title: "help_program",
+            lines: vec![
+                (command("key_o"), "home_open"),
+                (command("key_v"), "home_paste"),
+                (command("key_comma"), "settings_title"),
+                (t("key_tab").to_string(), "help_tab"),
+                ("F1".to_string(), "help_keys"),
+            ],
+        },
     ]
 }
 
-fn help<'a>(look: &Look, places: &Places) -> Element<'a, Message> {
-    let line = |(key, does): &(String, &'static str)| -> Element<'a, Message> {
+fn keys_of_the_first_screen(can_capture: bool) -> Keys {
+    let capture = can_capture.then(|| ("R".to_string(), "home_capture"));
+    let others = vec![
+        (command("key_o"), "home_open"),
+        (command("key_v"), "home_paste"),
+        (command("key_comma"), "settings_title"),
+        (t("key_tab").to_string(), "help_tab"),
+        ("F11".to_string(), "help_full"),
+        (t("key_escape").to_string(), "help_close"),
+    ];
+    Keys {
+        title: "help_program",
+        lines: capture.into_iter().chain(others).collect(),
+    }
+}
+
+fn keys_of_the_choice(choosing: &Choosing) -> Keys {
+    let mut lines = vec![
+        (t("choice_drag").to_string(), "choice_region"),
+        (t("key_arrows").to_string(), "help_choice_arrows"),
+        (t("key_space").to_string(), "help_choice_space"),
+        (t("key_enter").to_string(), "choice_screen"),
+        (t("key_escape").to_string(), "choice_cancel"),
+    ];
+    if choosing.knows_windows() {
+        lines.push((t("choice_click").to_string(), "choice_window"));
+        lines.push((t("key_tab").to_string(), "help_choice_tab"));
+    }
+    if choosing.has_other_screens() {
+        lines.push((t("key_m").to_string(), "choice_next_screen"));
+    }
+    Keys {
+        title: "help_choice",
+        lines,
+    }
+}
+
+fn help<'a>(app: &App, look: &Look, places: &Places) -> Element<'a, Message> {
+    let line = |(key, does): (String, &'static str)| -> Element<'a, Message> {
         row![
-            words(look, key.clone(), 12.0, look.glass_ink)
+            words(look, key, 12.0, look.glass_ink)
                 .font(look.typo.bold)
-                .width(look.px(130.0)),
+                .width(look.px(136.0)),
             words(look, t(does), 12.0, look.glass_muted).width(Length::Fill),
         ]
         .spacing(look.px(10.0))
         .into()
     };
-    let keys = keys();
-    let wide = places.window.width > look.px(900.0);
-    let lists: Element<'a, Message> = if wide {
-        let (left, right) = keys.split_at(keys.len().div_ceil(2));
-        let column = |keys: &[(String, &'static str)]| {
-            Column::with_children(keys.iter().map(line)).spacing(look.px(8.0))
-        };
-        row![column(left), column(right)]
-            .spacing(look.px(32.0))
-            .into()
-    } else {
-        Column::with_children(keys.iter().map(line))
-            .spacing(look.px(8.0))
+    let group = |keys: Keys| -> Element<'a, Message> {
+        let title = bold(look, t(keys.title), 13.0, look.accent_on_glass);
+        column![title]
+            .extend(keys.lines.into_iter().map(line))
+            .spacing(look.px(6.0))
             .into()
     };
-    let content = column![
+    let groups =
+        |keys: Vec<Keys>| Column::with_children(keys.into_iter().map(group)).spacing(look.px(14.0));
+    let is_wide = places.window.width > look.px(900.0);
+    let (lists, width): (Element<'a, Message>, f32) = match &app.stage {
+        Stage::Home { .. } => {
+            let keys = keys_of_the_first_screen(app.cannot_capture.is_none());
+            (group(keys), 460.0)
+        }
+        Stage::Choosing(choosing) => (group(keys_of_the_choice(choosing)), 460.0),
+        Stage::Editing(_) if is_wide => {
+            let [draw, end, view, program] = keys_of_the_editor();
+            let both = row![groups(vec![draw, end]), groups(vec![view, program])];
+            (both.spacing(look.px(32.0)).into(), 900.0)
+        }
+        Stage::Editing(_) => (groups(keys_of_the_editor().into()).into(), 460.0),
+    };
+    let title = row![
         bold(look, t("help_title"), 16.0, look.glass_ink),
-        scrollable(container(lists).padding(Padding::ZERO.right(look.px(10.0)))),
+        space().width(Length::Fill),
+        words(look, t("key_escape"), 12.0, look.glass_muted),
+        glass::cross(look, look.glass_ink, Message::CloseSheet),
     ]
-    .spacing(look.px(14.0));
-    let width = if wide { 880.0 } else { 460.0 };
+    .spacing(look.px(8.0))
+    .align_y(Vertical::Center);
+    let content = column![
+        title,
+        scrollable(container(lists).padding(Padding::ZERO.right(look.px(14.0)))),
+    ]
+    .spacing(look.px(12.0));
     over_everything(kept(
         panel(look, content)
-            .padding(look.px(24.0))
+            .padding(look.px(22.0))
             .max_width(look.px(width).min(places.window.width - 32.0)),
     ))
 }
 
-/// A pill at the place of the bar, or above it when the bar is there.
+/// What the bar has no room for, where the picture was clicked.
+fn menu<'a>(desk: &Desk, at: Point, look: &Look, places: &Places) -> Element<'a, Message> {
+    let document = desk.editor.document();
+    let act = |is_possible: bool, action| is_possible.then_some(Message::Act(action));
+    let mut lines = vec![
+        (
+            "menu_undo",
+            command("key_z"),
+            act(document.can_undo(), Action::Undo),
+        ),
+        (
+            "menu_redo",
+            shifted("key_z"),
+            act(document.can_redo(), Action::Redo),
+        ),
+    ];
+    if desk.editor.selected().is_some() {
+        let delete = Some(Message::Act(Action::Delete));
+        lines.push(("menu_delete", t("key_delete").to_string(), delete));
+    }
+    lines.push((
+        "help_title",
+        "F1".to_string(),
+        Some(Message::Act(Action::Help)),
+    ));
+    lines.push((
+        "settings_close",
+        t("key_escape").to_string(),
+        Some(Message::Act(Action::Close)),
+    ));
+
+    let margin = look.px(8.0);
+    let width = look.px(250.0).min(places.window.width - 40.0);
+    // The height of a line is the one of its words and of the space around.
+    let height = lines.len() as f32 * (look.sz(13.0) * 1.3 + look.px(18.0));
+    let size = Size::new(width + 2.0 * margin, height + 2.0 * margin);
+    let lines = lines
+        .into_iter()
+        .map(|(name, key, message)| glass::menu_line(look, t(name), &key, message, width).into());
+    let at = Point::new(
+        at.x.min(places.window.width - size.width - 4.0).max(4.0),
+        at.y.min(places.window.height - size.height - 4.0).max(4.0),
+    );
+    let menu = panel(look, Column::with_children(lines)).padding(margin);
+    pin(kept(menu)).position(at).into()
+}
+
+/// The first text of a picture says how it ends: Enter is a new line.
+pub fn how_to_end_a_text<'a>(desk: &Desk, look: &Look, places: &Places) -> Element<'a, Message> {
+    let texts = desk.editor.document().objects().iter();
+    let texts = texts.filter(|object| matches!(object.shape, Shape::Text(_)));
+    let Some(typing) = desk.typing().filter(|_| texts.count() == 1) else {
+        return space().into();
+    };
+    let words = words(look, t("text_ends"), 12.0, look.glass_ink);
+    let label = panel(look, words).padding(Padding::from([look.px(6.0), look.px(12.0)]));
+    let height = look.sz(12.0) * 1.3 + look.px(12.0);
+    let below = typing.at.y + typing.height + look.px(10.0);
+    let y = if below + height < places.bar.y {
+        below
+    } else {
+        (typing.at.y - height - look.px(10.0)).max(4.0)
+    };
+    let x = typing
+        .at
+        .x
+        .clamp(4.0, (places.window.width - look.px(320.0)).max(4.0));
+    pin(label).position(Point::new(x, y)).into()
+}
+
+/// A pill in the middle of the window, `bottom` points above its end.
 fn pill<'a>(
     look: &Look,
     content: impl Into<Element<'a, Message>>,
@@ -180,7 +346,12 @@ fn pill<'a>(
         .into()
 }
 
-pub fn notice<'a>(notice: &Notice, look: &Look, places: &Places) -> Element<'a, Message> {
+pub fn notice<'a>(
+    notice: &Notice,
+    bottom: f32,
+    look: &Look,
+    places: &Places,
+) -> Element<'a, Message> {
     let sentence = text(notice.text.clone())
         .size(look.sz(13.0))
         .font(look.typo.regular)
@@ -189,31 +360,14 @@ pub fn notice<'a>(notice: &Notice, look: &Look, places: &Places) -> Element<'a, 
         } else {
             look.glass_ink
         });
-    let look = *look;
-    let close = Press::new(space(), move |frame: &mut Frame, status: Status| {
-        let nothing = look.glass_ink.scale_alpha(0.0);
-        glass::rounded(frame, &status, nothing, look.glass_ink, look.glass_ink);
-        let unit = 0.7 * look.typo.scale;
-        icons::draw(
-            frame,
-            &look,
-            Icon::Cross,
-            frame.center(),
-            unit,
-            look.glass_muted,
-        );
-    })
-    .width(look.px(26.0))
-    .height(look.px(26.0))
-    .on_press(Message::DismissNotice);
+    let close = glass::cross(look, look.glass_muted, Message::DismissNotice);
     let content = row![
         container(sentence).max_width((places.window.width - look.px(130.0)).min(look.px(760.0))),
         close
     ]
     .spacing(look.px(10.0))
     .align_y(Vertical::Center);
-    let bottom = places.window.height - places.bar.y + 14.0 * places.unit;
-    pill(&look, content, bottom, places)
+    pill(look, content, bottom, places)
 }
 
 pub fn opening<'a>(look: &Look, places: &Places) -> Element<'a, Message> {
@@ -288,6 +442,7 @@ pub fn how_to_choose<'a>(
         ways.push(("key_m", "choice_next_screen"));
     }
     ways.push(("key_escape", "choice_cancel"));
+    ways.push(("key_f1", "help_keys"));
     let ways = ways.into_iter().map(|(key, does)| {
         row![
             words(look, t(key), 13.0, look.glass_ink).font(look.typo.bold),
@@ -300,6 +455,19 @@ pub fn how_to_choose<'a>(
         .spacing(look.px(24.0))
         .wrap()
         .vertical_spacing(look.px(4.0));
-    let bottom = places.window.height - places.bar.y - places.bar.height;
+    let usual = places.window.height - places.bar.y - places.bar.height;
+    let height = look.sz(13.0) * 1.3 + look.px(22.0);
+    let gap = look.px(10.0);
+    // From the bottom of the window to the edge of the part that is lit. The
+    // user looks at this edge, so the words go under it, or well above.
+    let lit = choosing.table.view.frame_to_window(choosing.frame());
+    let edge = places.window.height - lit.y - lit.height;
+    let bottom = if edge < usual - gap || edge > usual + height + gap {
+        usual
+    } else if edge >= height + 2.0 * gap {
+        (edge - height) / 2.0
+    } else {
+        edge + height + 2.0 * gap
+    };
     pill(look, line, bottom, places)
 }

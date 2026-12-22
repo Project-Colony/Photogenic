@@ -2,8 +2,11 @@
 
 use super::clipboard::{self, CopyError};
 use super::save;
+use crate::i18n::t_with;
+use crate::trouble;
 use image::RgbaImage;
 use jiff::ZonedDateTime;
+use std::io;
 use std::path::PathBuf;
 
 /// Where the finished picture goes.
@@ -33,16 +36,16 @@ pub struct Finished {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SaveError {
     pub path: PathBuf,
-    pub reason: String,
+    pub kind: io::ErrorKind,
 }
 
 impl SaveError {
     pub fn message(&self) -> String {
-        crate::i18n::t_with(
+        t_with(
             "save_failed",
             &[
                 ("path", &self.path.display().to_string()),
-                ("reason", &self.reason),
+                ("reason", trouble::plain(self.kind)),
             ],
         )
     }
@@ -67,19 +70,23 @@ impl Finished {
 /// the disk and for the desktop: call it from a thread.
 pub fn finish(picture: &RgbaImage, wanted: Wanted) -> Finished {
     let time = ZonedDateTime::now();
-    let png = save::png(picture).map_err(|error| error.to_string());
+    let png = save::png(picture)
+        .map_err(|error| trouble::noted("the picture does not become a PNG", &error));
     // The copy first: a slow disk must not hold it.
     let copied = wanted.copy.then(|| match &png {
         Ok(png) => clipboard::copy(png),
-        Err(reason) => Err(CopyError::Failed(reason.clone())),
+        Err(kind) => Err(CopyError::Failed(kind.to_string())),
     });
     let saved = wanted.save.map(|destination| {
         let path = match destination {
             Destination::Folder(folder) => folder.join(save::file_name(&time)),
             Destination::File(file) => file,
         };
-        png.and_then(|png| save::write_new(&path, &png).map_err(|error| error.to_string()))
-            .map_err(|reason| SaveError { path, reason })
+        png.and_then(|png| {
+            save::write_new(&path, &png)
+                .map_err(|error| trouble::noted(&format!("cannot save {}", path.display()), &error))
+        })
+        .map_err(|kind| SaveError { path, kind })
     });
     Finished { copied, saved }
 }

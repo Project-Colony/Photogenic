@@ -32,6 +32,9 @@ pub struct Prefs {
     /// The card of the first launch was closed.
     #[serde(default, deserialize_with = "lenient")]
     pub welcomed: bool,
+    /// The first picture has told where undo, help and the way out are.
+    #[serde(default, deserialize_with = "lenient")]
+    pub knows_menu: bool,
 }
 
 /// How a capture is made, and what becomes of it.
@@ -39,12 +42,16 @@ pub struct Prefs {
 #[serde(default)]
 pub struct Captures {
     /// Where they are saved. `None` is `Pictures/Photogenic`.
+    #[serde(deserialize_with = "lenient")]
     pub folder: Option<PathBuf>,
     /// "Done" also saves a file.
+    #[serde(deserialize_with = "on_unless_off")]
     pub keep_files: bool,
     /// The mouse pointer is in the picture.
+    #[serde(deserialize_with = "lenient")]
     pub with_pointer: bool,
     /// The last ones lie in the corner of the window.
+    #[serde(deserialize_with = "on_unless_off")]
     pub show_last: bool,
 }
 
@@ -79,6 +86,7 @@ impl Default for Prefs {
             tool: Tool::default(),
             ink: Ink::default(),
             welcomed: false,
+            knows_menu: false,
         }
     }
 }
@@ -132,6 +140,12 @@ where
 {
     let value = serde_json::Value::deserialize(deserializer)?;
     Ok(serde_json::from_value(value).unwrap_or_default())
+}
+
+/// The same for what is on by default.
+fn on_unless_off<'de, D: Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value != serde_json::Value::Bool(false))
 }
 
 /// `<config>/Colony/<Program>/preferences/preferences.json`, found without
@@ -258,7 +272,9 @@ pub mod tests {
         fs::write(
             &path,
             r#"{"language": 42, "selected_theme": "nord", "font_size": "huge", "unknown": true,
-                "tool": "laser", "ink": {"colour": "pink"}, "captures": {"with_pointer": true}}"#,
+                "tool": "laser", "ink": {"colour": "pink"},
+                "captures": {"with_pointer": true, "folder": "/mnt/Captures", "keep_files": "no",
+                             "show_last": false}}"#,
         )
         .unwrap();
 
@@ -269,7 +285,13 @@ pub mod tests {
         assert_eq!(prefs.standard.font_size, FontSize::Default);
         assert_eq!(prefs.tool, Tool::Arrow);
         assert_eq!(prefs.ink, Ink::default());
-        assert!(prefs.captures.with_pointer && prefs.captures.keep_files);
+        let captures = Captures {
+            folder: Some(PathBuf::from("/mnt/Captures")),
+            keep_files: true,
+            with_pointer: true,
+            show_last: false,
+        };
+        assert_eq!(prefs.captures, captures);
     }
 
     #[test]

@@ -44,7 +44,7 @@ pub fn latest(folder: &Path, count: usize) -> io::Result<Vec<Photo>> {
 /// The middle of `photo`, exactly as large as asked. It is made from the
 /// finished file, where nothing hidden is left, and kept nowhere.
 pub fn thumbnail(photo: &Photo, width: u32, height: u32) -> Result<RgbaImage, OpenError> {
-    let picture = open::file(&photo.path)?;
+    let picture = open::small_file(&photo.path)?;
     let (whole_width, whole_height) = picture.dimensions();
     let scale = (whole_width as f32 / width as f32).min(whole_height as f32 / height as f32);
     let part = |length: u32, whole: u32| ((length as f32 * scale).round() as u32).clamp(1, whole);

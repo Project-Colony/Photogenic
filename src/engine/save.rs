@@ -42,18 +42,34 @@ pub fn png(picture: &RgbaImage) -> io::Result<Vec<u8>> {
 
 /// Writes `bytes` to `path`, or next to it with a number when that name is
 /// taken. Answers with the file that was written.
+///
+/// The picture is whole before it gets its name: a hidden file receives it
+/// first, so that a power cut or a full disk leaves no cut picture.
 pub fn write_new(path: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
     if let Some(folder) = path.parent() {
         fs::create_dir_all(folder)?;
     }
-    let (path, mut file) = create_new(path)?;
-    if let Err(error) = file.write_all(bytes).and_then(|()| file.sync_all()) {
-        drop(file);
-        // Half a picture is worse than none, and this one is ours.
-        let _ = fs::remove_file(&path);
-        return Err(error);
+    let mut hidden = OsString::from(".");
+    hidden.push(path.file_name().unwrap_or_default());
+    hidden.push(".part");
+    let (hidden, mut file) = create_new(&path.with_file_name(hidden))?;
+    let written = file.write_all(bytes).and_then(|()| file.sync_all());
+    drop(file);
+
+    let named = written.and_then(|()| {
+        // An empty file takes the name, as no system can both rename and
+        // refuse a taken name on every disk. It is ours, so it can go.
+        let (path, name) = create_new(path)?;
+        drop(name);
+        fs::rename(&hidden, &path).inspect_err(|_| {
+            let _ = fs::remove_file(&path);
+        })?;
+        Ok(path)
+    });
+    if named.is_err() {
+        let _ = fs::remove_file(&hidden);
     }
-    Ok(path)
+    named
 }
 
 fn create_new(path: &Path) -> io::Result<(PathBuf, File)> {
@@ -104,6 +120,8 @@ mod tests {
         assert_eq!(names, ["capture.png", "capture-2.png", "capture-3.png"]);
         assert_eq!(fs::read(&written[0]).unwrap(), b"one");
         assert_eq!(fs::read(&written[2]).unwrap(), b"six");
+        let files = fs::read_dir(path.parent().unwrap()).unwrap().count();
+        assert_eq!(files, 3, "no hidden file is left");
     }
 
     /// A link that leads nowhere is not a free name: writing through it would
@@ -119,6 +137,29 @@ mod tests {
 
         assert_eq!(written, folder.0.join("a-2.png"));
         assert!(!elsewhere.exists());
+    }
+
+    /// The picture appears whole: nobody can find a part of it under its name.
+    /// Not on Windows, where looking at a file can hold it.
+    #[cfg(unix)]
+    #[test]
+    fn a_picture_has_its_name_only_once_it_is_whole() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let folder = Folder::new("save-whole");
+        let path = folder.0.join("a.png");
+        let bytes = vec![7; 32 * 1024 * 1024];
+        let is_done = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !is_done.load(Ordering::Relaxed) {
+                    let length = fs::metadata(&path).map_or(0, |file| file.len());
+                    assert!(length == 0 || length == bytes.len() as u64, "{length}");
+                }
+            });
+            let written = write_new(&path, &bytes);
+            is_done.store(true, Ordering::Relaxed);
+            assert_eq!(written.unwrap(), path);
+        });
     }
 
     #[test]
