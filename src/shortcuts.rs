@@ -1,0 +1,186 @@
+//! The lines that bind the capture keys, for the desktop in use. Photogenic
+//! shows them and changes no configuration by itself.
+
+use crate::{COPY, REGION, SCREEN, WINDOW};
+use std::path::Path;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Desktop {
+    HyprlandLua,
+    /// Its older configuration file.
+    HyprlandConf,
+    Sway,
+    Niri,
+    Other,
+}
+
+impl Desktop {
+    pub fn current() -> Self {
+        let is_set = |name| std::env::var_os(name).is_some();
+        if is_set("HYPRLAND_INSTANCE_SIGNATURE") {
+            let old = dirs::config_dir().is_some_and(|config| {
+                let folder = config.join("hypr");
+                folder.join("hyprland.conf").exists() && !folder.join("hyprland.lua").exists()
+            });
+            if old {
+                Self::HyprlandConf
+            } else {
+                Self::HyprlandLua
+            }
+        } else if is_set("SWAYSOCK") {
+            Self::Sway
+        } else if is_set("NIRI_SOCKET") {
+            Self::Niri
+        } else {
+            Self::Other
+        }
+    }
+}
+
+/// What puts Photogenic on the key alone, out of `lines`.
+pub fn first(lines: &str) -> String {
+    let count = if lines.contains("unbind") { 2 } else { 1 };
+    let first: Vec<_> = lines.lines().take(count).collect();
+    first.join("\n")
+}
+
+/// The lines for this desktop and this program: Colony installs it outside of
+/// `PATH`, so they hold its whole address.
+pub fn lines() -> String {
+    let program = std::env::current_exe().unwrap_or_else(|_| env!("CARGO_PKG_NAME").into());
+    lines_for(Desktop::current(), &program)
+}
+
+/// The keys, and what each starts: Print with nothing, Shift, Alt or Ctrl.
+fn bindings() -> [(&'static str, String); 4] {
+    [
+        ("", REGION.to_string()),
+        ("SHIFT", format!("{REGION} {COPY}")),
+        ("ALT", WINDOW.to_string()),
+        ("CTRL", SCREEN.to_string()),
+    ]
+}
+
+pub fn lines_for(desktop: Desktop, program: &Path) -> String {
+    let program = program.to_string_lossy();
+    let in_shell = quoted(&program);
+    let bind = |(key, command): (&str, String)| match desktop {
+        Desktop::HyprlandLua => {
+            let key = if key.is_empty() {
+                "Print".to_string()
+            } else {
+                format!("{key} + Print")
+            };
+            let line = in_text(&format!("{in_shell} {command}"));
+            format!("hl.bind(\"{key}\", hl.dsp.exec_cmd(\"{line}\"))")
+        }
+        // "#" starts a comment there, even inside a command.
+        Desktop::HyprlandConf => {
+            let line = format!("{in_shell} {command}").replace('#', "##");
+            format!("bind = {key}, Print, exec, {line}")
+        }
+        Desktop::Sway => {
+            let key = match key {
+                "" => "Print",
+                "SHIFT" => "Shift+Print",
+                "ALT" => "Mod1+Print",
+                _ => "Ctrl+Print",
+            };
+            format!("bindsym {key} exec {in_shell} {command}")
+        }
+        Desktop::Niri => {
+            let key = match key {
+                "" => "Print",
+                "SHIFT" => "Shift+Print",
+                "ALT" => "Alt+Print",
+                _ => "Ctrl+Print",
+            };
+            let words: Vec<_> = command
+                .split(' ')
+                .map(|word| format!("\"{word}\""))
+                .collect();
+            let program = in_text(&program);
+            format!("{key} {{ spawn \"{program}\" {}; }}", words.join(" "))
+        }
+        Desktop::Other => format!("{in_shell} {command}"),
+    };
+    let free_the_key = match desktop {
+        Desktop::HyprlandLua => Some("hl.unbind(\"Print\")".to_string()),
+        Desktop::HyprlandConf => Some("unbind = , Print".to_string()),
+        _ => None,
+    };
+    let lines: Vec<_> = free_the_key
+        .into_iter()
+        .chain(bindings().into_iter().map(bind))
+        .collect();
+    lines.join("\n")
+}
+
+/// One word for a shell.
+fn quoted(word: &str) -> String {
+    let is_plain = |letter: char| letter.is_ascii_alphanumeric() || "/._-+".contains(letter);
+    if word.chars().all(is_plain) {
+        word.to_string()
+    } else {
+        format!("'{}'", word.replace('\'', r"'\''"))
+    }
+}
+
+/// Inside the double quotes of a configuration file.
+fn in_text(text: &str) -> String {
+    text.replace('\\', r"\\").replace('"', "\\\"")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_desktop_gets_its_own_lines() {
+        let program = Path::new("/home/ada/.local/share/Colony/photogenic");
+        assert_eq!(
+            lines_for(Desktop::HyprlandLua, program),
+            "hl.unbind(\"Print\")\n\
+             hl.bind(\"Print\", hl.dsp.exec_cmd(\"/home/ada/.local/share/Colony/photogenic region\"))\n\
+             hl.bind(\"SHIFT + Print\", hl.dsp.exec_cmd(\"/home/ada/.local/share/Colony/photogenic region --copy\"))\n\
+             hl.bind(\"ALT + Print\", hl.dsp.exec_cmd(\"/home/ada/.local/share/Colony/photogenic window\"))\n\
+             hl.bind(\"CTRL + Print\", hl.dsp.exec_cmd(\"/home/ada/.local/share/Colony/photogenic screen\"))"
+        );
+        let first = |desktop| {
+            lines_for(desktop, Path::new("/p"))
+                .lines()
+                .next_back()
+                .map(str::to_string)
+        };
+        assert_eq!(
+            first(Desktop::HyprlandConf).unwrap(),
+            "bind = CTRL, Print, exec, /p screen"
+        );
+        assert_eq!(
+            first(Desktop::Sway).unwrap(),
+            "bindsym Ctrl+Print exec /p screen"
+        );
+        assert_eq!(
+            first(Desktop::Niri).unwrap(),
+            "Ctrl+Print { spawn \"/p\" \"screen\"; }"
+        );
+        assert_eq!(first(Desktop::Other).unwrap(), "/p screen");
+    }
+
+    #[test]
+    fn the_first_lines_are_enough_for_the_key_alone() {
+        let short = |desktop| first(&lines_for(desktop, Path::new("/p")));
+        assert_eq!(
+            short(Desktop::HyprlandConf),
+            "unbind = , Print\nbind = , Print, exec, /p region"
+        );
+        assert_eq!(short(Desktop::Sway), "bindsym Print exec /p region");
+    }
+
+    #[test]
+    fn a_folder_with_spaces_and_quotes_is_still_one_word() {
+        let program = Path::new("/home/ada/L'app \"une\"/photogenic");
+        let line = lines_for(Desktop::HyprlandLua, program);
+        assert!(line.contains(r#"exec_cmd("'/home/ada/L'\\''app \"une\"/photogenic' region")"#));
+    }
+}

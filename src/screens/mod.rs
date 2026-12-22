@@ -1,0 +1,426 @@
+//! What each state of the window looks like. Nothing here changes the state.
+
+mod bar;
+mod home;
+mod panels;
+pub mod places;
+pub mod preferences;
+
+use crate::app::{Action, App, Label, Message, Stage};
+use crate::engine::editor::Tool;
+use crate::engine::geometry::Grip;
+use crate::i18n::{t, t_with};
+use crate::ui::glass::{self, words};
+use crate::ui::motion::Between;
+use crate::ui::pile::{Card, Outline, Pile};
+use crate::ui::viewfinder::{Corners, Knob, Viewfinder};
+use crate::ui::{Look, Press, Status};
+use crate::{NAME, app};
+use iced::alignment::{Horizontal, Vertical};
+use iced::mouse::Interaction;
+use iced::widget::canvas::{Frame, Path};
+use iced::widget::{Stack, container, pin, row, space, text, text_editor, tooltip};
+use iced::{Color, Element, Length, Padding, Point, Rectangle, Size, Vector, border};
+use places::Places;
+
+pub fn view(app: &App) -> Element<'_, Message> {
+    let look = Look::current(app.window);
+    if app.page.is_some() {
+        return preferences::view(app, &look);
+    }
+    let places = Places::new(app.window, &look);
+    let is_bare = app.is_bare;
+    let is_settled = app.leaving.is_none() && !is_bare;
+
+    let mut layers = Stack::new()
+        .push(viewfinder(app, &look, &places))
+        .width(Length::Fill)
+        .height(Length::Fill);
+    if let Some(field) = field(app, &look) {
+        layers = layers.push(field);
+    }
+    match &app.stage {
+        Stage::Home { problem } if is_settled => {
+            if !app.is_opening {
+                layers = layers.push(home::view(app, &look, &places, problem.as_deref()));
+            }
+            layers = layers.push(header(app, &look, &places));
+        }
+        Stage::Choosing(choosing) if is_settled => {
+            layers = layers
+                .push(panels::size_of_choice(choosing, &look, &places))
+                .push(panels::how_to_choose(choosing, &look, &places));
+        }
+        Stage::Editing(desk) if is_settled => {
+            layers = layers
+                .push(header(app, &look, &places))
+                .push(bar::view(app, desk, &look, &places));
+        }
+        _ => {}
+    }
+    let has_pile = match &app.stage {
+        Stage::Home { .. } => home::Room::new(&look, &places).has_pile,
+        Stage::Choosing(_) => false,
+        Stage::Editing(_) => places.shows_pile,
+    };
+    if has_pile && !is_bare {
+        layers = layers.push(pile(app, &look, &places));
+    }
+    if is_settled {
+        if let Some(sheet) = &app.sheet {
+            layers = layers.push(panels::sheet(app, sheet, &look, &places));
+        }
+        if app.is_opening {
+            layers = layers.push(panels::opening(&look, &places));
+        } else if let Some(notice) = &app.notice {
+            layers = layers.push(panels::notice(notice, &look, &places));
+        }
+    }
+    layers.into()
+}
+
+/// The corners as they are now, on their way to where they go.
+pub fn corners(app: &App, places: &Places) -> Corners {
+    let is_crop = app
+        .desk()
+        .is_some_and(|desk| desk.editor.tool() == Tool::Crop);
+    let mut around = app.motion.corners.value(app.now);
+    if app.is_opening && colony_ui::effects_enabled() {
+        // A lens that looks for its distance.
+        let time = app.now.elapsed().as_secs_f32();
+        around = around.shrink(6.0 * places.unit * (1.0 + (time * 7.0).sin()));
+    }
+    Corners {
+        around,
+        arm: places.arm * if is_crop { 0.7 } else { 1.0 },
+        width: 3.0 * places.unit.max(0.7) * if is_crop { 1.5 } else { 1.0 },
+        inks: app.inks.corners,
+    }
+}
+
+/// The picture, its corners, and what can be caught on it.
+fn viewfinder<'a>(app: &'a App, look: &Look, places: &Places) -> Viewfinder<'a, Message> {
+    let window = Rectangle::with_size(app.window);
+    let flight = app.motion.flight.value(app.now);
+    let mut corners = corners(app, places);
+    for ink in &mut corners.inks {
+        *ink = ink.scale_alpha(1.0 - flight);
+    }
+    let mut finder = Viewfinder {
+        tiles: Vec::new(),
+        enlarged: false,
+        clip: window,
+        lit: None,
+        shade: 0.0,
+        outline: None,
+        thirds: false,
+        knobs: Vec::new(),
+        corners: (!app.is_bare).then_some(corners),
+        cross: None,
+        caret: None,
+        accent: look.accent,
+        follows: false,
+        interaction: Box::new(|_| Interaction::Idle),
+        on_pointer: Message::Pointed,
+    };
+    if let Some(table) = app.table() {
+        finder.tiles = table.tiles();
+        finder.enlarged = table.view.zoom() >= 1.0;
+    }
+    match &app.stage {
+        Stage::Home { .. } => {}
+        Stage::Choosing(choosing) => {
+            let view = &choosing.table.view;
+            finder.lit = Some(view.frame_to_window(choosing.frame()));
+            finder.shade = if look.strong { 0.72 } else { 0.55 };
+            finder.cross = choosing.cross.map(|at| view.to_window(at));
+            finder.follows = true;
+            finder.interaction = Box::new(|_| Interaction::Crosshair);
+        }
+        Stage::Editing(desk) => {
+            let editor = &desk.editor;
+            let view = &desk.table.view;
+            let visible = view.frame_to_window(editor.document().visible());
+            finder.cross = app
+                .cross
+                .filter(|_| editor.typing().is_none())
+                .map(|at| view.to_window(at));
+            finder.follows = app.cross.is_some();
+            if editor.tool() == Tool::Crop {
+                finder.lit = Some(visible);
+                finder.shade = if look.strong { 0.75 } else { 0.6 };
+                finder.thirds = editor.is_busy();
+                finder.knobs = sides(visible);
+            } else {
+                finder.clip = visible.intersection(&window).unwrap_or(window);
+                if !app.is_bare {
+                    finder.outline = desk.outline();
+                    finder.knobs = editor
+                        .handles()
+                        .into_iter()
+                        .map(|(_, at)| Knob::Round(view.to_window(at)))
+                        .collect();
+                }
+                finder.caret = desk.typing().map(|typing| typing.caret);
+            }
+            finder.interaction = Box::new(move |at| match app.corner_at(at) {
+                Some(Grip::TopLeft | Grip::BottomRight) => Interaction::ResizingDiagonallyDown,
+                Some(_) => Interaction::ResizingDiagonallyUp,
+                None => desk.interaction(at),
+            });
+            if flight > 0.0 {
+                take_away(&mut finder, visible, flight, app, places);
+            }
+        }
+    }
+    finder
+}
+
+/// The sides of the crop. Its corners are the ones of the viewfinder.
+fn sides(area: Rectangle) -> Vec<Knob> {
+    let inside = area.shrink(3.0);
+    let (across, down) = (Vector::new(1.0, 0.0), Vector::new(0.0, 1.0));
+    let mut knobs = Vec::new();
+    if area.width > 90.0 {
+        knobs.push(Knob::Bar(Grip::Top.place(inside), across));
+        knobs.push(Knob::Bar(Grip::Bottom.place(inside), across));
+    }
+    if area.height > 90.0 {
+        knobs.push(Knob::Bar(Grip::Left.place(inside), down));
+        knobs.push(Knob::Bar(Grip::Right.place(inside), down));
+    }
+    knobs
+}
+
+/// The finished picture shrinks towards the pile while it is copied and saved.
+fn take_away(
+    finder: &mut Viewfinder<'_, Message>,
+    visible: Rectangle,
+    flight: f32,
+    app: &App,
+    places: &Places,
+) {
+    let keeps = app.prefs.captures.keep_files;
+    let size = Size::new(150.0, 90.0) * places.pile_unit;
+    let end = if keeps && places.shows_pile {
+        let pile = places.pile();
+        Rectangle::new(
+            pile.center() + Vector::new(-70.0, -30.0) * places.unit,
+            size,
+        )
+    } else {
+        // Only copied: it goes nowhere in particular.
+        visible.shrink(visible.width.min(visible.height) * 0.04)
+    };
+    let now = Rectangle::between(visible, end, flight);
+    let ratio = Size::new(
+        now.width / visible.width.max(1.0),
+        now.height / visible.height.max(1.0),
+    );
+    for (place, _) in &mut finder.tiles {
+        *place = Rectangle {
+            x: now.x + (place.x - visible.x) * ratio.width,
+            y: now.y + (place.y - visible.y) * ratio.height,
+            width: place.width * ratio.width,
+            height: place.height * ratio.height,
+        };
+    }
+    finder.clip = now;
+    finder.enlarged = false;
+    finder.lit = None;
+    finder.knobs.clear();
+    finder.outline = None;
+    finder.cross = None;
+    finder.interaction = Box::new(|_| Interaction::Progress);
+}
+
+/// The field that takes the letters. The picture shows them: here only what is
+/// selected can be seen.
+fn field<'a>(app: &'a App, look: &Look) -> Option<Element<'a, Message>> {
+    let desk = app.desk()?;
+    let typing = desk.typing()?;
+    let selection = look.accent.scale_alpha(0.45);
+    let field = text_editor(desk.field.as_ref()?)
+        .id(app::FIELD)
+        .font(typing.font)
+        .size(typing.size)
+        .line_height(text::LineHeight::Relative(
+            crate::engine::render::text::LINE_HEIGHT,
+        ))
+        .padding(0)
+        .width(typing.width)
+        .wrapping(text::Wrapping::None)
+        .key_binding(|press| {
+            use iced::keyboard::{Key, key::Named};
+            use text_editor::{Binding, Status};
+            if !matches!(press.status, Status::Focused { .. }) {
+                return None;
+            }
+            match press.key {
+                Key::Named(Named::Escape) => Some(Binding::Custom(Message::Act(Action::Escape))),
+                Key::Named(Named::Enter) if press.modifiers.command() => {
+                    Some(Binding::Custom(Message::Act(Action::Accept)))
+                }
+                _ => Binding::from_key_press(press),
+            }
+        })
+        .on_action(Message::Typed)
+        .style(move |_theme, _status| text_editor::Style {
+            background: Color::TRANSPARENT.into(),
+            border: border::rounded(0),
+            placeholder: Color::TRANSPARENT,
+            value: Color::TRANSPARENT,
+            selection,
+        });
+    Some(pin(field).position(typing.at).into())
+}
+
+/// The name of the program, which opens Preferences, and the size of the
+/// picture.
+fn header<'a>(app: &'a App, look: &Look, places: &Places) -> Element<'a, Message> {
+    let shown = app.motion.rest.value(app.now);
+    let side = look.px(10.0);
+    let name = plate(
+        look,
+        words(look, NAME, 17.0, app.inks.name.ink.scale_alpha(shown)).font(look.typo.bold),
+        app.inks.name,
+        shown,
+    )
+    .on_press(Message::TogglePreferences);
+    let name = glass::hint(
+        look,
+        name,
+        t("settings_title"),
+        &command("key_comma"),
+        tooltip::Position::Bottom,
+    );
+
+    let size = app
+        .desk()
+        .filter(|_| places.shows_size)
+        .map(|desk| size_label(app, desk, look, shown));
+    container(
+        row![name, space().width(Length::Fill)]
+            .push(size)
+            .align_y(Vertical::Center),
+    )
+    .padding(Padding::ZERO.horizontal((places.header_side - side).max(0.0)))
+    .height(places.header * 2.0)
+    .align_y(Vertical::Center)
+    .into()
+}
+
+fn size_label<'a>(
+    app: &App,
+    desk: &app::desk::Desk,
+    look: &Look,
+    shown: f32,
+) -> Element<'a, Message> {
+    let frame = desk.editor.document().visible();
+    let zoom = desk.table.view.zoom();
+    let size = t_with(
+        "size",
+        &[
+            ("width", &frame.width.to_string()),
+            ("height", &frame.height.to_string()),
+        ],
+    );
+    let ink = app.inks.size.ink.scale_alpha(0.85 * shown);
+    let mut label = row![words(look, size, 14.0, ink)].spacing(look.px(12.0));
+    if zoom != 1.0 {
+        let percent = (zoom * 100.0).round().max(1.0).to_string();
+        label = label.push(words(
+            look,
+            t_with("zoom", &[("percent", &percent)]),
+            14.0,
+            ink,
+        ));
+    }
+    let (name, key, action) = if desk.table.view.is_fitted() {
+        ("zoom_real", command("key_one"), Action::RealSize)
+    } else {
+        ("zoom_fit", command("key_zero"), Action::Fit)
+    };
+    let button = plate(look, label, app.inks.size, shown);
+    if zoom == 1.0 && desk.table.view.is_fitted() {
+        // Nothing to change: the picture is whole and at its size.
+        return button.into();
+    }
+    glass::hint(
+        look,
+        button.on_press(Message::Act(action)),
+        t(name),
+        &key,
+        tooltip::Position::Bottom,
+    )
+}
+
+/// Words that lie on the picture, on glass when the pointer comes or when the
+/// picture would hide them.
+fn plate<'a>(
+    look: &Look,
+    content: impl Into<Element<'a, Message>>,
+    label: Label,
+    shown: f32,
+) -> Press<'a, Message> {
+    let look = *look;
+    Press::new(content, move |frame: &mut Frame, status: Status| {
+        // The words keep their colour, so the glass takes the other one.
+        let is_dark = label.ink.relative_luminance() > 0.5;
+        let glass = if is_dark { look.glass } else { Color::WHITE };
+        let resting = if label.on_glass { 0.9 } else { 0.0 };
+        let strength =
+            (resting + 0.6 * status.hover).min(0.92) + if status.pressed { 0.08 } else { 0.0 };
+        let radius = frame.height() / 2.0;
+        let pill = Path::rounded_rectangle(Point::ORIGIN, frame.size(), radius.into());
+        frame.fill(
+            &pill,
+            Color {
+                a: strength * shown,
+                ..glass
+            },
+        );
+        if status.focused {
+            glass::ring(frame, label.ink, radius);
+        }
+    })
+    .padding(Padding::from([look.px(5.0), look.px(10.0)]))
+    .align(Horizontal::Center, Vertical::Center)
+}
+
+/// "Ctrl" and a key, in the words of the interface.
+fn command(key: &str) -> String {
+    let control = if cfg!(target_os = "macos") {
+        "Cmd"
+    } else {
+        "Ctrl"
+    };
+    format!("{control}+{}", t(key))
+}
+
+fn pile<'a>(app: &App, look: &Look, places: &Places) -> Element<'a, Message> {
+    let cards = app
+        .photos
+        .iter()
+        .map(|photo| Card {
+            handle: photo.handle.clone(),
+            margin: app::desk::PHOTO_MARGIN,
+            on_press: Message::OpenPhoto(photo.path.clone()),
+        })
+        .collect();
+    let is_home = matches!(app.stage, Stage::Home { .. });
+    Pile {
+        cards,
+        unit: places.pile_unit,
+        raised: if is_home { 0.0 } else { places.pile_raised },
+        opacity: app.motion.rest.value(app.now),
+        landing: app.motion.landing.value(app.now),
+        empty: (is_home && app.prefs.captures.show_last).then(|| Outline {
+            color: look.muted,
+            words: t("home_no_photos"),
+            font: look.typo.regular,
+        }),
+        ring: look.accent,
+    }
+    .into()
+}

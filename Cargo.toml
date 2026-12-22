@@ -8,7 +8,7 @@ license = "GPL-3.0-or-later"
 repository = "https://github.com/Project-Colony/Photogenic"
 
 [dependencies]
-iced = { version = "0.14.0", features = ["advanced"] }
+iced = { version = "0.14.0", features = ["advanced", "canvas", "image-without-codecs"] }
 # The Colony theme, fonts, shared labels, paths and Preferences kit. It is
 # built on iced 0.14, so the two move together.
 colony-ui = "0.1.6"
@@ -17,6 +17,8 @@ dirs = "7.0.0"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
 # The local time in the names of the saved files.
 jiff = "1.1.1"
+# The dialogs of the system that pick a file or a folder.
+rfd = "0.18.0"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 # Reads the system language on Linux, Windows and macOS for the Automatic
@@ -37,6 +39,14 @@ wl-clipboard-rs = "0.9.5"
 # Windows and macOS keep a copy after the program has closed.
 [target.'cfg(not(target_os = "linux"))'.dependencies]
 arboard = "3.7.0"
+
+[dev-dependencies]
+# Draws the window without a display.
+iced_test = "0.14.0"
+
+# The pictures of the tests take minutes without it.
+[profile.dev.package.tiny-skia]
+opt-level = 3
 
 # The desktop of the tests: a compositor without a screen.
 [target.'cfg(target_os = "linux")'.dev-dependencies]

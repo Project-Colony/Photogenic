@@ -69,12 +69,15 @@ pub fn digits(number: usize, centre: Point, radius: f32, colour: Colour) -> Vec<
     let digits = number.to_string();
     let shrink = [1.0, 0.8, 0.6][digits.len().clamp(1, 3) - 1];
     let size = radius * DIGIT_SIZE * shrink;
-    let mut glyphs = with_layout(&digits, fonts::ui_font_bold(), size, |buffer, fonts| {
+    centred(&digits, fonts::ui_font_bold(), size, centre, colour)
+}
+
+/// A line of text around `centre`, by what is seen: the space a font leaves
+/// above and below its digits is not even.
+pub fn centred(line: &str, font: Font, size: f32, centre: Point, colour: Colour) -> Vec<Glyph> {
+    let mut glyphs = with_layout(line, font, size, |buffer, fonts| {
         rasterise(buffer, fonts, Point::ORIGIN, colour)
     });
-
-    // Centred by what is seen. The space a font leaves above and below its
-    // digits is not even.
     let left = glyphs.iter().map(|glyph| glyph.x).min().unwrap_or(0);
     let top = glyphs.iter().map(|glyph| glyph.y).min().unwrap_or(0);
     let right = glyphs

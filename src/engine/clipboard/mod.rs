@@ -15,6 +15,10 @@ pub use system::{KEEPER, keep};
 pub use system::{copy, paste};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(
+    not(target_os = "linux"),
+    expect(dead_code, reason = "only a Wayland desktop refuses, or is silent")
+)]
 pub enum CopyError {
     /// The desktop has no way to copy without a window, GNOME for one.
     NotOnThisDesktop,
@@ -33,6 +37,10 @@ impl CopyError {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(
+    not(target_os = "linux"),
+    expect(dead_code, reason = "only a Wayland desktop refuses, or is silent")
+)]
 pub enum PasteError {
     /// The clipboard is empty, or holds something that is not a picture.
     NoPicture,

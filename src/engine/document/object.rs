@@ -5,6 +5,7 @@ use crate::engine::geometry::{Frame, between, distance_to_segment};
 use crate::engine::render::text;
 use colony_ui::theme::ACCENT_OVERRIDES;
 use iced::{Font, Point, Rectangle, Size, Vector};
+use serde::{Deserialize, Serialize};
 use std::hash::{BuildHasher, RandomState};
 
 /// Never used twice in a document, and larger for a newer object.
@@ -63,7 +64,7 @@ impl Mask {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Ink {
     pub colour: Colour,
     pub thickness: Thickness,
@@ -80,11 +81,12 @@ impl Default for Ink {
 
 /// Red, green and blue. It does not follow the theme: a finished picture has
 /// to look the same everywhere.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Colour(pub [u8; 3]);
 
 impl Colour {
     pub const WHITE: Self = Self([255; 3]);
+    pub const GREEN: Self = Self([0x21, 0xa0, 0x4d]);
     const NEAR_BLACK: Self = Self([20, 24, 22]);
 
     /// White, then the Colony accents, each with the key of its name in the
@@ -92,7 +94,14 @@ impl Colour {
     pub fn choices() -> impl Iterator<Item = (&'static str, Self)> {
         let accents = ACCENT_OVERRIDES.iter().map(|accent| {
             let [_, red, green, blue] = accent.color.to_be_bytes();
-            (accent.label_key, Self([red, green, blue]))
+            let colour = Self([red, green, blue]);
+            // The Colony green is too pale for a white digit. This one is the
+            // green of the design.
+            let is_green = accent.key == "green";
+            (
+                accent.label_key,
+                if is_green { Self::GREEN } else { colour },
+            )
         });
         [("colour_white", Self::WHITE)].into_iter().chain(accents)
     }
@@ -117,9 +126,11 @@ impl Colour {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Thickness {
     Fine,
+    #[default]
     Medium,
     Thick,
 }
@@ -261,7 +272,7 @@ mod tests {
     #[test]
     fn a_digit_can_be_read_on_every_colour() {
         assert_eq!(Colour::WHITE.for_text_on_it(), Colour::NEAR_BLACK);
-        assert_eq!(Colour([0x21, 0xa0, 0x4d]).for_text_on_it(), Colour::WHITE);
+        assert_eq!(Colour::GREEN.for_text_on_it(), Colour::WHITE);
         assert_eq!(
             Colour([0xc8, 0xa8, 0x32]).for_text_on_it(),
             Colour::NEAR_BLACK

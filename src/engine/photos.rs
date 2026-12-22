@@ -41,21 +41,22 @@ pub fn latest(folder: &Path, count: usize) -> io::Result<Vec<Photo>> {
     Ok(photos)
 }
 
-/// The picture of `photo`, small enough for a square of `side` pixels. It is
-/// made from the finished file, where nothing hidden is left, and kept nowhere.
-pub fn thumbnail(photo: &Photo, side: u32) -> Result<RgbaImage, OpenError> {
+/// The middle of `photo`, exactly as large as asked. It is made from the
+/// finished file, where nothing hidden is left, and kept nowhere.
+pub fn thumbnail(photo: &Photo, width: u32, height: u32) -> Result<RgbaImage, OpenError> {
     let picture = open::file(&photo.path)?;
-    let (width, height) = picture.dimensions();
-    let scale = side as f32 / width.max(height) as f32;
-    if scale >= 1.0 {
-        return Ok(picture);
-    }
-    let reduced = |length: u32| ((length as f32 * scale).round() as u32).max(1);
-    Ok(image::imageops::thumbnail(
+    let (whole_width, whole_height) = picture.dimensions();
+    let scale = (whole_width as f32 / width as f32).min(whole_height as f32 / height as f32);
+    let part = |length: u32, whole: u32| ((length as f32 * scale).round() as u32).clamp(1, whole);
+    let (part_width, part_height) = (part(width, whole_width), part(height, whole_height));
+    let middle = image::imageops::crop_imm(
         &picture,
-        reduced(width),
-        reduced(height),
-    ))
+        (whole_width - part_width) / 2,
+        (whole_height - part_height) / 2,
+        part_width,
+        part_height,
+    );
+    Ok(image::imageops::thumbnail(&*middle, width, height))
 }
 
 #[cfg(test)]
@@ -94,19 +95,22 @@ mod tests {
     }
 
     #[test]
-    fn a_thumbnail_keeps_the_shape_and_is_never_enlarged() {
+    fn a_thumbnail_is_the_middle_of_any_picture() {
         let folder = Folder::new("thumbnail");
-        let photo = |name: &str, width, height| {
-            let path = folder.0.join(name);
-            RgbaImage::new(width, height).save(&path).unwrap();
-            Photo {
+        for (width, height) in [(1200, 600), (20, 10), (2, 3000), (900, 1), (1, 1)] {
+            let path = folder.0.join(format!("{width}x{height}.png"));
+            let picture = RgbaImage::from_fn(width, height, |x, _| {
+                let is_middle = x >= width / 4 && x <= width * 3 / 4;
+                image::Rgba([if is_middle { 255 } else { 0 }, 0, 0, 255])
+            });
+            picture.save(&path).unwrap();
+            let photo = Photo {
                 path,
                 taken: SystemTime::now(),
-            }
-        };
-        let size = |photo: &Photo| thumbnail(photo, 300).unwrap().dimensions();
-        assert_eq!(size(&photo("wide.png", 1200, 600)), (300, 150));
-        assert_eq!(size(&photo("small.png", 20, 10)), (20, 10));
-        assert_eq!(size(&photo("strip.png", 2, 3000)), (1, 300));
+            };
+            let small = thumbnail(&photo, 150, 90).unwrap();
+            assert_eq!(small.dimensions(), (150, 90));
+            assert_eq!(small.get_pixel(75, 45).0, [255, 0, 0, 255], "{width}");
+        }
     }
 }

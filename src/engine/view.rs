@@ -27,6 +27,9 @@ pub struct View {
     zoom: Zoom,
     /// The place of the picture in the middle of the window.
     centre: Point,
+    /// What lies over the top and the bottom of the window. A picture small
+    /// enough goes between the two.
+    margins: (f32, f32),
 }
 
 impl View {
@@ -37,6 +40,23 @@ impl View {
             area,
             zoom: Zoom::Fit,
             centre: area.to_rectangle().center(),
+            margins: (0.0, 0.0),
+        }
+    }
+
+    pub fn set_margins(&mut self, top: f32, bottom: f32) {
+        self.margins = (top, bottom);
+    }
+
+    /// Shows a picture much taller than the window from its top, as wide as
+    /// the window or at its real size: whole, nothing could be read in it.
+    pub fn start_from_the_top(&mut self) {
+        let across = self.window.width * self.scale_factor / self.area.width.max(1) as f32;
+        let zoom = across.min(1.0);
+        if zoom > 2.0 * self.zoom() {
+            self.zoom = Zoom::Fixed(zoom);
+            self.centre.y = self.area.y as f32;
+            self.keep_in_sight();
         }
     }
 
@@ -124,6 +144,23 @@ impl View {
         )
     }
 
+    /// The same on whole physical pixels, for a tile: two that touch in the
+    /// picture leave no line between them at any zoom.
+    pub fn tile_to_window(&self, frame: Frame) -> Rectangle {
+        let place = self.frame_to_window(frame);
+        let edge = |value: f32| (value * self.scale_factor).round();
+        let (left, top) = (edge(place.x), edge(place.y));
+        let right = edge(place.x + place.width);
+        let bottom = edge(place.y + place.height);
+        // The software renderer of iced cuts a place down to a whole number: a
+        // hair more keeps the one that is meant.
+        const HAIR: f32 = 0.01;
+        Rectangle::new(
+            Point::ORIGIN + Vector::new(left + HAIR, top + HAIR) * (1.0 / self.scale_factor),
+            Size::new(right - left, bottom - top) * (1.0 / self.scale_factor),
+        )
+    }
+
     /// A distance in the window, as pixels of the picture.
     pub fn distance_in_picture(&self, distance: f32) -> f32 {
         distance * self.scale_factor / self.zoom()
@@ -131,6 +168,7 @@ impl View {
 
     /// The part of the picture that the window shows, for `Canvas::update`.
     pub fn shown(&self) -> Frame {
+        // The corner of the window, wherever the middle was put.
         let window = Rectangle::new(
             self.to_picture(Point::ORIGIN),
             self.window * (self.scale_factor / self.zoom()),
@@ -139,7 +177,15 @@ impl View {
     }
 
     fn middle(&self) -> Point {
-        Point::new(self.window.width / 2.0, self.window.height / 2.0)
+        let (top, bottom) = self.margins;
+        let height = self.area.height as f32 * self.zoom() / self.scale_factor;
+        let is_between = height <= self.window.height - top - bottom;
+        let shift = if is_between {
+            (top - bottom) / 2.0
+        } else {
+            0.0
+        };
+        Point::new(self.window.width / 2.0, self.window.height / 2.0 + shift)
     }
 
     /// Where the corner of the whole picture is in the window. On a whole
@@ -280,6 +326,43 @@ mod tests {
         view.pan(Vector::new(-9999.0, 0.0));
         assert_eq!(view.to_window(Point::new(1000.0, 0.0)).x, 500.0);
         assert_eq!(view.shown(), Frame::new(500, 0, 500, 300));
+    }
+
+    #[test]
+    fn tiles_that_touch_leave_no_space() {
+        let mut view = View::new(Size::new(1300.0, 700.0), 1.5, Frame::new(0, 0, 3000, 2000));
+        for _ in 0..12 {
+            view.zoom_by(1.13, Point::new(700.0, 200.0));
+            let left = view.tile_to_window(Frame::new(256, 0, 256, 256));
+            let right = view.tile_to_window(Frame::new(512, 0, 256, 256));
+            assert!((left.x + left.width - right.x).abs() < 1e-3);
+        }
+    }
+
+    #[test]
+    fn a_small_picture_goes_between_the_margins_and_a_large_one_ignores_them() {
+        let window = Size::new(1000.0, 600.0);
+        let mut view = View::new(window, 1.0, Frame::new(0, 0, 400, 300));
+        view.set_margins(100.0, 150.0);
+        assert_eq!(view.to_window(Point::ORIGIN), Point::new(300.0, 125.0));
+        assert_eq!(view.shown(), Frame::new(0, 0, 400, 300));
+
+        let mut view = View::new(window, 1.0, Frame::new(0, 0, 1000, 600));
+        view.set_margins(100.0, 150.0);
+        assert_eq!(view.to_window(Point::ORIGIN), Point::ORIGIN);
+    }
+
+    #[test]
+    fn a_tall_picture_starts_at_its_top_and_can_be_read() {
+        let window = Size::new(1000.0, 500.0);
+        let mut view = View::new(window, 1.0, Frame::new(0, 0, 800, 9000));
+        view.start_from_the_top();
+        assert_eq!(view.zoom(), 1.0);
+        assert_eq!(view.to_window(Point::ORIGIN), Point::new(100.0, 0.0));
+
+        let mut view = View::new(window, 1.0, Frame::new(0, 0, 1200, 900));
+        view.start_from_the_top();
+        assert!(view.is_fitted(), "it can be read whole");
     }
 
     #[test]

@@ -5,13 +5,15 @@ use crate::engine::capture;
 use crate::engine::document::Document;
 use crate::engine::finish::{Destination, Wanted, finish};
 use crate::engine::render::flatten;
-use crate::engine::save;
 use crate::i18n::{t, t_with};
-use crate::preferences;
+use crate::preferences::{self, Captures};
+use std::path::Path;
 use std::process::ExitCode;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Target {
+    /// Always chosen in the window.
+    Region,
     /// The screen that has the keyboard.
     Screen,
     /// The window that has the keyboard.
@@ -21,11 +23,12 @@ pub enum Target {
 /// Takes the capture, says what became of it in a notification, and answers
 /// with the status for the shell.
 pub fn run(target: Target) -> ExitCode {
-    // For the language. The defaults are good enough for the rest.
-    if let Some(Ok(prefs)) = preferences::file_path().map(|path| preferences::load(&path)) {
-        prefs.apply();
-    }
-    match take(target) {
+    // The defaults are good enough when the file cannot be read.
+    let prefs = preferences::file_path()
+        .and_then(|path| preferences::load(&path).ok())
+        .unwrap_or_default();
+    prefs.apply();
+    match take(target, &prefs.captures) {
         Ok(done) => {
             notify(&done);
             ExitCode::SUCCESS
@@ -38,12 +41,12 @@ pub fn run(target: Target) -> ExitCode {
     }
 }
 
-fn take(target: Target) -> Result<String, String> {
-    let capture = capture::take(false).map_err(|error| error.message())?;
+fn take(target: Target, captures: &Captures) -> Result<String, String> {
+    let capture = capture::take(captures.with_pointer).map_err(|error| error.message())?;
     let screen = &capture.screens[0];
     let document = Document::new(screen.picture.clone(), screen.scale);
     let document = match (target, screen.active_window) {
-        (Target::Screen, _) => document,
+        (Target::Region | Target::Screen, _) => document,
         (Target::Window, Some(window)) => document.cropped_to(window),
         (Target::Window, None) if capture.knows_windows => {
             return Err(t("quick_no_window").to_string());
@@ -51,7 +54,7 @@ fn take(target: Target) -> Result<String, String> {
         (Target::Window, None) => return Err(t("quick_unknown_windows").to_string()),
     };
 
-    let folder = save::default_folder();
+    let folder = captures.folder().filter(|_| captures.keep_files);
     let finished = finish(
         &flatten(&document),
         Wanted {
@@ -60,22 +63,26 @@ fn take(target: Target) -> Result<String, String> {
         },
     );
     let mut problems = finished.problems();
-    match finished.saved {
-        None => problems.push(t("save_no_folder").to_string()),
-        Some(Ok(file)) if problems.is_empty() => {
-            return Ok(t_with(
-                "quick_done",
-                &[("path", &file.display().to_string())],
-            ));
-        }
-        Some(_) => {}
+    if captures.keep_files && finished.saved.is_none() {
+        problems.push(t("save_no_folder").to_string());
     }
-    Err(problems.join("\n"))
+    if !problems.is_empty() {
+        return Err(problems.join("\n"));
+    }
+    Ok(done(finished.saved.and_then(Result::ok).as_deref()))
+}
+
+/// What became of a capture that was copied, and saved to `file`.
+pub fn done(file: Option<&Path>) -> String {
+    match file {
+        Some(file) => t_with("quick_done", &[("path", &file.display().to_string())]),
+        None => t("copied").to_string(),
+    }
 }
 
 /// A desktop without notifications is not a failure of the capture.
 #[cfg(target_os = "linux")]
-fn notify(message: &str) {
+pub fn notify(message: &str) {
     let shown = notify_rust::Notification::new()
         .appname(crate::NAME)
         .summary(crate::NAME)
@@ -89,4 +96,4 @@ fn notify(message: &str) {
 /// Only Linux can capture, so there is nothing to say here that the terminal
 /// does not already show.
 #[cfg(not(target_os = "linux"))]
-fn notify(_message: &str) {}
+pub fn notify(_message: &str) {}

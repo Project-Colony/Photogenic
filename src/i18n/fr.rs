@@ -6,29 +6,202 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     // Command line
     (
         "usage",
-        "Utilisation\u{a0}: {bin} [COMMANDE | OPTION]\n\n\
-         Sans commande, {name} ouvre sa fenêtre.\n\n\
+        "Utilisation\u{a0}: {bin} [COMMANDE | IMAGE | OPTION]\n\n\
+         Sans commande, {name} ouvre une fenêtre avec les dernières captures.\n\n\
          Commandes\u{a0}:\n\
-         \x20 screen --copy  Copie et enregistre l’écran utilisé\n\
-         \x20 window --copy  Copie et enregistre la fenêtre utilisée (Hyprland)\n\n\
+         \x20 region         Fige l’écran et laisse choisir ce qu’il faut capturer\n\
+         \x20 window         Capture la fenêtre utilisée (Hyprland)\n\
+         \x20 screen         Capture l’écran utilisé\n\
+         \x20 IMAGE          Ouvre un fichier PNG, JPEG ou WebP\n\
+         \x20 -              Ouvre l’image envoyée sur l’entrée standard\n\n\
          Options\u{a0}:\n\
+         \x20 --copy         Après une commande de capture\u{a0}: copie et enregistre, sans l’éditeur\n\
          \x20 -h, --help     Affiche cette aide et quitte\n\
          \x20 -V, --version  Affiche la version et quitte",
     ),
     ("unknown_argument", "Argument inconnu\u{a0}: {arg}"),
-    // Sidebar
-    ("nav_sections", "Sections"),
-    ("nav_home", "Accueil"),
+    // The window
+    ("size", "{width} x {height}"),
+    ("zoom", "{percent}\u{a0}%"),
+    ("zoom_real", "Taille réelle"),
+    ("zoom_fit", "Image entière"),
     (
-        "nav_hint",
-        "Cliquez sur {name} pour ouvrir les préférences, Échap les ferme",
+        "no_window",
+        "La fenêtre ne peut pas s’ouvrir\u{a0}: {reason}",
     ),
-    // Home
-    ("home_empty", "Rien ici pour l’instant."),
+    ("opening", "Ouverture de l’image…"),
+    ("copied", "Copié"),
+    ("saved_to", "Enregistré dans {path}"),
     (
-        "home_empty_desc",
-        "Cette version de {name} est une base vide\u{a0}: seules les préférences fonctionnent.",
+        "finish_failed",
+        "L’image n’a pas pu être terminée. Rien n’est perdu\u{a0}: recommencez, ou enregistrez-la sous un autre nom.",
     ),
+    (
+        "folder_unreachable",
+        "Le dossier {path} ne peut pas être ouvert\u{a0}: {reason}",
+    ),
+    // Keys, as they are written on a keyboard
+    ("key_enter", "Entrée"),
+    ("key_escape", "Échap"),
+    ("key_space", "Espace"),
+    ("key_delete", "Suppr"),
+    ("key_shift", "Maj"),
+    ("key_tab", "Tab"),
+    ("key_arrows", "Flèches"),
+    ("key_wheel", "molette"),
+    ("key_middle", "Bouton du milieu"),
+    ("key_thickness", "Maj+Page haut/bas"),
+    ("key_comma", ","),
+    ("key_zero", "0"),
+    ("key_one", "1"),
+    ("key_c", "C"),
+    ("key_m", "M"),
+    ("key_o", "O"),
+    ("key_s", "S"),
+    ("key_v", "V"),
+    ("key_z", "Z"),
+    // The bar
+    ("tool_move", "Déplacer"),
+    ("tool_arrow", "Flèche"),
+    ("tool_rectangle", "Rectangle"),
+    ("tool_text", "Texte"),
+    ("tool_number", "Numéro"),
+    ("tool_mask", "Masquer"),
+    ("tool_crop", "Recadrer"),
+    ("colours", "Couleur et épaisseur"),
+    (
+        "colours_more",
+        "appuyez encore pour les autres et l’épaisseur",
+    ),
+    ("thickness_fine", "Fin"),
+    ("thickness_medium", "Moyen"),
+    ("thickness_thick", "Épais"),
+    (
+        "done_copies_and_saves",
+        "Copier, enregistrer et fermer. Clic droit pour plus",
+    ),
+    ("done_copies", "Copier et fermer. Clic droit pour plus"),
+    ("ending_copy", "Copier seulement"),
+    ("ending_save", "Enregistrer seulement"),
+    ("ending_save_as", "Enregistrer sous…"),
+    // Choosing a region
+    ("choice_drag", "Glisser"),
+    ("choice_region", "une zone"),
+    ("choice_click", "Clic"),
+    ("choice_window", "une fenêtre"),
+    ("choice_screen", "tout l’écran"),
+    ("choice_next_screen", "l’autre écran"),
+    ("choice_cancel", "annuler"),
+    (
+        "choice_no_window",
+        "Aucune fenêtre n’est utilisée sur cet écran. Choisissez ce qu’il faut capturer.",
+    ),
+    (
+        "choice_unknown_windows",
+        "Ce bureau ne dit pas où sont ses fenêtres. Dessinez plutôt une zone.",
+    ),
+    // Leaving unfinished work
+    ("question_close", "Fermer sans rien garder\u{a0}?"),
+    (
+        "question_replace",
+        "Ouvrir une autre image sans garder celle-ci\u{a0}?",
+    ),
+    (
+        "question_detail",
+        "Ce que vous avez dessiné n’est ni copié ni enregistré.",
+    ),
+    ("question_copy_and_save", "Copier et enregistrer"),
+    ("question_copy", "Copier"),
+    ("question_close_anyway", "Fermer"),
+    ("question_replace_anyway", "Ouvrir"),
+    ("question_back", "Continuer à dessiner"),
+    // Help
+    ("help_title", "Touches"),
+    ("help_tools", "les outils, dans l’ordre de la barre"),
+    ("help_done", "terminer\u{a0}: copier, enregistrer et fermer"),
+    ("help_copy", "copier et rester"),
+    ("help_save", "enregistrer et rester"),
+    ("help_save_as", "enregistrer sous un nom"),
+    ("help_undo", "annuler, sans limite"),
+    ("help_redo", "rétablir"),
+    ("help_arrows", "déplacer ce qui est choisi, ou le pointeur"),
+    ("help_space", "appuyer puis relâcher au pointeur"),
+    ("help_delete", "effacer ce qui est choisi"),
+    (
+        "help_shift",
+        "flèche droite, carré, flèches du clavier plus rapides",
+    ),
+    ("help_thickness", "plus épais, plus fin"),
+    ("help_zoom", "zoomer au pointeur"),
+    ("help_fit", "image entière, taille réelle"),
+    ("help_pan", "déplacer une grande image"),
+    ("help_hide", "maintenir pour ne voir que l’image"),
+    ("help_open", "ouvrir ou coller une image"),
+    ("help_tab", "aller au bouton suivant"),
+    ("help_escape", "finir un texte, désélectionner, fermer"),
+    ("help_full", "couvrir l’écran ou non"),
+    // The window without a picture
+    ("home_capture", "Capturer l’écran"),
+    ("home_open", "Ouvrir une image"),
+    ("home_paste", "Coller une image"),
+    (
+        "welcome_title",
+        "Mettre Photogenic sur la touche Impr écran",
+    ),
+    (
+        "welcome_detail",
+        "Ajoutez ces lignes à la configuration de votre bureau. Photogenic ne la modifie pas lui-même.",
+    ),
+    ("welcome_close", "Plus tard"),
+    ("welcome_others", "Autres touches"),
+    ("home_no_photos", "Vos captures se poseront ici"),
+    ("welcome_link", "Mettre Photogenic sur la touche Impr écran"),
+    ("shortcuts_copy", "Copier ces lignes"),
+    ("shortcuts_copied", "Lignes copiées"),
+    // The dialogs of the system
+    ("dialog_open", "Ouvrir une image"),
+    ("dialog_pictures", "Images"),
+    ("dialog_save", "Enregistrer l’image"),
+    ("dialog_folder", "Dossier des captures"),
+    // Preferences: captures and keys
+    ("preferences_cat_captures", "Captures"),
+    (
+        "captures_desc",
+        "Ce qui est capturé, et où vont les fichiers.",
+    ),
+    ("folder_title", "Dossier"),
+    ("folder_pick", "Choisir un autre"),
+    ("folder_show", "L’ouvrir"),
+    ("folder_usual", "Revenir au dossier habituel"),
+    ("captures_keep", "Enregistrer un fichier de chaque capture"),
+    (
+        "captures_keep_desc",
+        "Terminer copie l’image et écrit un nouveau fichier PNG. Sans cela, l’image est seulement copiée.",
+    ),
+    (
+        "captures_pointer",
+        "Montrer le pointeur de la souris dans les captures",
+    ),
+    (
+        "captures_pointer_desc",
+        "Il fait alors partie de l’image et ne peut pas être déplacé.",
+    ),
+    ("captures_last", "Montrer les dernières captures"),
+    (
+        "captures_last_desc",
+        "En photos dans le coin de la fenêtre. À désactiver si vous partagez votre écran.",
+    ),
+    ("preferences_cat_keys", "Touches"),
+    (
+        "shortcuts_desc",
+        "Les touches de capture de votre bureau, et celles de l’éditeur.",
+    ),
+    ("shortcuts_capture", "Touches de capture"),
+    (
+        "shortcuts_capture_desc",
+        "Impr écran capture une zone. Avec Maj, la zone est copiée sans l’éditeur, avec Alt c’est la fenêtre utilisée, avec Ctrl tout l’écran. Ajoutez ces lignes à la configuration de votre bureau.",
+    ),
+    ("shortcuts_editor", "Dans l’éditeur"),
     // Preferences, beyond the shared Colony labels
     ("preferences_section_language", "Langue"),
     (
@@ -45,7 +218,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("preferences_language_fr", "Français"),
     (
         "preferences_about_desc",
-        "Une base vide pour l’instant\u{a0}: seules les préférences fonctionnent.",
+        "Captures d’écran avec un éditeur d’annotations.",
     ),
     ("preferences_about_version", "Version {version}"),
     (

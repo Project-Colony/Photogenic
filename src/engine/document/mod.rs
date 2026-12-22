@@ -121,10 +121,12 @@ impl Document {
         hit(0.0).or_else(|| hit(reach))
     }
 
+    #[cfg(test)]
     pub fn can_undo(&self) -> bool {
         !self.past.is_empty()
     }
 
+    #[cfg(test)]
     pub fn can_redo(&self) -> bool {
         !self.future.is_empty()
     }
@@ -151,9 +153,19 @@ impl Document {
         self.state != self.kept
     }
 
-    /// To call once a copy or a save has worked.
-    pub fn mark_kept(&mut self) {
-        self.kept = self.state.clone();
+    /// The same picture as it is now, without its past: what a thread can
+    /// finish while the user goes on.
+    pub fn snapshot(&self) -> Self {
+        Self {
+            state: self.state.clone(),
+            ..Self::new(self.picture.clone(), self.scale)
+        }
+    }
+
+    /// To call once a copy or a save of `finished`, a [`Self::snapshot`], has
+    /// worked.
+    pub fn mark_kept(&mut self, finished: &Self) {
+        self.kept = finished.state.clone();
     }
 
     /// Opens a step: everything until [`Self::commit`] is undone at once.
@@ -322,7 +334,16 @@ mod tests {
         assert!(!document.has_unkept_work(), "nothing was drawn");
         number(&mut document);
         assert!(document.has_unkept_work());
-        document.mark_kept();
+        let finished = document.snapshot();
+        document.mark_kept(&finished);
+        assert!(!document.has_unkept_work());
+        number(&mut document);
+        document.mark_kept(&finished);
+        assert!(
+            document.has_unkept_work(),
+            "what was drawn while the copy was made is not in it"
+        );
+        document.undo();
         assert!(!document.has_unkept_work());
         document.undo();
         assert!(document.has_unkept_work());

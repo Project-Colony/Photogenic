@@ -1,0 +1,261 @@
+//! What each key does.
+//!
+//! Digits go by the place of the key and not by its letter: on a French
+//! keyboard they need Shift. Letters go by what is written on the key.
+
+use crate::engine::editor::Tool;
+use iced::Vector;
+use iced::keyboard::key::{Code, Named, Physical};
+use iced::keyboard::{Event, Key, Modifiers};
+
+/// A key that no field and no button took.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Press {
+    pub key: Key,
+    pub physical: Physical,
+    pub modifiers: Modifiers,
+    pub is_repeated: bool,
+}
+
+impl Press {
+    pub fn read(event: &Event) -> Option<Self> {
+        match event {
+            Event::KeyPressed {
+                key,
+                physical_key,
+                modifiers,
+                repeat,
+                ..
+            } => Some(Self {
+                key: key.clone(),
+                physical: *physical_key,
+                modifiers: *modifiers,
+                is_repeated: *repeat,
+            }),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Action {
+    /// Enter: done, or yes to what is asked.
+    Accept,
+    Escape,
+    Copy,
+    Save,
+    SaveAs,
+    Undo,
+    Redo,
+    Delete,
+    /// The arrow keys: one pixel, ten with Shift.
+    Step(Vector),
+    /// Presses and releases the pointer of the keyboard.
+    Space,
+    Tool(Tool),
+    Thicker(bool),
+    /// Tab: the next control, or the one before.
+    Focus(bool),
+    Fit,
+    RealSize,
+    ZoomIn,
+    ZoomOut,
+    NextScreen,
+    Browse,
+    Paste,
+    Capture,
+    Hide,
+    Help,
+    Preferences,
+    FullScreen,
+    Close,
+}
+
+/// `is_typing` is true while a text is typed: a key without Ctrl belongs to it,
+/// even when the field has lost the keyboard.
+pub fn action(press: &Press, is_typing: bool) -> Option<Action> {
+    let shift = press.modifiers.shift();
+    if press.modifiers.command() {
+        return with_command(press, shift);
+    }
+    if press.modifiers.alt() || press.modifiers.logo() {
+        return None;
+    }
+    if let Key::Named(named) = press.key {
+        let step = if shift { 10.0 } else { 1.0 };
+        let action = match named {
+            Named::Escape => Action::Escape,
+            Named::Tab => Action::Focus(!shift),
+            Named::F1 => Action::Help,
+            Named::F11 => Action::FullScreen,
+            _ if is_typing => return None,
+            Named::Enter => Action::Accept,
+            Named::Space => Action::Space,
+            Named::Delete | Named::Backspace => Action::Delete,
+            Named::ArrowLeft => Action::Step(Vector::new(-step, 0.0)),
+            Named::ArrowRight => Action::Step(Vector::new(step, 0.0)),
+            Named::ArrowUp => Action::Step(Vector::new(0.0, -step)),
+            Named::ArrowDown => Action::Step(Vector::new(0.0, step)),
+            Named::PageUp if shift => Action::Thicker(true),
+            Named::PageDown if shift => Action::Thicker(false),
+            _ => return None,
+        };
+        // A key held down only moves things. It never ends the work.
+        let can_repeat = matches!(
+            action,
+            Action::Step(_) | Action::Focus(_) | Action::Delete | Action::Thicker(_)
+        );
+        return (can_repeat || !press.is_repeated).then_some(action);
+    }
+    if is_typing || press.is_repeated {
+        return None;
+    }
+    if let Some(digit) = digit(press.physical)
+        && let Some(tool) = digit.checked_sub(1).and_then(|index| Tool::ALL.get(index))
+    {
+        return Some(Action::Tool(*tool));
+    }
+    match &press.key {
+        Key::Character(letter) => match letter.to_lowercase().as_str() {
+            "h" => Some(Action::Hide),
+            "m" => Some(Action::NextScreen),
+            "r" => Some(Action::Capture),
+            "?" => Some(Action::Help),
+            // The key that needs Shift for "?" on a French or American keyboard.
+            "," | "/" if shift => Some(Action::Help),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn with_command(press: &Press, shift: bool) -> Option<Action> {
+    match digit(press.physical) {
+        Some(0) => return Some(Action::Fit),
+        Some(1) => return Some(Action::RealSize),
+        _ => {}
+    }
+    if press.key == Key::Named(Named::Enter) && !press.is_repeated {
+        return Some(Action::Accept);
+    }
+    let latin = press
+        .key
+        .to_latin(press.physical)
+        .map(|letter| letter.to_ascii_lowercase());
+    let repeats = match (latin, &press.key) {
+        (Some('z'), _) if shift => Some(Action::Redo),
+        (Some('z'), _) => Some(Action::Undo),
+        (Some('y'), _) => Some(Action::Redo),
+        (_, Key::Character(sign)) if sign == "+" || sign == "=" => Some(Action::ZoomIn),
+        (_, Key::Character(sign)) if sign == "-" => Some(Action::ZoomOut),
+        _ => None,
+    };
+    if repeats.is_some() || press.is_repeated {
+        return repeats;
+    }
+    match latin? {
+        'c' => Some(Action::Copy),
+        's' if shift => Some(Action::SaveAs),
+        's' => Some(Action::Save),
+        'o' => Some(Action::Browse),
+        'v' => Some(Action::Paste),
+        'w' | 'q' => Some(Action::Close),
+        ',' => Some(Action::Preferences),
+        _ => None,
+    }
+}
+
+fn digit(physical: Physical) -> Option<usize> {
+    let Physical::Code(code) = physical else {
+        return None;
+    };
+    [
+        [Code::Digit0, Code::Numpad0],
+        [Code::Digit1, Code::Numpad1],
+        [Code::Digit2, Code::Numpad2],
+        [Code::Digit3, Code::Numpad3],
+        [Code::Digit4, Code::Numpad4],
+        [Code::Digit5, Code::Numpad5],
+        [Code::Digit6, Code::Numpad6],
+        [Code::Digit7, Code::Numpad7],
+    ]
+    .iter()
+    .position(|keys| keys.contains(&code))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn press(key: Key, code: Code, modifiers: Modifiers) -> Press {
+        Press {
+            key,
+            physical: Physical::Code(code),
+            modifiers,
+            is_repeated: false,
+        }
+    }
+
+    fn letter(letter: &str, code: Code, modifiers: Modifiers) -> Press {
+        press(Key::Character(letter.into()), code, modifiers)
+    }
+
+    #[test]
+    fn digits_go_by_place_on_a_french_keyboard() {
+        let none = Modifiers::empty();
+        // The key 6 writes "-" without Shift, and 2 writes "é".
+        assert_eq!(
+            action(&letter("-", Code::Digit6, none), false),
+            Some(Action::Tool(Tool::Mask))
+        );
+        assert_eq!(
+            action(&letter("é", Code::Digit2, none), false),
+            Some(Action::Tool(Tool::Arrow))
+        );
+        assert_eq!(
+            action(&letter("à", Code::Digit0, Modifiers::CTRL), false),
+            Some(Action::Fit)
+        );
+        assert_eq!(action(&letter("à", Code::Digit0, none), false), None);
+    }
+
+    #[test]
+    fn a_text_keeps_its_letters_and_leaves_the_commands() {
+        let none = Modifiers::empty();
+        for key in [
+            letter("h", Code::KeyH, none),
+            letter("é", Code::Digit2, none),
+            press(Key::Named(Named::Enter), Code::Enter, none),
+            press(Key::Named(Named::ArrowLeft), Code::ArrowLeft, none),
+            press(Key::Named(Named::Delete), Code::Delete, none),
+        ] {
+            assert_eq!(action(&key, true), None, "{key:?}");
+            assert!(action(&key, false).is_some(), "{key:?}");
+        }
+        let save = letter("s", Code::KeyS, Modifiers::CTRL);
+        assert_eq!(action(&save, true), Some(Action::Save));
+        let escape = press(Key::Named(Named::Escape), Code::Escape, none);
+        assert_eq!(action(&escape, true), Some(Action::Escape));
+    }
+
+    #[test]
+    fn letters_go_by_what_is_written_and_a_held_key_does_not_end_the_work() {
+        // On a French keyboard, "z" is where an American one has "w".
+        let undo = letter("z", Code::KeyW, Modifiers::CTRL);
+        assert_eq!(action(&undo, false), Some(Action::Undo));
+        let redo = letter("Z", Code::KeyW, Modifiers::CTRL | Modifiers::SHIFT);
+        assert_eq!(action(&redo, false), Some(Action::Redo));
+
+        let mut enter = press(Key::Named(Named::Enter), Code::Enter, Modifiers::empty());
+        assert_eq!(action(&enter, false), Some(Action::Accept));
+        enter.is_repeated = true;
+        assert_eq!(action(&enter, false), None);
+        let mut arrow = press(
+            Key::Named(Named::ArrowUp),
+            Code::ArrowUp,
+            Modifiers::empty(),
+        );
+        arrow.is_repeated = true;
+        assert!(action(&arrow, false).is_some());
+    }
+}

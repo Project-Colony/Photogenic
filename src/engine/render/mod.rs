@@ -8,6 +8,7 @@
 //! In [`paint`], what the masks hide is overwritten before anything else, and
 //! only then are the objects laid on the picture, in their order.
 
+pub mod card;
 mod mosaic;
 mod paint;
 pub mod text;
@@ -15,8 +16,8 @@ pub mod text;
 use super::document::Document;
 use super::document::object::{Colour, Object, Shape};
 use super::geometry::Frame;
-use iced::Rectangle;
 use iced::advanced::image::Handle;
+use iced::{Point, Rectangle};
 use image::RgbaImage;
 use mosaic::Mosaic;
 use std::collections::BTreeMap;
@@ -136,6 +137,27 @@ impl Canvas {
 
     pub fn tiles(&self) -> impl Iterator<Item = &Tile> {
         self.tiles.values()
+    }
+
+    /// The colour that the window shows at a place of the picture, without
+    /// what the masks hide. `None` outside of the tiles.
+    pub fn colour_at(&self, at: Point) -> Option<[u8; 4]> {
+        if at.x < 0.0 || at.y < 0.0 {
+            return None;
+        }
+        let (x, y) = (at.x as u32, at.y as u32);
+        let side = TILE * self.reduction.max(1);
+        let tile = self.tiles.get(&(y / side, x / side))?;
+        let Handle::Rgba { width, pixels, .. } = &tile.handle else {
+            return None;
+        };
+        let column = (x - tile.frame.x) / self.reduction;
+        let row = (y - tile.frame.y) / self.reduction;
+        let start = (row as usize * *width as usize + column as usize) * 4;
+        if column >= *width {
+            return None;
+        }
+        pixels.get(start..start + 4)?.try_into().ok()
     }
 }
 

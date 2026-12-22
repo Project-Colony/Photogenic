@@ -1,0 +1,179 @@
+//! Where everything stands in a window of any size. The numbers are the ones of
+//! the design, which is 1160 points wide and 560 high.
+
+use crate::ui::Look;
+use iced::{Point, Rectangle, Size};
+
+/// From the edge of the window to the corners of the viewfinder.
+const INSET: f32 = 34.0;
+/// The bar, and what it loses when its colours are folded into one.
+pub const BAR: Size = Size::new(560.0, 64.0);
+pub const FOLDED: f32 = 60.0;
+/// Under the bar.
+const BELOW_BAR: f32 = 44.0;
+/// The middle of the name and of the size, from the top.
+const HEADER: f32 = 50.0;
+/// From the side of the window to the name.
+const HEADER_SIDE: f32 = 94.0;
+
+/// The two photos of the pile, from the corner of the window, with the space
+/// under them.
+const PILE: Size = Size::new(258.0, 245.0);
+const UNDER_PILE: f32 = 45.0;
+
+#[derive(Debug, Clone, Copy)]
+pub struct Places {
+    pub window: Size,
+    /// Pixels of the window for one point of the design.
+    pub unit: f32,
+    /// The rectangle of the four corners when the picture fills the window.
+    pub inside: Rectangle,
+    /// The arms of the corners.
+    pub arm: f32,
+    pub bar: Rectangle,
+    /// Pixels of the window for one point of the bar.
+    pub bar_unit: f32,
+    /// The colours are one dot, which opens the others.
+    pub folded: bool,
+    pub header: f32,
+    pub header_side: f32,
+    pub shows_size: bool,
+    pub shows_pile: bool,
+    pub pile_unit: f32,
+    /// How far the pile is above its place, to leave the bar free.
+    pub pile_raised: f32,
+}
+
+impl Places {
+    pub fn new(window: Size, look: &Look) -> Self {
+        let everything = Rectangle::new(Point::ORIGIN, window);
+        // A small window keeps the shape of the design, up to a point.
+        let unit = (window.width / 700.0)
+            .min(window.height / 460.0)
+            .clamp(0.45, 1.0)
+            * look.zoom;
+        let inside = everything.shrink(INSET * unit);
+
+        // The symbols grow with the letters, as far as the window allows.
+        let wanted = look.typo.scale.max(0.85);
+        let room = window.width - 24.0;
+        let folded = BAR.width * wanted.min(1.0) > room;
+        let width = BAR.width - if folded { FOLDED } else { 0.0 };
+        let bar_unit = wanted
+            .min(room / width)
+            .min(window.height / 5.5 / BAR.height)
+            .max(0.4);
+        let size = Size::new(width * bar_unit, BAR.height * bar_unit);
+        let below = BELOW_BAR * unit.min(window.height / 560.0);
+        let bar = Rectangle::new(
+            Point::new(
+                ((window.width - size.width) / 2.0).round(),
+                (window.height - below - size.height).round(),
+            ),
+            size,
+        );
+
+        let pile_unit = unit;
+        let pile_left = window.width - PILE.width * pile_unit;
+        let is_under = bar.x + bar.width > pile_left;
+        let pile_raised = if is_under {
+            (window.height - bar.y + 14.0 - UNDER_PILE * pile_unit).max(0.0)
+        } else {
+            0.0
+        };
+        let header_side = HEADER_SIDE * unit;
+        let letter = look.sz(15.0) * 0.62;
+        let header = HEADER * unit.max(0.7);
+        Self {
+            window,
+            unit,
+            inside,
+            arm: 40.0 * unit,
+            bar,
+            bar_unit,
+            folded,
+            header,
+            header_side,
+            // "Photogenic" and "1920 x 1080   100 %".
+            shows_size: window.width > 2.0 * header_side + 34.0 * letter,
+            // Below the name, and with some of the picture left beside it.
+            shows_pile: window.height - pile_raised > PILE.height * pile_unit + header * 1.4
+                && window.width > 340.0,
+            pile_unit,
+            pile_raised,
+        }
+    }
+
+    /// The photos when nobody touches them.
+    pub fn pile(&self) -> Rectangle {
+        let size = PILE * self.pile_unit;
+        Rectangle::new(
+            Point::new(
+                self.window.width - size.width,
+                self.window.height - self.pile_raised - size.height,
+            ),
+            Size::new(size.width, size.height - UNDER_PILE * self.pile_unit),
+        )
+    }
+
+    /// Where the name of the program is written, or the size at the other side.
+    pub fn label(&self, width: f32, at_the_right: bool) -> Rectangle {
+        let height = 26.0 * self.unit;
+        let x = if at_the_right {
+            self.window.width - self.header_side - width
+        } else {
+            self.header_side
+        };
+        Rectangle::new(
+            Point::new(x, self.header - height / 2.0),
+            Size::new(width, height),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::tests::with_globals;
+    use crate::ui::look::DRAWN_FOR;
+    use colony_ui::TextSize;
+
+    #[test]
+    fn the_window_of_the_design_has_its_places() {
+        with_globals(|| {
+            let places = Places::new(DRAWN_FOR, &Look::current(DRAWN_FOR));
+            let bar = Rectangle::new(Point::new(300.0, 452.0), BAR);
+            assert_eq!(places.bar, bar);
+            assert_eq!(places.pile_raised, 0.0);
+            assert!(!places.folded && places.shows_size && places.shows_pile);
+        });
+    }
+
+    #[test]
+    fn the_bar_is_whole_in_every_window_and_nothing_covers_it() {
+        with_globals(|| {
+            for text in TextSize::ALL {
+                colony_ui::set_text_size(text);
+                for (width, height) in [
+                    (320.0, 240.0),
+                    (420.0, 300.0),
+                    (420.0, 900.0),
+                    (800.0, 600.0),
+                    (1160.0, 560.0),
+                    (1920.0, 1080.0),
+                    (5120.0, 1440.0),
+                ] {
+                    let window = Size::new(width, height);
+                    let places = Places::new(window, &Look::current(window));
+                    let all = Rectangle::new(Point::ORIGIN, window);
+                    assert!(places.bar.is_within(&all), "{window:?} {:?}", places.bar);
+                    if places.shows_pile {
+                        let pile = places.pile();
+                        assert!(places.bar.intersection(&pile).is_none(), "{window:?}");
+                        assert!(pile.y >= 0.0, "{window:?}");
+                    }
+                }
+            }
+        });
+    }
+}

@@ -11,6 +11,7 @@ use super::document::object::{Colour, Ink, Mask, Object, ObjectId, Shape, Text, 
 use super::geometry::{Frame, Grip, between, squared};
 use super::render::text::{LINE_HEIGHT, annotation_font};
 use iced::{Point, Rectangle, Vector};
+use serde::{Deserialize, Serialize};
 
 /// Anything smaller, in points of the window, was not meant to be drawn.
 const SMALLEST: f32 = 8.0;
@@ -20,9 +21,11 @@ const REACH: f32 = 6.0;
 /// The same for the handles, which are small.
 const HANDLE_REACH: f32 = 12.0;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Tool {
     Move,
+    #[default]
     Arrow,
     Rectangle,
     Text,
@@ -137,9 +140,9 @@ impl Editor {
         &self.document
     }
 
-    /// To call once a copy or a save has worked.
-    pub fn mark_kept(&mut self) {
-        self.document.mark_kept();
+    /// To call once a copy or a save of `finished` has worked.
+    pub fn mark_kept(&mut self, finished: &Document) {
+        self.document.mark_kept(finished);
     }
 
     pub fn tool(&self) -> Tool {

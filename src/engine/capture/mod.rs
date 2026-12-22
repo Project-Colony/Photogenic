@@ -35,10 +35,6 @@ pub struct Capture {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(
-    not(target_os = "linux"),
-    expect(dead_code, reason = "only Linux gets as far as asking a desktop")
-)]
 pub enum CaptureError {
     /// Windows and macOS, for now.
     #[cfg(not(target_os = "linux"))]
