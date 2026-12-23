@@ -1878,6 +1878,22 @@ fn the_bar_leaves_the_lower_edge_of_the_crop_free() {
 #[test]
 fn the_variants_and_the_edges_come_back_at_the_next_start() {
     with_globals(|| {
+        // On a text being typed, and the letters still go to it.
+        let folder = Folder::new("app-variants-typing");
+        let mut bench = editing(&folder);
+        bench.tool(Tool::Text);
+        bench.click(300.0, 200.0);
+        bench.write("a");
+        bench.click(486.0, 484.0);
+        assert!(matches!(bench.app.sheet, Some(Sheet::Variants)));
+        bench.write("b");
+        bench.click(486.0 + 48.0, 410.0);
+        bench.write("c");
+        let Shape::Text(text) = &bench.objects()[0].shape else {
+            panic!("a text");
+        };
+        assert_eq!((&*text.content, text.dress), ("abc", Dress::Pill));
+
         let folder = Folder::new("app-variants-kept");
         let path = folder.0.join("preferences.json");
         let start = || {

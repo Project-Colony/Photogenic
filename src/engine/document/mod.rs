@@ -8,6 +8,7 @@ pub mod object;
 pub mod variants;
 
 use super::geometry::Frame;
+use area::Kind;
 use arrow::{Arrow, Tie};
 use badge::{Badge, Count};
 use iced::{Point, Vector};
@@ -373,12 +374,17 @@ impl Document {
     /// not work.
     pub(super) fn reorder(&mut self, ids: &[ObjectId], forward: bool) {
         let scale = self.scale;
+        // A spotlight is under every object, wherever it is in the list.
+        let has_place = |object: &Object| match object.shape {
+            Shape::Area(area) => area.kind != Kind::Spotlight,
+            _ => true,
+        };
         let objects = &mut self.state.objects;
         if !forward {
             objects.reverse();
         }
         for place in (0..objects.len()).rev() {
-            if !ids.contains(&objects[place].id) {
+            if !ids.contains(&objects[place].id) || !has_place(&objects[place]) {
                 continue;
             }
             let bounds = objects[place].bounds(scale);
@@ -387,7 +393,9 @@ impl Document {
                 .enumerate()
                 .skip(place + 1)
                 .find(|(_, other)| {
-                    !ids.contains(&other.id) && other.bounds(scale).intersects(&bounds)
+                    !ids.contains(&other.id)
+                        && has_place(other)
+                        && other.bounds(scale).intersects(&bounds)
                 });
             if let Some((next, _)) = next {
                 objects[place..=next].rotate_left(1);
@@ -484,7 +492,7 @@ impl Document {
 
 #[cfg(test)]
 mod tests {
-    use super::area::{Area, Kind};
+    use super::area::Area;
     use super::*;
     use crate::engine::geometry::between;
 
@@ -705,6 +713,12 @@ mod tests {
         // Two at once keep their order.
         document.reorder(&[a, c], false);
         assert_eq!(order(&document), [far, c, a, b]);
+        // A light over them has no place among them.
+        let light = between(Point::ORIGIN, Point::new(200.0, 60.0));
+        let light = Shape::Area(Area::new(light, Kind::Spotlight));
+        let light = document.add(light, Ink::default());
+        document.reorder(&[b, light], true);
+        assert_eq!(order(&document), [far, c, a, b, light]);
     }
 
     #[test]

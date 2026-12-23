@@ -372,7 +372,7 @@ impl App {
             Action::Tool(tool) => {
                 if desk.editor.tool() == tool && !tool.variants().is_empty() {
                     self.sheet = Some(Sheet::Variants);
-                    return Task::none();
+                    return self.keep_typing();
                 }
                 desk.editor.set_tool(tool);
                 self.prefs.tool = tool;
