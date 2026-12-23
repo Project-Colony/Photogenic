@@ -120,6 +120,19 @@ pub fn parse(args: impl Iterator<Item = OsString>) -> Cli {
     }
 }
 
+/// "--output=FILE" in two. A name of a file can be something else than Unicode,
+/// and has to stay as it is.
+fn split(arg: &OsStr) -> (&OsStr, Option<&OsStr>) {
+    let bytes = arg.as_encoded_bytes();
+    let Some(sign) = bytes.iter().position(|byte| *byte == b'=') else {
+        return (arg, None);
+    };
+    // SAFETY: both parts come from `as_encoded_bytes`, cut beside a character
+    // of ASCII, which is always a place to cut.
+    let part = |bytes| unsafe { OsStr::from_encoded_bytes_unchecked(bytes) };
+    (part(&bytes[..sign]), Some(part(&bytes[sign + 1..])))
+}
+
 fn unknown(word: &str) -> Cli {
     Cli::Wrong(t_with("unknown_argument", &[("arg", word)]))
 }
@@ -149,12 +162,9 @@ impl Request {
         let mut args = args.iter().map(OsString::as_os_str);
         while let Some(arg) = args.next() {
             let written = arg.to_string_lossy();
-            let (option, joined) = match written.split_once('=') {
-                Some((option, value)) => (option, Some(OsStr::new(value))),
-                None => (&*written, None),
-            };
+            let (option, joined) = split(arg);
             let mut value = || joined.or_else(|| args.next());
-            match option {
+            match &*option.to_string_lossy() {
                 OUTPUT => {
                     // "--output --copy" has lost its file.
                     let is_file = |file: &&OsStr| {
@@ -343,6 +353,26 @@ mod tests {
             assert_eq!(read, expected, "{args:?}");
             assert_eq!(parse(read.to_args().into_iter()), Cli::Capture(expected));
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_keeps_a_name_that_is_not_unicode() {
+        use std::os::unix::ffi::OsStringExt;
+        let name = |start: &str| {
+            let mut bytes = start.as_bytes().to_vec();
+            bytes.extend(b"/tmp/caf\xe9=1.png");
+            OsString::from_vec(bytes)
+        };
+        let command = || OsString::from("screen");
+        let joined = parse([command(), name("--output=")].into_iter());
+        let apart = parse([command(), "--output".into(), name("")].into_iter());
+        assert_eq!(joined, apart);
+        let Cli::Capture(request) = joined else {
+            panic!("{joined:?}");
+        };
+        let to = Place::File(name("").into());
+        assert_eq!(request.ending, Ending::Straight { copy: false, to });
     }
 
     #[test]
