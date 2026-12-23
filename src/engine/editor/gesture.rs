@@ -10,7 +10,7 @@ use crate::engine::geometry::{Frame, Grip, between, squared};
 use iced::{Point, Rectangle, Vector};
 
 /// How far inside a text its handles can be caught, in points of the window.
-const TEXT_EDGE: f32 = 3.0;
+const TEXT_EDGE: f32 = 6.0;
 
 #[derive(Debug, Clone)]
 pub(super) enum Gesture {

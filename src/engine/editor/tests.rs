@@ -7,7 +7,11 @@ use std::sync::Arc;
 
 fn editor(tool: Tool) -> Editor {
     text::load_fonts();
-    let picture = Arc::new(RgbaImage::new(800, 600));
+    let picture = Arc::new(RgbaImage::from_pixel(
+        800,
+        600,
+        image::Rgba([120, 130, 140, 255]),
+    ));
     let document = Document::new(picture, 1.0);
     Editor::new(document, tool, Ink::default(), Variants::default())
 }
@@ -351,4 +355,438 @@ fn badges_are_placed_with_one_click_each() {
         .collect();
     assert_eq!(numbers, [1, 2, 3]);
     assert_eq!(editor.next_number(), (Count::Digits, 4));
+}
+
+fn shift(x: f32, y: f32) -> Pointer {
+    Pointer {
+        straight: true,
+        ..at(x, y)
+    }
+}
+
+fn numbers(editor: &Editor) -> Vec<String> {
+    let document = editor.document();
+    document
+        .objects()
+        .iter()
+        .filter_map(|object| {
+            let badge = document.badge(object.id)?;
+            Some(badge.count.label(document.number(object.id)))
+        })
+        .collect()
+}
+
+fn click(editor: &mut Editor, pointer: Pointer) {
+    editor.press(pointer);
+    editor.release();
+}
+
+/// The first shape of each kind that every variant makes, and back.
+#[test]
+fn every_variant_is_drawn_and_undone() {
+    for tool in Tool::ALL {
+        for variant in tool.variants() {
+            let mut editor = editor(tool);
+            editor.set_variant(*variant);
+            assert_eq!(editor.variant(tool), Some(*variant));
+            let before = flatten(editor.document());
+            stroke(&mut editor, (100.0, 100.0), (260.0, 170.0));
+            if editor.typing().is_some() {
+                editor.type_text("Voilà");
+                editor.finish_text();
+            }
+            let after = flatten(editor.document());
+            assert!(after != before, "{variant:?} did nothing");
+            editor.undo();
+            assert!(flatten(editor.document()) == before, "{variant:?}");
+            assert!(!editor.document().can_undo(), "{variant:?} is one step");
+            editor.redo();
+            assert!(flatten(editor.document()) == after, "{variant:?}");
+        }
+    }
+}
+
+#[test]
+fn a_variant_changes_what_is_selected_and_what_comes() {
+    let mut editor = editor(Tool::Rectangle);
+    stroke(&mut editor, (100.0, 100.0), (300.0, 200.0));
+    for variant in Tool::Rectangle.variants().iter().rev() {
+        editor.set_variant(*variant);
+        let kind = match shapes(&editor)[..] {
+            [Shape::Area(area)] => area.kind,
+            ref other => panic!("{other:?}"),
+        };
+        assert_eq!(Variant::Area(kind), *variant);
+    }
+    // Two steps back: the last two changes.
+    editor.undo();
+    editor.undo();
+    assert!(matches!(shapes(&editor)[..], [Shape::Area(area)] if area.kind == Kind::Ellipse));
+
+    // Each key press goes to the next one, and round.
+    editor.escape();
+    let all = Tool::Rectangle.variants();
+    for expected in all.iter().skip(1).chain(&all[..1]) {
+        editor.step_variant(true);
+        assert_eq!(editor.variant(Tool::Rectangle), Some(*expected));
+    }
+    editor.step_variant(false);
+    assert_eq!(editor.variant(Tool::Rectangle), all.last().copied());
+    // The move tool has none.
+    editor.set_tool(Tool::Move);
+    editor.step_variant(true);
+    assert_eq!(editor.variant(Tool::Move), None);
+}
+
+#[test]
+fn a_double_click_turns_an_arrow_and_opens_a_text() {
+    let mut editor = editor(Tool::Arrow);
+    stroke(&mut editor, (100.0, 100.0), (300.0, 100.0));
+    let twice = |editor: &mut Editor, pointer: Pointer| {
+        click(editor, pointer);
+        editor.press(pointer);
+        editor.double_click(pointer);
+        editor.release();
+    };
+    let heads = |editor: &Editor| match shapes(editor)[0] {
+        Shape::Arrow(arrow) => arrow.heads,
+        other => panic!("{other:?}"),
+    };
+    twice(&mut editor, at(150.0, 100.0));
+    assert_eq!((heads(&editor), shapes(&editor).len()), (Heads::Start, 1));
+    // On the handle in its middle too.
+    twice(&mut editor, at(200.0, 100.0));
+    assert_eq!(heads(&editor), Heads::End);
+    editor.undo();
+    editor.undo();
+    editor.undo();
+    assert!(shapes(&editor).is_empty(), "three steps in all");
+
+    editor.set_tool(Tool::Text);
+    click(&mut editor, at(100.0, 300.0));
+    editor.type_text("ici");
+    editor.finish_text();
+    editor.set_tool(Tool::Rectangle);
+    twice(&mut editor, at(120.0, 300.0));
+    assert!(editor.typing().is_some());
+}
+
+#[test]
+fn a_drag_from_a_badge_pulls_an_arrow_that_stays_attached() {
+    let mut editor = editor(Tool::Number);
+    stroke(&mut editor, (100.0, 100.0), (300.0, 100.0));
+    let arrow = |editor: &Editor| match shapes(editor)[..] {
+        [Shape::Number(_), Shape::Arrow(arrow), ..] => *arrow,
+        ref other => panic!("{other:?}"),
+    };
+    assert!(arrow(&editor).tie.is_some());
+    assert_eq!(arrow(&editor).to, Point::new(300.0, 100.0));
+    // The arrow is selected, and the next badge still goes on.
+    click(&mut editor, at(500.0, 100.0));
+    assert_eq!(numbers(&editor), ["1", "2"]);
+
+    // From a badge that is there: no other badge.
+    stroke(&mut editor, (100.0, 100.0), (100.0, 300.0));
+    assert_eq!(numbers(&editor), ["1", "2"]);
+    assert_eq!(shapes(&editor).len(), 4);
+    // Too short: only the badge is selected.
+    editor.press(at(500.0, 100.0));
+    editor.drag(at(560.0, 100.0));
+    editor.drag(at(504.0, 100.0));
+    editor.release();
+    assert_eq!(shapes(&editor).len(), 4);
+    assert!(matches!(editor.selected().unwrap().shape, Shape::Number(_)));
+
+    editor.set_tool(Tool::Move);
+    editor.escape();
+    // Right over the end of its arrow, where the arrow has no length.
+    editor.press(at(100.0, 100.0));
+    for x in [200.0, 300.0, 340.0, 100.0, 100.0] {
+        editor.drag(at(x, if x == 340.0 { 180.0 } else { 100.0 }));
+    }
+    editor.drag(at(120.0, 140.0));
+    editor.release();
+    let moved = arrow(&editor);
+    assert_eq!((moved.from, moved.to.x), (Point::new(120.0, 140.0), 300.0));
+    editor.undo();
+    assert_eq!(arrow(&editor).from, Point::new(100.0, 100.0));
+
+    // Its start can be taken away, and then the badge goes without it.
+    click(&mut editor, at(200.0, 100.0));
+    let start = arrow(&editor).shown().from;
+    stroke(&mut editor, (start.x, start.y), (160.0, 200.0));
+    assert_eq!(arrow(&editor).tie, None);
+}
+
+#[test]
+fn shift_starts_another_series_and_a_selected_badge_goes_on_with_its_own() {
+    let mut editor = editor(Tool::Number);
+    click(&mut editor, at(100.0, 100.0));
+    click(&mut editor, at(200.0, 100.0));
+    click(&mut editor, shift(100.0, 300.0));
+    editor.set_variant(Variant::Number(Count::Capital));
+    click(&mut editor, at(200.0, 300.0));
+    assert_eq!(numbers(&editor), ["1", "2", "A", "B"]);
+    assert_eq!(editor.next_number(), (Count::Capital, 3));
+
+    // A press on a badge of the first series goes back to it.
+    click(&mut editor, at(200.0, 100.0));
+    assert_eq!(editor.next_number(), (Count::Digits, 3));
+    click(&mut editor, at(300.0, 100.0));
+    assert_eq!(numbers(&editor), ["1", "2", "A", "B", "3"]);
+
+    // Without a selection, the last series is the one that changes.
+    editor.escape();
+    editor.set_variant(Variant::Number(Count::Fixed));
+    assert_eq!(editor.next_number(), (Count::Fixed, 4));
+    editor.set_tool(Tool::Move);
+    click(&mut editor, at(100.0, 100.0));
+    editor.delete_selected();
+    assert_eq!(numbers(&editor), ["2", "A", "B", "3"], "each keeps its own");
+    editor.undo();
+    assert_eq!(numbers(&editor), ["1", "2", "A", "B", "3"]);
+}
+
+#[test]
+fn the_wheel_counts_and_enlarges_in_one_step() {
+    let mut editor = editor(Tool::Number);
+    for x in [100.0, 200.0, 300.0] {
+        click(&mut editor, at(x, 100.0));
+    }
+    let on_the_second = at(200.0, 100.0);
+    let id = editor.amount_at(on_the_second, true).unwrap();
+    for _ in 0..3 {
+        editor.step_amount_of(id, true);
+    }
+    assert_eq!(numbers(&editor), ["1", "5", "6"]);
+    editor.undo();
+    assert_eq!(numbers(&editor), ["1", "2", "3"]);
+    for _ in 0..9 {
+        editor.step_amount_of(id, false);
+    }
+    assert_eq!(numbers(&editor), ["1", "1", "2"], "never under 1");
+    // A page that moves under the wheel: only what is selected takes it.
+    assert_eq!(editor.amount_at(on_the_second, false), None);
+    assert!(editor.amount_at(at(300.0, 100.0), false).is_some());
+    assert_eq!(editor.amount_at(at(500.0, 400.0), true), None);
+
+    // At the limit, a notch is not a step to undo.
+    editor.set_tool(Tool::Rectangle);
+    editor.set_variant(Variant::Area(Kind::CallOut));
+    stroke(&mut editor, (100.0, 300.0), (160.0, 340.0));
+    assert_eq!(editor.amount(), Some(Amount::Times(3)));
+    for _ in 0..9 {
+        editor.step_amount(true);
+    }
+    assert_eq!(editor.amount(), Some(Amount::Times(6)));
+    editor.undo();
+    assert_eq!(editor.amount(), Some(Amount::Times(3)));
+}
+
+#[test]
+fn the_detail_and_its_copy_move_apart() {
+    let mut editor = editor(Tool::Rectangle);
+    editor.set_variant(Variant::Area(Kind::CallOut));
+    stroke(&mut editor, (100.0, 100.0), (160.0, 140.0));
+    let area = |editor: &Editor| match shapes(editor)[..] {
+        [Shape::Area(area)] => *area,
+        ref other => panic!("{other:?}"),
+    };
+    let first = area(&editor);
+    let copy = first.enlarged().unwrap();
+    assert!(copy.intersection(&first.area).is_none());
+
+    // The copy has a handle in its middle, with the tool that has drawn it.
+    let middle = copy.center();
+    stroke(
+        &mut editor,
+        (middle.x, middle.y),
+        (middle.x, middle.y + 90.0),
+    );
+    let second = area(&editor);
+    assert_eq!(second.area, first.area);
+    assert_eq!(second.enlarged().unwrap().y, copy.y + 90.0);
+
+    editor.set_tool(Tool::Move);
+    editor.escape();
+    // By the line of the detail, away from its handles.
+    stroke(&mut editor, (115.0, 100.0), (115.0, 160.0));
+    let third = area(&editor);
+    assert_eq!(third.area.y, 160.0);
+    assert_eq!(third.copy, second.copy);
+    // The arrow keys move both.
+    editor.nudge(Vector::new(5.0, 0.0));
+    let fourth = area(&editor);
+    assert_eq!(fourth.area.x, third.area.x + 5.0);
+    assert_eq!(
+        fourth.copy.unwrap().centre.x,
+        third.copy.unwrap().centre.x + 5.0
+    );
+}
+
+#[test]
+fn a_marker_goes_straight_along_a_line_and_covers_several() {
+    let mut editor = editor(Tool::Rectangle);
+    editor.set_variant(Variant::Area(Kind::Highlight));
+    let area = |editor: &Editor| match shapes(editor).last() {
+        Some(Shape::Area(area)) => area.area,
+        other => panic!("{other:?}"),
+    };
+    // A hand that goes down by 12 pixels on its way.
+    stroke(&mut editor, (100.0, 100.0), (400.0, 112.0));
+    let line = Thickness::Medium.marker(1.0);
+    assert_eq!(
+        area(&editor),
+        between(
+            Point::new(100.0, 100.0 - line / 2.0),
+            Point::new(400.0, 100.0 + line / 2.0),
+        )
+    );
+    stroke(&mut editor, (500.0, 200.0), (100.0, 300.0));
+    assert_eq!(
+        area(&editor),
+        between(Point::new(100.0, 200.0), Point::new(500.0, 300.0))
+    );
+}
+
+#[test]
+fn several_objects_are_chosen_changed_and_copied_together() {
+    let red = Colour([224, 85, 85]);
+    let mut editor = editor(Tool::Rectangle);
+    for x in [100.0, 300.0, 500.0] {
+        stroke(&mut editor, (x, 100.0), (x + 100.0, 200.0));
+    }
+    editor.set_tool(Tool::Mask);
+    stroke(&mut editor, (100.0, 400.0), (200.0, 500.0));
+    editor.set_tool(Tool::Move);
+    editor.escape();
+    let count = |editor: &Editor| editor.selection().count();
+
+    // A frame takes what is whole in it, and shows it on its way.
+    editor.press(at(60.0, 60.0));
+    editor.drag(at(450.0, 250.0));
+    assert_eq!(count(&editor), 2);
+    assert!(editor.selecting().is_some() && editor.handles().is_empty());
+    editor.drag(at(350.0, 250.0));
+    assert_eq!(count(&editor), 1, "the second one is no longer whole in it");
+    editor.release();
+    assert!(editor.selecting().is_none());
+    let steps = editor.document().can_redo();
+    assert!(!steps, "choosing is not a step");
+
+    // Shift adds, and takes away.
+    click(&mut editor, shift(300.0, 150.0));
+    click(&mut editor, shift(150.0, 450.0));
+    assert_eq!(count(&editor), 3);
+    click(&mut editor, shift(150.0, 450.0));
+    assert_eq!(count(&editor), 2);
+    editor.press(shift(400.0, 300.0));
+    editor.drag(shift(620.0, 40.0));
+    editor.release();
+    assert_eq!(count(&editor), 3, "a frame with Shift adds to them");
+
+    editor.set_colour(red);
+    let coloured = |editor: &Editor| {
+        let objects = editor.document().objects().iter();
+        objects.filter(|object| object.ink.colour == red).count()
+    };
+    assert_eq!(coloured(&editor), 3);
+    editor.undo();
+    assert_eq!(coloured(&editor), 0, "one step for all of them");
+    editor.redo();
+
+    // A press on one of them moves them all.
+    let left = |editor: &Editor| -> Vec<f32> {
+        let shapes = shapes(editor).into_iter();
+        shapes
+            .filter_map(|shape| match shape {
+                Shape::Area(area) => Some(area.area.x),
+                _ => None,
+            })
+            .collect()
+    };
+    stroke(&mut editor, (300.0, 150.0), (310.0, 150.0));
+    assert_eq!(left(&editor), [110.0, 310.0, 510.0]);
+    editor.nudge(Vector::new(-10.0, 0.0));
+    editor.duplicate();
+    assert_eq!(left(&editor), [100.0, 300.0, 500.0, 116.0, 316.0, 516.0]);
+    assert_eq!(count(&editor), 3, "the copies are selected");
+    editor.delete_selected();
+    assert_eq!(left(&editor), [100.0, 300.0, 500.0]);
+    editor.undo();
+    editor.undo();
+    assert_eq!(left(&editor).len(), 3);
+
+    editor.select_all();
+    assert_eq!(count(&editor), 4);
+    assert!(editor.selected().is_none());
+    // Nothing selected: nothing to copy, and no step.
+    editor.escape();
+    editor.redo();
+    editor.duplicate();
+    editor.reorder(true);
+    assert_eq!(shapes(&editor).len(), 7);
+}
+
+#[test]
+fn a_text_is_cut_by_its_side_and_by_the_picture() {
+    let mut editor = editor(Tool::Text);
+    click(&mut editor, at(100.0, 100.0));
+    editor.type_text("un deux trois quatre");
+    editor.finish_text();
+    let text = |editor: &Editor| match shapes(editor)[..] {
+        [Shape::Text(text)] => text.clone(),
+        ref other => panic!("{other:?}"),
+    };
+    let bounds = |editor: &Editor| editor.document().objects()[0].bounds(1.0);
+    let before = bounds(&editor);
+    let right = before.x + before.width;
+    stroke(
+        &mut editor,
+        (right + 4.0, before.center_y()),
+        (right - 100.0, 130.0),
+    );
+    let cut = bounds(&editor);
+    assert_eq!(cut.height, before.height * 2.0);
+    assert!((cut.width - (before.width - 100.0)).abs() < 0.1);
+
+    // By the left side, the right one stays.
+    let (left, right) = (cut.x, cut.x + cut.width);
+    stroke(
+        &mut editor,
+        (left - 4.0, cut.center_y()),
+        (left + 60.0, 130.0),
+    );
+    let cut = bounds(&editor);
+    assert!((cut.x + cut.width - right).abs() < 0.1 && cut.x > left + 59.0);
+    // A side does not go past the other one.
+    stroke(&mut editor, (cut.x - 4.0, cut.center_y()), (790.0, 130.0));
+    assert!(text(&editor).width.unwrap() > 20.0);
+    for _ in 0..3 {
+        editor.undo();
+    }
+    assert_eq!(bounds(&editor), before);
+
+    // As wide as the picture, it goes to a new line by itself.
+    editor.double_click(at(120.0, 100.0));
+    click(&mut editor, at(120.0, 100.0));
+    editor.type_text(&"mot ".repeat(30));
+    let all = bounds(&editor);
+    assert!(all.x >= 0.0 && all.x + all.width <= 800.5, "{all:?}");
+    assert!(all.height > before.height * 2.0);
+    editor.type_text("mot");
+    let letters = bounds(&editor).width;
+    assert!(
+        letters < 100.0,
+        "a shorter one lets go of the width: {letters}"
+    );
+}
+
+/// Only its own steps: a preference is not one.
+#[test]
+fn the_edges_are_not_a_step() {
+    let mut editor = editor(Tool::Arrow);
+    editor.set_edges(false);
+    assert!(!editor.document().can_undo() && !editor.document().has_unkept_work());
+    assert!(!editor.document().snapshot().has_edges());
 }

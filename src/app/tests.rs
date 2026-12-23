@@ -5,7 +5,8 @@ use super::keys::Action;
 use super::*;
 use crate::cli::{Ending, Place, Request, USUAL_DELAY, What};
 use crate::engine::capture::{Capture, Screen, Window};
-use crate::engine::document::object::{Object, Shape};
+use crate::engine::document::area::Kind;
+use crate::engine::document::object::{Dress, Object, Shape};
 use crate::engine::finish::{Copied, Destination};
 use crate::engine::geometry::Frame;
 use crate::engine::span::tests::{capture as capture_of, screen};
@@ -1309,11 +1310,12 @@ fn a_click_before_the_window_is_there_takes_what_is_under_it() {
 fn a_stroke_cut_by_the_window_goes_on_and_a_finished_one_ends() {
     with_globals(|| {
         let folder = Folder::new("app-cut");
+        let released = Instant::now();
         let stroke = [
             moved(200.0, 100.0),
             Seen::Pressed,
             moved(400.0, 200.0),
-            Seen::Released(Instant::now()),
+            Seen::Released(released),
         ];
         let is_going_on = |bench: &Bench| {
             let said = bench.app.notice.as_ref().map(|notice| &*notice.text);
@@ -1322,7 +1324,7 @@ fn a_stroke_cut_by_the_window_goes_on_and_a_finished_one_ends() {
 
         // The window has just drawn itself.
         let mut bench = choosing(&folder);
-        bench.app.drawn = Some(Instant::now());
+        bench.app.drawn = Some(released);
         on_the_sheet(&mut bench, &stroke);
         assert!(is_going_on(&bench));
         on_the_sheet(
@@ -1686,5 +1688,272 @@ fn a_file_is_copied_without_a_second_one() {
         assert!(path.is_file());
         bench.named(Named::Delete);
         assert!(matches!(wanted(&bench), Destination::Folder { .. }));
+    });
+}
+
+fn variant(bench: &mut Bench, tool: Tool, variant: Variant) {
+    if bench.app.desk().unwrap().editor.tool() != tool {
+        bench.tool(tool);
+    }
+    bench.update(Message::Variant(variant));
+}
+
+fn editor(bench: &Bench) -> &crate::engine::editor::Editor {
+    &bench.app.desk().unwrap().editor
+}
+
+/// What the user sees is what the file has, pixel for pixel, whatever is drawn.
+#[test]
+fn the_window_and_the_file_are_the_same_picture() {
+    with_globals(|| {
+        let folder = Folder::new("app-same");
+        let page = RgbaImage::from_fn(1160, 560, |x, y| {
+            image::Rgba([(x / 5) as u8, (y / 3) as u8, (x ^ y) as u8, 255])
+        });
+        let mut app = App::new(prefs(&folder));
+        app.show(Document::new(Arc::new(page), 1.0));
+        let mut bench = Bench::new(app);
+        let tools = Tool::ALL.into_iter();
+        let all = tools.flat_map(|tool| tool.variants().iter().map(move |each| (tool, *each)));
+        for (index, (tool, each)) in all.enumerate() {
+            variant(&mut bench, tool, each);
+            let (x, y) = (
+                60.0 + 180.0 * (index % 6) as f32,
+                60.0 + 110.0 * (index / 6) as f32,
+            );
+            bench.drag(&[(x, y), (x + 60.0, y + 20.0), (x + 110.0, y + 60.0)]);
+            if tool == Tool::Text {
+                bench.write("Été");
+                bench.named(Named::Escape);
+            }
+            bench.named(Named::Escape);
+        }
+        assert!(bench.objects().len() >= 18);
+        bench.update(Message::Act(Action::Hide));
+        let (size, pixels) = bench.picture(1.0);
+        let shown = RgbaImage::from_raw(size.width, size.height, pixels).unwrap();
+        let file = crate::engine::render::flatten(editor(&bench).document());
+        assert_eq!(shown.dimensions(), file.dimensions());
+        let different = shown.pixels().zip(file.pixels()).filter(|(a, b)| a != b);
+        assert_eq!(different.count(), 0);
+    });
+}
+
+#[test]
+fn the_key_of_a_tool_opens_its_variants_and_goes_through_them() {
+    with_globals(|| {
+        let folder = Folder::new("app-variants");
+        let mut bench = editing(&folder);
+        let is_open = |bench: &Bench| matches!(bench.app.sheet, Some(Sheet::Variants));
+        let three = |bench: &mut Bench| bench.key(Key::Character("\"".into()), Code::Digit3, None);
+        three(&mut bench);
+        assert!(!is_open(&bench), "the first press takes the tool");
+        three(&mut bench);
+        assert!(is_open(&bench));
+        three(&mut bench);
+        three(&mut bench);
+        let kind = |bench: &Bench| editor(bench).variants().area;
+        assert_eq!((kind(&bench), is_open(&bench)), (Kind::Ellipse, true));
+        bench.named(Named::ArrowLeft);
+        assert_eq!(kind(&bench), Kind::Full);
+        bench.named(Named::Enter);
+        assert!(!is_open(&bench) && bench.app.leaving.is_none());
+
+        // The press that draws closes it, and draws.
+        three(&mut bench);
+        bench.drag(&[(300.0, 200.0), (380.0, 260.0), (460.0, 280.0)]);
+        assert!(!is_open(&bench));
+        assert_eq!(bench.objects().len(), 1);
+        assert_eq!(bench.app.prefs.variants.area, Kind::Full);
+
+        // With the mouse: a press on the tool opens it, another one closes it,
+        // and what is chosen changes the selected object. The third tool is
+        // 438 points from the side.
+        let on_the_tool = (438.0, 484.0);
+        bench.click(on_the_tool.0, on_the_tool.1);
+        assert!(is_open(&bench));
+        bench.click(on_the_tool.0, on_the_tool.1);
+        assert!(!is_open(&bench));
+        assert_eq!(kind(&bench), Kind::Full, "a press does not go to the next");
+        bench.click(on_the_tool.0, on_the_tool.1);
+        // Six variants, 48 points apart, around the tool. The third one.
+        bench.click(438.0 - 24.0, 410.0);
+        assert!(!is_open(&bench));
+        let Shape::Area(area) = bench.objects()[0].shape else {
+            panic!("an area");
+        };
+        assert_eq!(area.kind, Kind::Ellipse);
+
+        // The move tool has nothing more to offer.
+        bench.tool(Tool::Move);
+        bench.tool(Tool::Move);
+        assert!(bench.app.sheet.is_none());
+    });
+}
+
+#[test]
+fn the_wheel_changes_a_number_and_leaves_a_long_page_alone() {
+    with_globals(|| {
+        let folder = Folder::new("app-wheel");
+        let wheel = |bench: &mut Bench, delta| {
+            bench.send(Event::Mouse(mouse::Event::WheelScrolled { delta }));
+        };
+        let line = |y| mouse::ScrollDelta::Lines { x: 0.0, y };
+        let number = |bench: &Bench| {
+            let document = editor(bench).document();
+            document.number(document.objects()[0].id)
+        };
+        let mut bench = editing(&folder);
+        bench.tool(Tool::Number);
+        bench.click(300.0, 200.0);
+        bench.named(Named::Escape);
+        wheel(&mut bench, line(1.0));
+        wheel(&mut bench, line(1.0));
+        assert_eq!(number(&bench), 3);
+        // A touchpad sends a notch in many parts, and can come back.
+        for y in [15.0, 15.0, -5.0, -20.0, -14.0] {
+            wheel(&mut bench, mouse::ScrollDelta::Pixels { x: 0.0, y });
+        }
+        assert_eq!(number(&bench), 3);
+        wheel(&mut bench, mouse::ScrollDelta::Pixels { x: 0.0, y: -2.0 });
+        assert_eq!(number(&bench), 2);
+        // In the capsule, the arrow keys do the same.
+        bench.click(300.0, 200.0);
+        bench.tool(Tool::Number);
+        bench.named(Named::ArrowUp);
+        assert_eq!(number(&bench), 3);
+
+        let mut app = App::new(prefs(&folder));
+        drop(app.go(After::Show(blank(700, 6000))));
+        let mut bench = Bench::new(app);
+        bench.tool(Tool::Number);
+        bench.click(580.0, 300.0);
+        bench.named(Named::Escape);
+        let shown = |bench: &Bench| bench.app.desk().unwrap().table.view.shown().y;
+        let before = shown(&bench);
+        wheel(&mut bench, line(-1.0));
+        assert_eq!(number(&bench), 1, "the wheel was for the page");
+        assert!(shown(&bench) > before);
+    });
+}
+
+#[test]
+fn the_bar_leaves_the_lower_edge_of_the_crop_free() {
+    with_globals(|| {
+        let folder = Folder::new("app-bar-top");
+        let mut bench = editing(&folder);
+        let look = Look::current(bench.app.window);
+        let bar = |bench: &Bench| bench.app.places(&look).bar;
+        let usual = bar(&bench);
+        let view = |bench: &Bench| bench.app.desk().unwrap().table.view.clone();
+        bench.tool(Tool::Crop);
+        let before = view(&bench);
+        bench.drag_without_release(&[(150.0, 200.0), (500.0, 300.0), (900.0, 490.0)]);
+        assert_eq!(bar(&bench), usual, "not under the hand");
+        bench.button(mouse::Button::Left, false);
+        assert!(bar(&bench).y < 150.0);
+        assert_eq!(view(&bench), before, "the picture stays");
+        // It is where it is drawn: its button for the move tool, and the edge
+        // of the crop where it was.
+        bench.settle();
+        bench.drag(&[(525.0, 490.0), (525.0, 440.0), (525.0, 400.0)]);
+        assert_eq!(editor(&bench).document().visible().bottom(), 400);
+        assert_eq!(bar(&bench), usual);
+
+        bench.drag(&[(525.0, 400.0), (525.0, 440.0), (525.0, 490.0)]);
+        bench.settle();
+        bench.click(342.0, bar(&bench).center_y());
+        assert_eq!(editor(&bench).tool(), Tool::Move);
+        assert_eq!(bar(&bench), usual);
+
+        // Both edges would be hidden: it stays where it always is.
+        bench.tool(Tool::Crop);
+        bench.update(Message::Act(Action::Undo));
+        bench.app.desk_mut().unwrap().editor.reset_crop();
+        bench.drag(&[(150.0, 100.0), (500.0, 300.0), (900.0, 490.0)]);
+        assert_eq!(bar(&bench), usual);
+    });
+}
+
+#[test]
+fn the_variants_and_the_edges_come_back_at_the_next_start() {
+    with_globals(|| {
+        let folder = Folder::new("app-variants-kept");
+        let path = folder.0.join("preferences.json");
+        let start = || {
+            let mut app = App::new(preferences::load(&path).unwrap());
+            app.prefs_path = Some(path.clone());
+            app.show(Document::new(blank(1160, 560), 1.0));
+            Bench::new(app)
+        };
+        let mut bench = start();
+        variant(&mut bench, Tool::Text, Variant::Text(Dress::Pill));
+        bench.update(Message::Edges(false));
+        bench.command("w");
+        assert!(bench.has_ended, "a preference is no work to lose");
+
+        let bench = start();
+        assert_eq!(
+            editor(&bench).variant(Tool::Text),
+            Some(Variant::Text(Dress::Pill))
+        );
+        assert_eq!(editor(&bench).tool(), Tool::Text);
+        assert!(!editor(&bench).document().has_edges());
+    });
+}
+
+#[test]
+fn a_long_text_and_its_field_break_at_the_same_place() {
+    with_globals(|| {
+        let folder = Folder::new("app-wrap");
+        // At every zoom: the field has smaller letters than the picture.
+        for scale in [1.0, 1.5, 0.7] {
+            let mut app = App::new(prefs(&folder));
+            let size = |length: f32| (length * scale) as u32;
+            app.show(Document::new(blank(size(1160.0), size(560.0)), scale));
+            let mut bench = Bench::new(app);
+            bench.tool(Tool::Text);
+            bench.click(300.0, 200.0);
+            bench.write(&"un mot puis un autre ".repeat(8));
+            let desk = bench.app.desk().unwrap();
+            let typing = desk.typing().unwrap();
+            assert_ne!(typing.wrapping, iced::widget::text::Wrapping::None);
+            let lines = (typing.height / (typing.size * 1.25)).round();
+            assert!(lines >= 3.0);
+            // The caret is after the last letter, on the last line.
+            let last = typing.at.y + typing.height - typing.caret.height;
+            assert!((typing.caret.y - last).abs() < 1.0, "{scale}");
+            // One line up in the field is one line up in the picture.
+            bench.named(Named::ArrowUp);
+            let caret = bench.app.desk().unwrap().typing().unwrap().caret;
+            assert!(
+                (last - caret.y - caret.height).abs() < 1.0,
+                "{scale}: {caret:?}"
+            );
+        }
+    });
+}
+
+#[test]
+fn everything_is_chosen_copied_and_put_in_order_from_the_keyboard() {
+    with_globals(|| {
+        let folder = Folder::new("app-order");
+        let mut bench = editing(&folder);
+        bench.tool(Tool::Rectangle);
+        bench.drag(&[(300.0, 200.0), (380.0, 260.0), (460.0, 280.0)]);
+        bench.drag(&[(400.0, 150.0), (430.0, 200.0), (560.0, 230.0)]);
+        let first = bench.objects()[0].id;
+        bench.command("a");
+        assert_eq!(editor(&bench).selection().count(), 2);
+        assert_eq!(bench.app.prefs.tool, Tool::Move);
+        bench.command("d");
+        assert_eq!(bench.objects().len(), 4);
+        bench.command("z");
+        assert_eq!(editor(&bench).selection().count(), 0, "the copies are gone");
+        bench.click(300.0, 240.0);
+        bench.named(Named::PageUp);
+        assert_eq!(bench.objects()[1].id, first);
+        bench.named(Named::PageDown);
+        assert_eq!(bench.objects()[0].id, first);
     });
 }

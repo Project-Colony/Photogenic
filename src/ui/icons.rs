@@ -151,8 +151,9 @@ fn drawn(frame: &mut Frame, look: &Look, variant: Variant, unit: f32, color: Col
             outline(frame, &corners, width, color);
         };
     let letter = |frame: &mut Frame, width: f32, color: Color| {
-        outline(frame, &[(-7.0, -7.0), (7.0, -7.0)], width, color);
-        outline(frame, &[(0.0, -7.0), (0.0, 8.0)], width, color);
+        // One line, or a pale one would be darker where two cross.
+        let line = [(-7.0, -7.0), (7.0, -7.0), (0.0, -7.0), (0.0, 8.0)];
+        outline(frame, &line, width, color);
     };
     match variant {
         Variant::Arrow(heads) => {
@@ -202,7 +203,7 @@ fn drawn(frame: &mut Frame, look: &Look, variant: Variant, unit: f32, color: Col
         }
         Variant::Text(Dress::Plain) => letter(frame, LINE, color),
         Variant::Text(Dress::Outline) => {
-            letter(frame, 7.0, pale);
+            letter(frame, 6.6, pale);
             letter(frame, LINE, color);
         }
         Variant::Text(Dress::Pill) => {

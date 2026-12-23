@@ -222,6 +222,10 @@ fn icon(tool: Tool, editor: &Editor) -> Icon {
             Icon::Number(count, number)
         }
         (Tool::Crop, _) => Icon::Crop,
+        // The usual text has the letter of the design.
+        (Tool::Text, Some(Variant::Text(Dress::Outline))) => {
+            Icon::Drawn(Variant::Text(Dress::Plain))
+        }
         (_, Some(variant)) => Icon::Drawn(variant),
         (_, None) => Icon::Move,
     }

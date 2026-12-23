@@ -3,6 +3,8 @@ use crate::engine::document::area::{Area, Enlarged};
 use crate::engine::document::arrow::Arrow;
 use crate::engine::document::badge::{Badge, Count};
 use crate::engine::document::object::{Mask, Text, Thickness};
+use crate::engine::document::variants::Variant;
+use crate::engine::editor::Tool;
 use crate::engine::geometry::between;
 use crate::engine::save;
 use iced::Point;
@@ -443,6 +445,135 @@ fn an_emoji_keeps_its_colours_where_the_system_has_one() {
     }
 }
 
+/// Half of a white page and half of a dark one, with lines of letters.
+fn two_pages() -> RgbaImage {
+    RgbaImage::from_fn(220, 120, |x, y| {
+        let is_letter = y % 20 >= 12 && x % 7 < 4 && x % 49 > 6;
+        let light = if (x < 110) == is_letter { 30 } else { 245 };
+        Rgba([light, light, light, 255])
+    })
+}
+
+/// How each variant looks, compared with a picture that somebody has looked at.
+/// To make them again after a change that is wanted:
+/// `PHOTOGENIC_REFERENCES=src/engine/render/references cargo test references`
+#[test]
+fn every_variant_looks_like_its_reference() {
+    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/src/engine/render/references");
+    let new = std::env::var_os("PHOTOGENIC_REFERENCES").map(std::path::PathBuf::from);
+    for tool in Tool::ALL {
+        for (rank, variant) in tool.variants().iter().enumerate() {
+            let shape = match *variant {
+                Variant::Arrow(heads) => Shape::Arrow(Arrow {
+                    heads,
+                    ..Arrow::curve(
+                        Point::new(30.0, 90.0),
+                        Point::new(90.0, 10.0),
+                        Point::new(185.0, 80.0),
+                    )
+                }),
+                Variant::Area(Kind::CallOut) => {
+                    call_out((20.0, 48.0), (60.0, 72.0), (150.0, 60.0), 3)
+                }
+                Variant::Area(kind) => area((50.0, 28.0), (170.0, 92.0), kind),
+                Variant::Text(dress) => dressed((36.0, 32.0), "Gâché", dress),
+                Variant::Number(count) => Shape::Number(Badge {
+                    at: Point::new(110.0, 60.0),
+                    series: 0,
+                    count,
+                    set: Some(28),
+                }),
+                Variant::Mask(cover) => Shape::Mask(Mask {
+                    area: between(Point::new(50.0, 40.0), Point::new(170.0, 84.0)),
+                    cover,
+                    seed: 11,
+                }),
+            };
+            let mut document = document(two_pages());
+            document.add(shape, RED);
+            let seen = flatten(&document);
+            let name = format!("{tool:?}-{rank}.png").to_lowercase();
+            if let Some(folder) = &new {
+                seen.save(folder.join(name)).unwrap();
+                continue;
+            }
+            let wanted = std::fs::read(std::path::Path::new(folder).join(&name)).unwrap();
+            let wanted = image::load_from_memory(&wanted).unwrap().into_rgba8();
+            // Another processor can round the edge of a line in another way.
+            let is_far = |(a, b): (&Rgba<u8>, &Rgba<u8>)| {
+                a.0.iter().zip(b.0).any(|(a, b)| a.abs_diff(b) > 24)
+            };
+            let far = seen
+                .pixels()
+                .zip(wanted.pixels())
+                .filter(|both| is_far(*both));
+            let far = far.count();
+            assert!(far <= 40, "{variant:?}: {far} pixels are not as in {name}");
+        }
+    }
+}
+
+#[test]
+fn a_dark_shape_on_its_own_colour_gets_a_light_edge_and_the_preference_is_kept() {
+    let red = Rgba([224, 85, 85, 255]);
+    let brightest = |has_edges| {
+        let mut document = document(RgbaImage::from_pixel(200, 100, red));
+        document.set_edges(has_edges);
+        document.add(area((40.0, 30.0), (160.0, 70.0), Kind::Outline), RED);
+        let light = |pixel: &Rgba<u8>| pixel[1];
+        flatten(&document).pixels().map(light).max().unwrap()
+    };
+    assert!(brightest(true) > 170, "red on red is lost");
+    assert!(brightest(false) < 90);
+}
+
+/// The order of the objects holds for what changes the picture too.
+#[test]
+fn a_marker_colours_what_is_below_it_and_nothing_above() {
+    let block = || area((20.0, 20.0), (180.0, 80.0), Kind::Full);
+    let marker = || area((60.0, 30.0), (140.0, 70.0), Kind::Highlight);
+    let at_the_middle = |shapes: [Shape; 2]| {
+        let mut document = document(RgbaImage::from_pixel(200, 100, Rgba([255; 4])));
+        for shape in shapes {
+            document.add(shape, WHITE);
+        }
+        flatten(&document).get_pixel(100, 50).0
+    };
+    let [red, _, blue, _] = at_the_middle([block(), marker()]);
+    assert!(red > 240 && blue < 160, "marked: {red} {blue}");
+    assert_eq!(at_the_middle([marker(), block()]), [255; 4]);
+}
+
+#[test]
+fn the_lights_add_up_and_leave_the_annotations_bright() {
+    let grey = Rgba([200, 200, 200, 255]);
+    let mut document = document(RgbaImage::from_pixel(300, 100, grey));
+    document.add(area((10.0, 10.0), (160.0, 90.0), Kind::Full), WHITE);
+    document.add(mask((250.0, 40.0, 290.0, 80.0), 3), WHITE);
+    let mut seen = vec![];
+    for (from, to) in [
+        ((100.0, 20.0), (180.0, 80.0)),
+        ((150.0, 10.0), (220.0, 90.0)),
+    ] {
+        document.add(area(from, to, Kind::Spotlight), WHITE);
+        seen.push(flatten(&document));
+    }
+    let light = |picture: &RgbaImage, x| picture.get_pixel(x, 50)[0];
+    assert_eq!(light(&seen[0], 50), 255, "drawn, so not darker");
+    assert_eq!(light(&seen[0], 175), 200);
+    assert!(light(&seen[0], 210) < 90);
+    assert_eq!(light(&seen[1], 210), 200);
+    assert_eq!(
+        light(&seen[1], 240),
+        light(&seen[0], 240),
+        "not twice as dark"
+    );
+    assert!(
+        light(&seen[1], 270) < 100,
+        "a mask is a part of the picture"
+    );
+}
+
 /// `PHOTOGENIC_PICTURES=folder`: a picture to look at, close to the mock-up,
 /// and the time it takes to follow a hand.
 #[test]
@@ -504,4 +635,24 @@ fn pictures() {
         canvas.update(&document, document.frame(), 1.0);
     }
     println!("one move of a long arrow: {:?}", start.elapsed() / 100);
+    document.remove(arrow);
+
+    for kind in [Kind::Highlight, Kind::CallOut, Kind::Spotlight] {
+        let zone = document.add(
+            call_out((100.0, 100.0), (400.0, 200.0), (900.0, 500.0), 3),
+            RED,
+        );
+        let start = std::time::Instant::now();
+        for step in 0..50 {
+            document.change(zone, |object| {
+                *object = object.moved(iced::Vector::new(7.0, 3.0 + step as f32 / 50.0));
+                if let Shape::Area(area) = &mut object.shape {
+                    area.kind = kind;
+                }
+            });
+            canvas.update(&document, document.frame(), 1.0);
+        }
+        println!("one move of a {kind:?}: {:?}", start.elapsed() / 50);
+        document.remove(zone);
+    }
 }

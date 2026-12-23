@@ -47,17 +47,20 @@ impl Masked<'_> {
             .step_by(count.div_ceil(SAMPLES) | 1)
     }
 
-    /// The average brightness of `part`, from 0 to 1. A transparent pixel counts
-    /// as white.
+    /// The brightness of the ground of `part`, from 0 to 1: the one in the middle
+    /// when they are sorted, so that the letters on it do not count. Where there
+    /// is nothing to see, it is white.
     pub fn brightness(&self, part: Frame) -> f32 {
-        let (sum, count) = self
+        let mut seen: Vec<_> = self
             .samples(part)
-            .map(|(x, y)| {
-                let [red, green, blue, alpha] = self.pixel(x, y);
-                let alpha = f32::from(alpha) / 255.0;
-                Colour([red, green, blue]).luminance() * alpha + 1.0 - alpha
-            })
-            .fold((0.0, 0_u16), |(sum, count), seen| (sum + seen, count + 1));
-        sum / f32::from(count.max(1))
+            .map(|(x, y)| self.pixel(x, y))
+            .filter(|[_, _, _, alpha]| *alpha > 0)
+            .map(|[red, green, blue, _]| Colour([red, green, blue]).luminance())
+            .collect();
+        if seen.is_empty() {
+            return 1.0;
+        }
+        let middle = seen.len() / 2;
+        *seen.select_nth_unstable_by(middle, f32::total_cmp).1
     }
 }

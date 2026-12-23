@@ -175,7 +175,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("tool_number", "Numéro"),
     ("tool_mask", "Masquer"),
     ("tool_crop", "Recadrer"),
-    ("tool_more", "Encore pour les autres formes"),
+    ("tool_more", "Encore pour ses variantes"),
     ("arrow_both", "Flèche à deux pointes"),
     ("arrow_line", "Ligne"),
     ("area_full", "Rectangle plein"),
@@ -332,7 +332,10 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("menu_back", "Mettre derrière"),
     ("menu_delete", "Effacer"),
     ("help_tools", "les outils, dans l’ordre de la barre"),
-    ("help_variants", "ses autres formes, puis les flèches"),
+    (
+        "help_variants",
+        "les variantes de l’outil. Les flèches passent de l’une à l’autre",
+    ),
     ("help_alt", "un rectangle depuis son milieu"),
     (
         "help_double_click",

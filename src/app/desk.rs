@@ -200,13 +200,11 @@ impl Desk {
         }
     }
 
-    /// A line around each selected object that nothing else shows as such, or
+    /// A line around each selected object that nothing else shows as such, and
     /// the frame that selects.
     pub fn outlines(&self) -> Vec<Rectangle> {
         let view = &self.table.view;
-        if let Some(area) = self.editor.selecting() {
-            return vec![self.to_window(area)];
-        }
+        let frame = self.editor.selecting().map(|area| self.to_window(area));
         let is_alone = self.editor.selected().is_some();
         self.editor
             .selection()
@@ -215,6 +213,7 @@ impl Desk {
             // A text without a letter has nothing to go around.
             .filter(|bounds| bounds.width > view.distance_in_picture(4.0))
             .map(|bounds| self.to_window(bounds).expand(AROUND_OBJECT))
+            .chain(frame)
             .collect()
     }
 

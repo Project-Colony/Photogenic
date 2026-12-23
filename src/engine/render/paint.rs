@@ -20,8 +20,9 @@ const EDGE_STRENGTH: f32 = 0.7;
 const LIGHT_GROUNDS: (f32, f32) = (0.25, 0.5);
 /// On any other ground, an edge is for the shapes that have its very colour.
 const SAME_COLOUR: (f32, f32) = (1.7, 1.25);
-/// Under this brightness, black is closer to the ground than white is.
-const DARK: f32 = 0.18;
+/// Such a shape gets a light edge if it is darker than this. It depends on the
+/// shape alone: an edge that changes on its way would look broken.
+const DARK_INK: f32 = 0.3;
 
 /// The roundness of a rectangle's corners, in thicknesses of its line.
 const ROUNDNESS: f32 = 1.5;
@@ -127,7 +128,7 @@ fn stroked(path: &Path, width: f32) -> Option<Path> {
 }
 
 /// An edge around a shape, where its colour is too close to what is below: a
-/// white arrow stays visible on a white page. Dark, or light on a dark ground. `path` and `glyphs` are the
+/// white arrow stays visible on a white page. `path` and `glyphs` are the
 /// shape made wider, and the shape itself is to be laid above.
 ///
 /// Each pixel only looks at itself, in `pixels` where the masks have already
@@ -172,10 +173,11 @@ pub fn edge(
         let share_of = |value: f32, (none, whole): (f32, f32)| {
             ((value - none) / (whole - none)).clamp(0.0, 1.0)
         };
-        let needed = share_of(contrast, EDGE_CONTRASTS) * share_of(seen, LIGHT_GROUNDS);
-        let needed = needed.max(share_of(contrast, SAME_COLOUR));
+        let on_light = share_of(contrast, EDGE_CONTRASTS) * share_of(seen, LIGHT_GROUNDS);
+        let on_itself = share_of(contrast, SAME_COLOUR);
+        let needed = on_light.max(on_itself);
         let alpha = (f32::from(*cover) * needed * EDGE_STRENGTH).round() as u8;
-        let [red, green, blue] = if seen < DARK {
+        let [red, green, blue] = if on_itself > on_light && ink < DARK_INK {
             Colour::WHITE.0
         } else {
             Colour::NEAR_BLACK.0

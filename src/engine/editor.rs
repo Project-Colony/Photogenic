@@ -17,7 +17,7 @@ use super::document::object::{
 use super::document::variants::{Variant, Variants};
 use super::document::{Run, arrow::Heads};
 use super::geometry::{Frame, Grip};
-use super::render::text::{LINE_HEIGHT, annotation_font};
+use super::render::text::{self, LINE_HEIGHT, annotation_font};
 use gesture::Gesture;
 use iced::{Point, Vector};
 use serde::{Deserialize, Serialize};
@@ -514,29 +514,27 @@ impl Editor {
             self.document.scale(),
         );
         self.document.change(id, |object| {
-            let padding = match &mut object.shape {
-                Shape::Text(text) => {
-                    content.clone_into(&mut text.content);
-                    text.dress.padding(object.ink.thickness.text_size(scale))
-                }
-                _ => return,
+            let size = object.ink.thickness.text_size(scale);
+            let Shape::Text(text) = &mut object.shape else {
+                return;
             };
-            let mut size = object.bounds(scale).size();
-            if size.width > visible.width
-                && let Shape::Text(text) = &mut object.shape
-            {
-                let room = visible.width - 2.0 * padding.width;
-                text.width = Some(room.max(padding.width.max(1.0)));
-                size = object.bounds(scale).size();
+            let padding = text.dress.padding(size);
+            let room = (visible.width - 2.0 * padding.width).max(size);
+            content.clone_into(&mut text.content);
+            if text.width == Some(room) {
+                // It was cut by the picture, which a shorter text does not need.
+                text.width = None;
             }
-            if let Shape::Text(text) = &mut object.shape {
-                let last = |start: f32, length: f32, size: f32| start + (length - size).max(0.0);
-                let (x, y) = (
-                    last(visible.x, visible.width, size.width) + padding.width,
-                    last(visible.y, visible.height, size.height) + padding.height,
-                );
-                text.at = Point::new(text.at.x.min(x), text.at.y.min(y));
+            if text::measure(text, object.ink.thickness, scale).width > room {
+                text.width = Some(room);
             }
+            let size = text::measure(text, object.ink.thickness, scale);
+            let last = |start: f32, length: f32, size: f32, padding: f32| {
+                start + (length - size - 2.0 * padding).max(0.0) + padding
+            };
+            let x = last(visible.x, visible.width, size.width, padding.width);
+            let y = last(visible.y, visible.height, size.height, padding.height);
+            text.at = Point::new(text.at.x.min(x), text.at.y.min(y));
         });
     }
 

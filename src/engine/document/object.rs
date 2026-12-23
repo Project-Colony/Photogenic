@@ -266,7 +266,9 @@ impl Object {
 
     pub fn has_thickness(&self) -> bool {
         match &self.shape {
-            Shape::Area(area) => area.has_ink() && area.kind != Kind::Full,
+            Shape::Area(area) => {
+                !matches!(area.kind, Kind::Full | Kind::Spotlight | Kind::Highlight)
+            }
             Shape::Mask(_) => false,
             _ => true,
         }

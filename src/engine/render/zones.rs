@@ -23,7 +23,7 @@ pub struct Highlight {
     is_on_light: bool,
 }
 
-/// The average brightness from which a ground is light.
+/// The brightness from which a ground is light.
 const LIGHT: f32 = 0.2;
 
 impl Highlight {
@@ -53,21 +53,29 @@ impl Highlight {
         })
     }
 
-    /// Marks `pixels`, which are the ones of `frame`.
+    /// Marks `pixels`, which are the ones of `frame`. On a light ground, what
+    /// is transparent counts as white paper, or the marker would not show.
     pub fn lay(&self, pixels: &mut [u8], frame: Frame) {
         let cover = covered(frame, [&self.path]);
         let pixels = pixels.as_chunks_mut::<4>().0.iter_mut();
         for (pixel, cover) in pixels.zip(cover.data()).filter(|(_, cover)| **cover > 0) {
+            let (cover, alpha) = (u32::from(*cover), u32::from(pixel[3]));
+            let paper = match self.is_on_light {
+                true => (255 - alpha) * cover / 255,
+                false => 0,
+            };
+            let whole = (alpha + paper).max(1);
             for (channel, tint) in pixel.iter_mut().zip(self.tint.0) {
-                let (seen, tint) = (u32::from(*channel), u32::from(tint));
+                let seen = (u32::from(*channel) * alpha + 255 * paper) / whole;
+                let tint = u32::from(tint);
                 let marked = if self.is_on_light {
                     seen * tint / 255
                 } else {
                     255 - (255 - seen) * (255 - tint) / 255
                 };
-                let cover = u32::from(*cover);
                 *channel = ((seen * (255 - cover) + marked * cover + 127) / 255) as u8;
             }
+            pixel[3] = (alpha + paper) as u8;
         }
     }
 }
@@ -211,4 +219,130 @@ fn is_photo(picture: &Masked, part: Frame) -> bool {
         same += usize::from(picture.pixel(x, y) == picture.pixel(x + 1, y));
     }
     same * PLAIN < count
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::document::area::{Enlarged, Kind};
+    use crate::engine::geometry::between;
+    use iced::Point;
+    use image::Rgba;
+
+    const WHOLE: Frame = Frame::new(0, 0, 80, 40);
+
+    fn marked(picture: &RgbaImage, colour: Colour) -> RgbaImage {
+        let masked = Masked {
+            picture,
+            mosaics: &[],
+        };
+        let area = between(Point::new(10.0, 10.0), Point::new(70.0, 30.0));
+        let highlight = Highlight::new(area, colour, 1.0, &masked, WHOLE).unwrap();
+        let mut pixels = picture.as_raw().clone();
+        highlight.lay(&mut pixels, WHOLE);
+        RgbaImage::from_raw(80, 40, pixels).unwrap()
+    }
+
+    /// Letters of one pixel in five.
+    fn page(ground: u8, letters: u8) -> RgbaImage {
+        RgbaImage::from_fn(80, 40, |x, _| {
+            let seen = if x % 5 == 0 { letters } else { ground };
+            Rgba([seen, seen, seen, 255])
+        })
+    }
+
+    /// What the marker is for: every colour is seen, and every word is read.
+    #[test]
+    fn words_stay_readable_under_the_marker_in_every_colour() {
+        for (ground, letters) in [(255, 0), (250, 40), (20, 235), (0, 255)] {
+            for (name, colour) in Colour::choices() {
+                let picture = marked(&page(ground, letters), colour);
+                let light = |x, y| {
+                    let [red, green, blue, _] = picture.get_pixel(x, y).0;
+                    Colour([red, green, blue]).luminance() + 0.05
+                };
+                let (ground_now, letters_now) = (light(41, 20), light(40, 20));
+                let contrast = (ground_now / letters_now).max(letters_now / ground_now);
+                assert!(contrast >= 4.5, "{name} on {ground}: {contrast}");
+                let [red, green, blue, _] = picture.get_pixel(41, 20).0;
+                let tint = red.max(green).max(blue) - red.min(green).min(blue);
+                assert!(tint >= 25, "{name} on {ground} cannot be seen: {tint}");
+                assert_eq!(picture.get_pixel(41, 5).0[0], ground, "outside");
+            }
+        }
+    }
+
+    #[test]
+    fn a_marker_shows_where_the_picture_is_transparent() {
+        let picture = marked(&RgbaImage::new(80, 40), Colour::GREEN);
+        assert_eq!(picture.get_pixel(40, 20)[3], 255);
+        assert!(picture.get_pixel(40, 20)[1] > 200);
+        assert_eq!(picture.get_pixel(40, 5)[3], 0);
+        // A dark window that lets the desktop through is dark.
+        let glass = RgbaImage::from_pixel(80, 40, Rgba([20, 20, 20, 200]));
+        let picture = marked(&glass, Colour::GREEN);
+        assert_eq!(picture.get_pixel(40, 20)[3], 200);
+        assert!(picture.get_pixel(40, 20)[1] < 120);
+    }
+
+    fn copy_of(picture: &RgbaImage, visible: Frame) -> Copy {
+        let mut area = Area::new(
+            between(Point::new(10.0, 10.0), Point::new(20.0, 20.0)),
+            Kind::CallOut,
+        );
+        area.copy = Some(Enlarged {
+            centre: Point::new(50.0, 20.0),
+            times: 3,
+        });
+        let masked = Masked {
+            picture,
+            mosaics: &[],
+        };
+        Copy::new(&area, 1.0, &masked, visible).unwrap()
+    }
+
+    #[test]
+    fn an_interface_is_enlarged_in_squares_and_a_photo_smoothly() {
+        let interface = RgbaImage::from_fn(80, 40, |x, y| {
+            let is_line = x == 15 || y % 8 == 0;
+            Rgba(if is_line { [0, 0, 0, 255] } else { [255; 4] })
+        });
+        let copy = copy_of(&interface, WHOLE);
+        assert!(!copy.is_smooth);
+        let mut layer = vec![0; 80 * 40 * 4];
+        let mut target = PixmapMut::from_bytes(&mut layer, 80, 40).unwrap();
+        copy.lay(&mut target, &interface, WHOLE);
+        // The pixel 15, 13 of the picture is three by three pixels from 50, 14.
+        let seen = |x: usize, y: usize| layer[(y * 80 + x) * 4];
+        assert_eq!([49, 50, 52, 53].map(|x| seen(x, 15)), [255, 0, 0, 255]);
+
+        let photo = RgbaImage::from_fn(80, 40, |x, y| {
+            Rgba([(x * 3) as u8, (y * 5) as u8, (x + y) as u8, 255])
+        });
+        let copy = copy_of(&photo, WHOLE);
+        assert!(copy.is_smooth);
+        // Halfway between two pixels, and never past the edge of the detail.
+        let masked = Masked {
+            picture: &photo,
+            mosaics: &[],
+        };
+        assert_eq!(copy.seen(&masked, 5.0, 5.5)[0], 44);
+        assert_eq!(copy.seen(&masked, -9.0, 5.5)[0], 30);
+        assert_eq!(copy.seen(&masked, 99.0, 5.5)[0], 57);
+    }
+
+    #[test]
+    fn a_copy_only_has_what_the_crop_leaves_of_its_detail() {
+        let picture = page(200, 0);
+        let copy = copy_of(&picture, Frame::new(0, 0, 15, 40));
+        assert_eq!(copy.source, Frame::new(10, 10, 5, 10));
+        assert_eq!(copy.place.width, 15.0);
+        let area = Area::new(copy.place, Kind::CallOut);
+        let masked = Masked {
+            picture: &picture,
+            mosaics: &[],
+        };
+        let nothing = Copy::new(&area, 1.0, &masked, Frame::new(0, 0, 5, 5));
+        assert!(nothing.is_none());
+    }
 }

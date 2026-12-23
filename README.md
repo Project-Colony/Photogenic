@@ -10,9 +10,9 @@
 [![Platforms](https://img.shields.io/badge/platforms-linux%20%7C%20windows%20%7C%20macOS-lightgrey)](#installation)
 
 Photogenic captures a region, a window or a screen, then opens the picture for
-annotation: arrows, rectangles, text, numbers and crop. A mask replaces what it
-covers with invented squares, so that nobody can recover it from the saved
-picture. The result goes to the clipboard and to a file.
+annotation: arrows, rectangles, a marker, enlarged details, text, numbers and crop. A
+mask replaces what it covers with invented squares, so that nobody can recover it from
+the saved picture. The result goes to the clipboard and to a file.
 
 > **Status:** 0.1.0 is not released yet, and nobody has used it on a desktop of
 > their own so far. At each change, the tests draw with every tool in the whole
@@ -38,7 +38,8 @@ On a wlroots desktop, a screenshot is usually a command made of
   its window opens, so an open menu stays in the picture.
 - Blur and pixelation are computed from what they cover, which leaves traces of
   it. The squares of the mask take their tints from the pixels around it. A test
-  changes the hidden pixels and checks that the finished picture stays the same.
+  changes the hidden pixels and checks that the finished picture stays the same, also
+  with a marker over a mask and an enlarged copy of one.
 - On the Hyprland above, the frozen screen was shown 75 to 90 milliseconds after
   the start and the window drawn after about 250. `PHOTOGENIC_TRACE=1` prints these
   times on your computer. A capture that the desktop never answers is given up after
@@ -98,14 +99,41 @@ stays 1 unless you save it as that file.
 In the editor:
 
 - The bar has seven tools: move, arrow, rectangle, text, number, mask and crop.
-  Keys 1 to 7 choose them. An arrow follows the curve of your hand.
-- Every object can be moved, changed or deleted until the end. Undo and redo have
-  no limit. What was cropped can come back too.
+  Keys 1 to 7 choose them. A second press on a tool, or on its key, shows its
+  variants. The same key or the arrow keys then go from one to the next.
+
+  | Tool | Variants |
+  |---|---|
+  | Arrow | one head, two heads, a line |
+  | Rectangle | outline, full, ellipse, marker, spotlight, enlarged detail |
+  | Text | with an outline, plain, on a ground of its colour |
+  | Number | 1 2 3, a b c, A B C, fixed |
+  | Mask | invented squares, a block of colour |
+
+- An arrow follows the curve of your hand. Shift turns it by steps of 15 degrees, three
+  handles change it afterwards, and a double click turns it around.
+- A drag from a number pulls an arrow that stays tied to it. When a number is removed,
+  the next ones close the gap, except with the fixed variant. The wheel over a number
+  changes it, and the ones after it follow. In a picture larger than the window, select
+  the number first, or the wheel moves the picture. Shift+click starts another series.
+- The marker goes straight along a line of text, and keeps black letters black and
+  white letters white. Everything outside of the spotlights is darker. An enlarged
+  detail is 2 to 6 times larger, by the wheel, and moves apart from its frame.
+- A text goes to a new line when you pull its side, or once it is as wide as the
+  picture. A double click opens it again.
+- Every object can be moved, changed or deleted until the end. Shift+click or a frame
+  around them selects several. Ctrl+D copies them, Page Up and Page Down change which
+  one is above. With another tool than move, only the handles of the selected object
+  can be caught, so you can draw over it. Undo and redo have no limit. What was cropped
+  can come back too.
 - With the crop tool, Enter keeps the crop and goes back to the tool from before.
   The next Enter ends the work. A corner of the viewfinder can be dragged with any
   tool, which crops too.
 - There are eight colours and three thicknesses: click the colour in use to see
-  them. On a light ground, a light shape gets a thin dark edge.
+  them. The wheel over the colours changes the thickness. A shape whose colour would be
+  lost on the picture gets a thin edge, which Preferences can turn off.
+- The bar fades when a stroke comes near it, and goes to the top of the window when it
+  would hide the lower edge of the crop. `H` held hides everything but the picture.
 - The round button, or Enter, copies the picture, saves it as a new PNG in
   `Pictures/Photogenic` and closes. A right click on it copies or saves without
   closing. A file is never replaced, and the copy stays available after the
@@ -113,8 +141,9 @@ In the editor:
 - Ctrl+Shift+C saves the picture and copies its file: a file manager pastes the file,
   a terminal its path, a chat the picture.
 - The last five captures lie in the corner as photos. Click one to open it.
-- A right click on the picture opens a menu with undo, redo, delete, the list of
-  the keys (F1) and close. Everything can be done from the keyboard too.
+- A right click on the picture opens a menu with undo, redo, close, the list of the
+  keys (F1), and what can be done with the object under the pointer. Everything can be
+  done from the keyboard too.
 
 ![A crop in progress, with its size in the corner](assets/screenshots/crop.png)
 
@@ -132,7 +161,6 @@ Limits of 0.1.0:
 - On Hyprland, a game in full screen stays so under the editor. Elsewhere the editor
   can take it out of full screen. `screen --copy` and `window --copy` open no window.
 - A region cannot go over two monitors of different scales.
-- A text goes to a new line only when you press Enter.
 - The colour profile of an opened picture is ignored.
 
 ## Installation
@@ -211,7 +239,7 @@ network code and connects to no server.
 |---|---|---|
 | Your captures | stored on this computer | `Pictures/Photogenic` (or the name of that folder in your language), or the folder you choose, one PNG for each. The photos in the corner are made from these files and kept nowhere. The file holds the pixels and nothing about you or the program |
 | The copied picture | kept in memory | by a small process without a window, which ends when something else is copied. A clipboard history can keep its own copy |
-| Your preferences | stored on this computer | `preferences/preferences.json` in the config folder, with the last tool and colour, written when you change one, open your first picture or close the window, and read at launch |
+| Your preferences | stored on this computer | `preferences/preferences.json` in the config folder, with the last tool, its variant and the last colour, written when you change one, open your first picture or close the window, and read at launch |
 | The place of the last capture | stored on this computer | `last-frame.json` in the data folder: the name and the resolution of the monitor, and four numbers. Written when a capture is copied or saved, for `photogenic again` |
 | Log | stored on this computer | `photogenic.log` in the data folder: the version, then warnings and errors from the program and its graphics libraries. Each launch starts the file over |
 

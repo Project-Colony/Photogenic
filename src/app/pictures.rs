@@ -5,6 +5,8 @@
 //!
 //! `PHOTOGENIC_RENDERER=wgpu` draws them with the graphics card.
 
+mod drawing;
+
 use super::tests::{Bench, frozen, prefs, with_globals};
 use super::*;
 use crate::engine::capture::Capture;
@@ -280,22 +282,28 @@ fn theme(bench: &mut Bench, family: &'static str, variant: &'static str) {
 #[test]
 #[ignore = "writes pictures to look at"]
 fn window_pictures() {
+    in_the_studio("window", |studio| {
+        design(studio);
+        states(studio);
+        choice(studio);
+        home(studio);
+        comfort(studio);
+        sizes(studio);
+        preferences(studio);
+    });
+}
+
+fn in_the_studio(name: &str, work: impl FnOnce(&Studio)) {
     let pictures = std::env::var_os("PHOTOGENIC_PICTURES").expect("a folder for the pictures");
     with_globals(|| {
         let studio = Studio {
-            folder: Folder::new("pictures"),
+            folder: Folder::new(&format!("pictures-{name}")),
             renderer: RefCell::new(None),
             pictures: PathBuf::from(pictures),
         };
         fill_folder(&studio.folder);
         set_locale_french();
-        design(&studio);
-        states(&studio);
-        choice(&studio);
-        home(&studio);
-        comfort(&studio);
-        sizes(&studio);
-        preferences(&studio);
+        work(&studio);
     });
 }
 

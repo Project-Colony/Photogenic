@@ -167,7 +167,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("tool_number", "Number"),
     ("tool_mask", "Mask"),
     ("tool_crop", "Crop"),
-    ("tool_more", "Again for the other shapes"),
+    ("tool_more", "Again for its variants"),
     ("arrow_both", "Arrow with two heads"),
     ("arrow_line", "Line"),
     ("area_full", "Full rectangle"),
@@ -324,7 +324,10 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("menu_back", "Send back"),
     ("menu_delete", "Delete"),
     ("help_tools", "the tools, in the order of the bar"),
-    ("help_variants", "its other shapes, then the arrow keys"),
+    (
+        "help_variants",
+        "the variants of the tool. The arrow keys go through them",
+    ),
     ("help_alt", "a rectangle from its middle"),
     (
         "help_double_click",
