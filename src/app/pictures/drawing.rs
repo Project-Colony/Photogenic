@@ -17,6 +17,7 @@ fn drawing_pictures() {
         selection(studio);
         the_bar(studio);
         help_and_preferences(studio);
+        readme(studio);
     });
 }
 
@@ -284,6 +285,37 @@ fn the_bar(studio: &Studio) {
     bench.tool(Tool::Rectangle);
     bench.tool(Tool::Rectangle);
     studio.save(bench, "79b-variants-in-a-narrow-window");
+}
+
+/// The one of the README.
+fn readme(studio: &Studio) {
+    i18n::set_locale(Locale::En);
+    let mut app = studio.app(DESIGN);
+    app.scale_factor = 1.5;
+    app.show(Document::new(landscape(1.5), 1.5));
+    let mut bench = studio.bench(app);
+    let load = bench.app.load_photos(false);
+    bench.run(load);
+    bench.update(colour("settings_accent_green"));
+    bench.tool(Tool::Number);
+    bench.drag(&[
+        (520.0, 130.0),
+        (600.0, 140.0),
+        (680.0, 190.0),
+        (735.0, 250.0),
+    ]);
+    bench.click(120.0, 130.0);
+    write(&mut bench, Dress::Pill, (160.0, 130.0), "Two peaks");
+    bench.update(Message::Colour(Colour::WHITE));
+    bench.tool(Tool::Rectangle);
+    bench.update(Message::Variant(Variant::Area(Kind::CallOut)));
+    bench.drag(&[(430.0, 215.0), (460.0, 230.0), (510.0, 262.0)]);
+    let copy = bench.app.desk().unwrap().editor.handles()[8].1;
+    let copy = (copy.x / 1.5, copy.y / 1.5);
+    bench.drag(&[copy, (300.0, 280.0), (235.0, 262.0)]);
+    bench.tool(Tool::Rectangle);
+    studio.save(bench, "82-readme-variants");
+    set_locale_french();
 }
 
 fn help_and_preferences(studio: &Studio) {

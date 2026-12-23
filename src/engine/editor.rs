@@ -338,9 +338,18 @@ impl Editor {
         }
     }
 
-    /// The number or the enlargement of the only selected object.
+    /// The number or the enlargement of the only selected object. An arrow that
+    /// was pulled from a badge stands for it.
     pub fn amount(&self) -> Option<Amount> {
-        self.selected().and_then(|object| self.amount_of(object))
+        self.with_amount().and_then(|object| self.amount_of(object))
+    }
+
+    fn with_amount(&self) -> Option<&Object> {
+        let object = self.selected()?;
+        match &object.shape {
+            Shape::Arrow(arrow) => self.document.object(arrow.tie?.badge),
+            _ => Some(object),
+        }
     }
 
     fn amount_of(&self, object: &Object) -> Option<Amount> {
@@ -358,7 +367,7 @@ impl Editor {
 
     /// Changes the amount of the selected object by one.
     pub fn step_amount(&mut self, more: bool) {
-        if let Some(id) = self.selected().map(|object| object.id) {
+        if let Some(id) = self.with_amount().map(|object| object.id) {
             self.step_amount_of(id, more);
         }
     }

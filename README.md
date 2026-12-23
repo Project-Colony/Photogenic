@@ -110,6 +110,8 @@ In the editor:
   | Number | 1 2 3, a b c, A B C, fixed |
   | Mask | invented squares, a block of colour |
 
+  ![The variants of the rectangle, with an enlarged detail and an arrow tied to a number](assets/screenshots/variants.png)
+
 - An arrow follows the curve of your hand. Shift turns it by steps of 15 degrees, three
   handles change it afterwards, and a double click turns it around.
 - A drag from a number pulls an arrow that stays tied to it. When a number is removed,

@@ -480,8 +480,12 @@ fn a_drag_from_a_badge_pulls_an_arrow_that_stays_attached() {
         ref other => panic!("{other:?}"),
     };
     assert!(arrow(&editor).tie.is_some());
+    // The arrow is selected, and its badge can still be counted up.
+    editor.step_amount(true);
+    assert_eq!(editor.amount(), Some(Amount::Number("2".to_string())));
+    editor.step_amount(false);
     assert_eq!(arrow(&editor).to, Point::new(300.0, 100.0));
-    // The arrow is selected, and the next badge still goes on.
+    // The next badge goes on.
     click(&mut editor, at(500.0, 100.0));
     assert_eq!(numbers(&editor), ["1", "2"]);
 
