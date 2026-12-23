@@ -299,12 +299,14 @@ pub fn cover(pixels: &mut [u8], frame: Frame, mosaic: &Mosaic) {
     }
 }
 
-/// Lays a mask over what was drawn before it: `ground` has the picture with the
-/// masks, as dark as the spotlights leave it.
-pub fn mask(layer: &mut PixmapMut, ground: &[u8], frame: Frame, mask: Frame) {
-    let layer = layer.data_mut();
+/// Lays a mask over what was drawn before it: nothing is left of that in
+/// `layer`, nor in `pixels`, which become again those of `ground`. It has the
+/// picture with the masks, as dark as the spotlights leave it.
+pub fn mask(pixels: &mut [u8], layer: &mut [u8], ground: &[u8], frame: Frame, mask: Frame) {
     for (_, _, start) in places(frame, mask) {
-        layer[start..start + 4].copy_from_slice(&ground[start..start + 4]);
+        let pixel = start..start + 4;
+        pixels[pixel.clone()].copy_from_slice(&ground[pixel.clone()]);
+        layer[pixel].fill(0);
     }
 }
 

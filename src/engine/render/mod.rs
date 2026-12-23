@@ -422,25 +422,29 @@ impl Scene {
         let mut layer = vec![0; pixels.len()];
         for item in self.touching(frame) {
             let marks = &*item.marks;
-            if let Marks::Highlight(highlight) = marks {
-                // It changes what is below it, objects included.
-                paint::compose(&mut pixels, &layer);
-                layer.fill(0);
-                highlight.lay(&mut pixels, frame);
-                continue;
+            match marks {
+                Marks::Highlight(highlight) => {
+                    // It changes what is below it, objects included.
+                    paint::compose(&mut pixels, &layer);
+                    layer.fill(0);
+                    highlight.lay(&mut pixels, frame);
+                    continue;
+                }
+                Marks::Mosaic(mosaic) => {
+                    paint::mask(&mut pixels, &mut layer, &ground, frame, mosaic.frame);
+                    continue;
+                }
+                _ => {}
             }
             let mut target = PixmapMut::from_bytes(&mut layer, frame.width, frame.height)
                 .expect("the layer has the size of the frame");
             match marks {
-                Marks::Mosaic(mosaic) => {
-                    paint::mask(&mut target, &ground, frame, mosaic.frame);
-                }
                 Marks::Drawing(drawing) => drawing.lay(&mut target, &pixels, frame, item.lost),
                 Marks::CallOut(copy, frames) => {
                     copy.lay(&mut target, picture, frame);
                     frames.lay(&mut target, &pixels, frame, item.lost);
                 }
-                Marks::Highlight(_) | Marks::Nothing => {}
+                Marks::Mosaic(_) | Marks::Highlight(_) | Marks::Nothing => {}
             }
         }
         paint::compose(&mut pixels, &layer);
