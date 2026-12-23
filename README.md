@@ -14,15 +14,15 @@ annotation: arrows, rectangles, text, numbers and crop. A mask replaces what it
 covers with invented squares, so that nobody can recover it from the saved
 picture. The result goes to the clipboard and to a file.
 
-> **Status:** 0.1.0 is not released yet, and nobody has used it on a real desktop
-> so far. At each change, the tests draw with every tool in the whole window,
-> without a screen, on Linux and Windows. On macOS they are started by hand. On
-> Linux they also run the program against a small simulated Wayland desktop: a
-> capture, the copy that stays after the program has closed, a desktop that never
-> answers. The finished program has been run by hand on such a desktop too, with a
-> keyboard and a pointer, and pictures of its screens were drawn on an NVIDIA card.
-> Not tried yet: a capture on Hyprland, Sway or niri, several monitors, fractional
-> scaling, HDR, a game in full screen, the file dialogs of the system, pasting into
+> **Status:** 0.1.0 is not released yet, and nobody has used it on a desktop of
+> their own so far. At each change, the tests draw with every tool in the whole
+> window, without a screen, on Linux and Windows, and the CI runs the program on a
+> real Sway: capture, copy that stays after the program has closed, countdown. On
+> macOS the tests are started by hand. The finished program was also run on a
+> Hyprland 0.57.2 without a screen, with two monitors of 2560x1440, an NVIDIA card
+> and simulated hands: a region over both monitors, a window alone, a window in full
+> screen under the editor, the buttons of the notification. Not tried yet: niri,
+> fractional scaling, HDR, a real game, the file dialogs of the system, pasting into
 > a browser or a chat.
 
 ![A capture with a masked area, a number and an arrow, the bar of tools and the last captures](assets/screenshots/editor.png)
@@ -39,8 +39,10 @@ On a wlroots desktop, a screenshot is usually a command made of
 - Blur and pixelation are computed from what they cover, which leaves traces of
   it. The squares of the mask take their tints from the pixels around it. A test
   changes the hidden pixels and checks that the finished picture stays the same.
-- A capture that the desktop never answers is given up after 3 seconds, with a
-  message.
+- On the Hyprland above, the frozen screen was shown 75 to 90 milliseconds after
+  the start and the window drawn after about 250. `PHOTOGENIC_TRACE=1` prints these
+  times on your computer. A capture that the desktop never answers is given up after
+  3 seconds, with a message.
 
 ## What it does
 
@@ -49,15 +51,47 @@ or pastes a picture and annotates it.
 
 | Command | What it does |
 |---|---|
-| `photogenic region` | freezes the screen, then keeps the region you draw or the window you click |
+| `photogenic region` | freezes every screen, then keeps the region you draw or the window you click |
 | `photogenic window` | captures the active window (Hyprland only, the others do not say where windows are) |
+| `photogenic window --alone` | the same window without what covers it, as it is at that moment |
 | `photogenic screen` | captures the screen that has the keyboard |
+| `photogenic again` | captures the same place as last time |
 | `photogenic picture.png` | opens a PNG, JPEG or WebP file. The file is not changed |
 | `grim - \| photogenic -` | opens the picture that another program sends |
 | `photogenic` | opens a window with the last captures |
 
-With `--copy` after a capture command, the picture is copied and saved without
-the editor, and a notification says so.
+While you choose a region:
+
+- A loupe shows the pixels under the pointer, 8 times larger, with their colour. `C`
+  copies the colour. The pixel in the middle is always part of the region.
+- The region sticks to the edges of the windows when it comes within 6 pixels. Alt
+  turns this off. Shift gives a square, and Space held moves the whole region.
+- A digit, or a click on the size at the top right, opens a field: `1280x720` for an
+  exact size, `16:9` for proportions.
+- The arrow keys move a pointer by one pixel, by ten with Shift. Enter sets a corner,
+  then the other.
+- A region can go from one monitor to the next when both have the same scale. The
+  editor then opens on the monitor where you let go.
+- `R` takes the place of the last capture. `W` takes the window under the pointer
+  alone, and Shift+W keeps it transparent. `D` lets you choose again in 3 seconds, to
+  open a menu first.
+
+![Choosing a region: the loupe, the size and the rest of the screen in the dark](assets/screenshots/region.png)
+
+These options go after a capture command:
+
+| Option | What it does |
+|---|---|
+| `--copy` | copies the picture and saves it as Preferences say, without the editor. A notification has a button to annotate it and one to open the folder |
+| `--output FILE` | writes this file, without the editor. An existing file is never replaced: the command fails |
+| `--stdout` | writes the PNG to standard output, without the editor |
+| `--json` | prints the file, the size, the monitor and the program that was captured. The title of a window is never read |
+| `--delay SECONDS` | waits from 1 to 60 seconds. The corners of the viewfinder close over the desktop, which stays usable, and are gone before the capture |
+| `--cursor` | shows the mouse pointer in the picture |
+| `--transparent` | with `window --alone`, keeps what can be seen through |
+
+The status is 0 when something was copied, saved or written, 1 after a failure, 2 for
+a command that makes no sense and 3 when you cancel.
 
 In the editor:
 
@@ -74,6 +108,8 @@ In the editor:
   `Pictures/Photogenic` and closes. A right click on it copies or saves without
   closing. A file is never replaced, and the copy stays available after the
   program has closed.
+- Ctrl+Shift+C saves the picture and copies its file: a file manager pastes the file,
+  a terminal its path, a chat the picture.
 - The last five captures lie in the corner as photos. Click one to open it.
 - A right click on the picture opens a menu with undo, redo, delete, the list of
   the keys (F1) and close. Everything can be done from the keyboard too.
@@ -81,22 +117,19 @@ In the editor:
 ![A crop in progress, with its size in the corner](assets/screenshots/crop.png)
 
 A click on the program's name opens Preferences: the folder of the captures, the
-mouse pointer in captures, the Colony themes, text size, high contrast, a
-dyslexia-friendly font, reduced motion, and English or French. Preferences also
-show the lines that put Photogenic on the Print Screen key of Hyprland, Sway or
-niri, and the file they go to. On Hyprland they first free the key, or the tool
-that had it would start too. Photogenic never changes the configuration of your
-desktop.
-
-`photogenic --version` and `--help` print and exit. A wrong argument exits with
-code 2, a capture that fails without the editor with code 1.
+name of the program at the end of the file names, the mouse pointer in captures, the
+Colony themes, text size, high contrast, a dyslexia-friendly font, reduced motion,
+and English or French. Preferences also show the lines that put Photogenic on the
+Print Screen key of Hyprland, Sway or niri, and the file they go to. On Hyprland they
+first free the key, or the tool that had it would start too. Photogenic never changes
+the configuration of your desktop.
 
 Limits of 0.1.0:
 
 - No capture on Windows, macOS, GNOME or KDE Plasma.
-- A capture that opens the editor uses an ordinary window over the whole screen,
-  which can take a game out of full screen. `screen --copy` and `window --copy`
-  open no window.
+- On Hyprland, a game in full screen stays so under the editor. Elsewhere the editor
+  can take it out of full screen. `screen --copy` and `window --copy` open no window.
+- A region cannot go over two monitors of different scales.
 - A text goes to a new line only when you press Enter.
 - The colour profile of an opened picture is ignored.
 
@@ -177,6 +210,7 @@ network code and connects to no server.
 | Your captures | stored on this computer | `Pictures/Photogenic` (or the name of that folder in your language), or the folder you choose, one PNG for each. The photos in the corner are made from these files and kept nowhere. The file holds the pixels and nothing about you or the program |
 | The copied picture | kept in memory | by a small process without a window, which ends when something else is copied. A clipboard history can keep its own copy |
 | Your preferences | stored on this computer | `preferences/preferences.json` in the config folder, with the last tool and colour, written when you change one, open your first picture or close the window, and read at launch |
+| The place of the last capture | stored on this computer | `last-frame.json` in the data folder: the name and the resolution of the monitor, and four numbers. Written when a capture is copied or saved, for `photogenic again` |
 | Log | stored on this computer | `photogenic.log` in the data folder: the version, then warnings and errors from the program and its graphics libraries. Each launch starts the file over |
 
 | Platform | Config folder | Data folder |

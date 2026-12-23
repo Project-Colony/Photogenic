@@ -570,7 +570,10 @@ pub fn how_to_choose<'a>(
     let row = places.window.height - bottom - height / 2.0;
     let is_near = |at: Point| (at.y - row).abs() < height / 2.0 + look.px(28.0);
     let loupe = choosing.loupe(places.window).map(|(place, _)| place);
-    let is_under = |loupe: iced::Rectangle| (loupe.y..loupe.y + loupe.height).contains(&row);
+    let is_under = |loupe: iced::Rectangle| {
+        let middle = loupe.y + loupe.height / 2.0;
+        (middle - row).abs() < (loupe.height + height) / 2.0 + gap
+    };
     if choosing.pointer().is_some_and(is_near) || loupe.is_some_and(is_under) {
         return space().into();
     }
