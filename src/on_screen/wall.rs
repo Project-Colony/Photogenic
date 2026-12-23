@@ -508,3 +508,20 @@ fn cross(side: u32) -> RgbaImage {
     });
     RgbaImage::from_raw(map.width(), map.height(), pixels.collect()).expect("the same size")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_photo_is_kept_as_large_as_it_can_soon_be_shown() {
+        let large = || RgbaImage::new(2560, 1440);
+        let (picture, can_be_read_again) = kept(large(), (380, 214));
+        assert_eq!(picture.dimensions(), (760, 428));
+        assert!(can_be_read_again);
+        // Nearly whole on the screen: reduced, it would not be sharp any more.
+        let (picture, can_be_read_again) = kept(large(), (1600, 900));
+        assert_eq!(picture.dimensions(), (2560, 1440));
+        assert!(!can_be_read_again);
+    }
+}
