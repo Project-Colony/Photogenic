@@ -16,14 +16,29 @@ const ANNOTATE: &str = "annotate";
 #[cfg(target_os = "linux")]
 const FOLDER: &str = "folder";
 
+/// Asks the desktop how it reads a message, so it can wait for it.
 #[cfg(target_os = "linux")]
 fn saying(message: &str) -> Notification {
+    let can = notify_rust::get_capabilities().unwrap_or_default();
     let mut notification = Notification::new();
     notification
         .appname(crate::NAME)
         .summary(crate::NAME)
-        .body(message);
+        .body(&body(message, &can));
     notification
+}
+
+/// The message for a desktop that `can` do these things. One that reads marks,
+/// as in HTML, would lose a part of a path such as "R&D <b>".
+#[cfg(target_os = "linux")]
+fn body(message: &str, can: &[String]) -> String {
+    if !can.iter().any(|able| able == "body-markup") {
+        return message.to_string();
+    }
+    message
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
 }
 
 /// A desktop without notifications is not a failure of the capture, and one
@@ -31,10 +46,10 @@ fn saying(message: &str) -> Notification {
 #[cfg(target_os = "linux")]
 pub fn show(message: &str) {
     const LIMIT: Duration = Duration::from_secs(2);
-    let notification = saying(message);
+    let message = message.to_string();
     let (sender, receiver) = mpsc::channel();
     thread::spawn(move || {
-        let _ = sender.send(notification.show().map(|_| ()));
+        let _ = sender.send(saying(&message).show().map(|_| ()));
     });
     match receiver.recv_timeout(LIMIT) {
         Ok(Ok(())) => {}
@@ -84,4 +99,19 @@ pub fn show_with_buttons(announcement: &Announcement, png: &[u8]) {
         }
         _ => {}
     });
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_path_is_shown_as_it_is_on_every_desktop() {
+        let message = "Saved to /R&D <b>x/a.png";
+        let can = |words: &[&str]| words.iter().map(|word| (*word).to_string()).collect();
+        let plain: Vec<String> = can(&["body", "actions"]);
+        assert_eq!(body(message, &plain), message);
+        let marks: Vec<String> = can(&["body", "body-markup"]);
+        assert_eq!(body(message, &marks), "Saved to /R&amp;D &lt;b&gt;x/a.png");
+    }
 }
