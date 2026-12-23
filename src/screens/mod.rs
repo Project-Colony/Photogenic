@@ -6,7 +6,7 @@ mod panels;
 pub mod places;
 pub mod preferences;
 
-use crate::app::{Action, App, Label, Message, Sheet, Stage};
+use crate::app::{Action, App, Label, Message, Notice, Sheet, Stage};
 use crate::engine::editor::Tool;
 use crate::engine::geometry::{Grip, between};
 use crate::i18n::{t, t_with};
@@ -79,15 +79,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
             return layers.into();
         }
     }
-    // The colours, the endings and the menu open where a message lies, and a
-    // stroke can pass there: it waits for their end.
-    let is_free = !is_bare
-        && !matches!(
-            app.sheet,
-            Some(Sheet::Colours | Sheet::Endings | Sheet::Menu(_))
-        )
-        && !app.desk().is_some_and(|desk| desk.editor.is_busy());
-    if let Some(notice) = app.notice.as_ref().filter(|_| is_free) {
+    if let Some(notice) = app.notice.as_ref().filter(|notice| shows(app, notice)) {
         let bottom = match app.stage {
             Stage::Home { .. } => 26.0 * places.unit,
             _ => places.window.height - places.bar.y + 14.0 * places.unit,
@@ -95,6 +87,18 @@ pub fn view(app: &App) -> Element<'_, Message> {
         layers = layers.push(panels::notice(notice, bottom, &look, &places));
     }
     layers.into()
+}
+
+/// Whether a message is in nobody's way. If not, it waits.
+fn shows(app: &App, notice: &Notice) -> bool {
+    let is_drawing = app.desk().is_some_and(|desk| desk.editor.is_busy());
+    let is_clear = match app.sheet {
+        None => true,
+        // These open where the message lies.
+        Some(Sheet::Colours | Sheet::Endings | Sheet::Menu(_)) => false,
+        Some(Sheet::Help | Sheet::Question(_)) => notice.is_problem,
+    };
+    is_clear && !is_drawing && !app.is_bare
 }
 
 /// The corners as they are now, on their way to where they go.
