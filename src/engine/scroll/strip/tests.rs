@@ -370,10 +370,10 @@ fn a_part_that_looks_like_another_is_not_taken_for_it() {
     assert_eq!(strip.gaps(), 1);
 }
 
-/// A side bar full of words beside a page with few: it does not say that the page
-/// has not moved.
+/// A side bar and a header full of words around a page with few: they do not say that
+/// the page has not moved.
 #[test]
-fn a_jump_beside_a_side_bar_is_a_jump() {
+fn a_jump_between_bars_full_of_words_is_a_jump() {
     let mut page = page_of(WIDTH, 2400, 22);
     // Two circles for each screen, and nothing else.
     for (x, y) in (0..WIDTH).flat_map(|x| (0..2400).map(move |y| (x, y))) {
@@ -382,12 +382,17 @@ fn a_jump_beside_a_side_bar_is_a_jump() {
         let ink = if dx.hypot(dy) < radius { 90 } else { 230 };
         page.put_pixel(x, y, Rgba([ink, ink, 200, 255]));
     }
-    let mut strip = Strip::new(beside_a_bar(&page, 0));
+    let screen = |top: u32| {
+        let mut screen = beside_a_bar(&page, top);
+        replace(&mut screen, &page_of(WIDTH, 36, 70), 0, 0);
+        screen
+    };
+    let mut strip = Strip::new(screen(0));
     for top in [30, 70, 110] {
-        assert_eq!(strip.push(beside_a_bar(&page, top)), Step::Grew, "{top}");
+        assert_eq!(strip.push(screen(top)), Step::Grew, "{top}");
     }
     for top in [700, 700, 1500] {
-        assert_eq!(strip.push(beside_a_bar(&page, top)), Step::Lost, "{top}");
+        assert_eq!(strip.push(screen(top)), Step::Lost, "{top}");
     }
     assert_eq!(strip.size().1, 110 + SCREEN);
 }
