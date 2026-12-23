@@ -1,0 +1,1075 @@
+//! The whole window without a display: events go in, tasks run to their end,
+//! and pictures can be taken.
+
+use super::keys::Action;
+use super::*;
+use crate::engine::capture::Screen;
+use crate::engine::document::object::{Object, Shape};
+use crate::engine::geometry::Frame;
+use crate::i18n::{Locale, set_locale};
+use crate::preferences::tests::Folder;
+use iced::advanced::clipboard;
+use iced::advanced::graphics::text::font_system;
+use iced::advanced::renderer::{Headless, Style};
+use iced::advanced::widget::operation::Outcome;
+use iced::keyboard::key::{Code, Named, Physical};
+use iced::keyboard::{Key, Location, Modifiers};
+use iced::{Font, Pixels, Renderer, Vector, mouse};
+use iced_test::runtime::user_interface::{Cache, UserInterface};
+use iced_test::runtime::{Action as Doing, task};
+use std::sync::{Mutex, Once, PoisonError};
+
+/// Runs `test` alone with the theme, the fonts, the motion and the language of
+/// a first start: they belong to the whole program.
+pub fn with_globals(test: impl FnOnce()) {
+    static ALONE: Mutex<()> = Mutex::new(());
+    static FONTS: Once = Once::new();
+    let _alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
+    FONTS.call_once(|| {
+        let mut fonts = font_system().write().unwrap();
+        for font in colony_ui::fonts::BYTES {
+            fonts.load_font(font.into());
+        }
+    });
+    Prefs::default().apply();
+    set_locale(Locale::En);
+    test();
+    Prefs::default().apply();
+}
+
+pub struct Bench {
+    pub app: App,
+    pub renderer: Renderer,
+    cache: Cache,
+    cursor: mouse::Cursor,
+    modifiers: Modifiers,
+    /// The window has asked to close.
+    pub has_ended: bool,
+}
+
+impl Bench {
+    pub fn new(app: App) -> Self {
+        let backend = std::env::var("PHOTOGENIC_RENDERER");
+        let backend = backend.as_deref().unwrap_or("tiny-skia");
+        let renderer = Renderer::new(Font::DEFAULT, Pixels(16.0), Some(backend));
+        let renderer = iced::futures::executor::block_on(renderer).expect("a renderer");
+        Self::with(app, renderer)
+    }
+
+    pub fn with(app: App, renderer: Renderer) -> Self {
+        let mut bench = Self {
+            app,
+            renderer,
+            cache: Cache::default(),
+            cursor: mouse::Cursor::Unavailable,
+            modifiers: Modifiers::empty(),
+            has_ended: false,
+        };
+        let task = bench.app.settle(true);
+        bench.run(task);
+        bench.frame(Duration::ZERO);
+        bench
+    }
+
+    pub fn update(&mut self, message: Message) {
+        let task = self.app.update(message);
+        self.run(task);
+    }
+
+    pub fn run(&mut self, task: Task<Message>) {
+        let Some(stream) = task::into_stream(task) else {
+            return;
+        };
+        for action in iced::futures::executor::block_on_stream(stream) {
+            match action {
+                Doing::Output(message) => self.update(message),
+                Doing::Widget(mut operation) => {
+                    let mut interface = UserInterface::build(
+                        self.app.view(),
+                        self.app.window,
+                        std::mem::take(&mut self.cache),
+                        &mut self.renderer,
+                    );
+                    loop {
+                        interface.operate(&self.renderer, operation.as_mut());
+                        match operation.finish() {
+                            Outcome::Chain(next) => operation = next,
+                            _ => break,
+                        }
+                    }
+                    self.cache = interface.into_cache();
+                }
+                Doing::Exit => self.has_ended = true,
+                _ => {}
+            }
+        }
+    }
+
+    pub fn send(&mut self, event: Event) {
+        let mut messages = Vec::new();
+        let mut interface = UserInterface::build(
+            self.app.view(),
+            self.app.window,
+            std::mem::take(&mut self.cache),
+            &mut self.renderer,
+        );
+        let (_, statuses) = interface.update(
+            std::slice::from_ref(&event),
+            self.cursor,
+            &mut self.renderer,
+            &mut clipboard::Null,
+            &mut messages,
+        );
+        self.cache = interface.into_cache();
+        for message in messages {
+            self.update(message);
+        }
+        if let Some(message) = listen(event, statuses[0], window::Id::unique()) {
+            self.update(message);
+        }
+    }
+
+    /// Lets time pass, and draws a frame of it.
+    pub fn frame(&mut self, time: Duration) {
+        self.app.now += time;
+        let now = self.app.now;
+        self.send(Event::Window(window::Event::RedrawRequested(now)));
+    }
+
+    /// Lets everything that moves come to its end.
+    pub fn settle(&mut self) {
+        self.frame(Duration::from_millis(1));
+        self.frame(Duration::from_secs(2));
+    }
+
+    pub fn point_at(&mut self, x: f32, y: f32) {
+        let position = Point::new(x, y);
+        self.cursor = mouse::Cursor::Available(position);
+        self.send(Event::Mouse(mouse::Event::CursorMoved { position }));
+    }
+
+    pub fn button(&mut self, button: mouse::Button, is_down: bool) {
+        self.send(Event::Mouse(if is_down {
+            mouse::Event::ButtonPressed(button)
+        } else {
+            mouse::Event::ButtonReleased(button)
+        }));
+    }
+
+    pub fn click(&mut self, x: f32, y: f32) {
+        self.point_at(x, y);
+        self.button(mouse::Button::Left, true);
+        self.button(mouse::Button::Left, false);
+    }
+
+    /// Presses at the first place, goes through the others, and releases.
+    pub fn drag(&mut self, places: &[(f32, f32)]) {
+        self.point_at(places[0].0, places[0].1);
+        self.button(mouse::Button::Left, true);
+        for (x, y) in &places[1..] {
+            self.point_at(*x, *y);
+        }
+        self.button(mouse::Button::Left, false);
+    }
+
+    pub fn hold(&mut self, modifiers: Modifiers) {
+        self.modifiers = modifiers;
+        self.send(Event::Keyboard(keyboard::Event::ModifiersChanged(
+            modifiers,
+        )));
+    }
+
+    pub fn key(&mut self, key: Key, code: Code, text: Option<&str>) {
+        self.send(Event::Keyboard(keyboard::Event::KeyPressed {
+            modified_key: key.clone(),
+            key,
+            physical_key: Physical::Code(code),
+            location: Location::Standard,
+            modifiers: self.modifiers,
+            text: text.map(Into::into),
+            repeat: false,
+        }));
+    }
+
+    pub fn named(&mut self, named: Named) {
+        let text = (named == Named::Space).then_some(" ");
+        self.key(Key::Named(named), Code::F24, text);
+    }
+
+    pub fn write(&mut self, text: &str) {
+        for letter in text.chars() {
+            let letter = letter.to_string();
+            self.key(
+                Key::Character(letter.as_str().into()),
+                Code::F24,
+                Some(&letter),
+            );
+        }
+    }
+
+    pub fn command(&mut self, letter: &str) {
+        let before = self.modifiers;
+        self.modifiers = before | Modifiers::COMMAND;
+        self.key(Key::Character(letter.into()), Code::F24, None);
+        self.modifiers = before;
+    }
+
+    pub fn tool(&mut self, tool: Tool) {
+        self.update(Message::Act(Action::Tool(tool)));
+    }
+
+    /// The pixels of the window, `scale` times its size.
+    pub fn picture(&mut self, scale: f32) -> (Size<u32>, Vec<u8>) {
+        self.settle();
+        self.picture_now(scale)
+    }
+
+    pub fn picture_now(&mut self, scale: f32) -> (Size<u32>, Vec<u8>) {
+        let mut interface = UserInterface::build(
+            self.app.view(),
+            self.app.window,
+            std::mem::take(&mut self.cache),
+            &mut self.renderer,
+        );
+        // What floats above, the name of a control, is placed by a frame.
+        let _ = interface.update(
+            &[Event::Window(window::Event::RedrawRequested(self.app.now))],
+            self.cursor,
+            &mut self.renderer,
+            &mut clipboard::Null,
+            &mut Vec::new(),
+        );
+        let theme = self.app.theme();
+        let style = Style {
+            text_color: theme.palette().text,
+        };
+        interface.draw(&mut self.renderer, &theme, &style, self.cursor);
+        self.cache = interface.into_cache();
+        let window = self.app.window;
+        let size = Size::new(
+            (window.width * scale) as u32,
+            (window.height * scale) as u32,
+        );
+        let pixels = self
+            .renderer
+            .screenshot(size, scale, theme.palette().background);
+        (size, pixels)
+    }
+
+    pub fn objects(&self) -> &[Object] {
+        self.app
+            .desk()
+            .map_or(&[], |desk| desk.editor.document().objects())
+    }
+}
+
+/// Preferences that write in `folder` only.
+pub fn prefs(folder: &Folder) -> Prefs {
+    Prefs {
+        captures: Captures {
+            folder: Some(folder.0.clone()),
+            ..Captures::default()
+        },
+        welcomed: true,
+        knows_menu: true,
+        ..Prefs::default()
+    }
+}
+
+fn blank(width: u32, height: u32) -> Arc<RgbaImage> {
+    let grey = image::Rgba([90, 100, 110, 255]);
+    Arc::new(RgbaImage::from_pixel(width, height, grey))
+}
+
+/// A picture as large as the window, so that a place is the same in both.
+fn editing(folder: &Folder) -> Bench {
+    let mut app = App::new(prefs(folder));
+    app.show(Document::new(blank(1160, 560), 1.0));
+    Bench::new(app)
+}
+
+pub fn frozen(picture: Arc<RgbaImage>, windows: &[Frame]) -> Capture {
+    let screen = Screen {
+        name: "DP-1".to_string(),
+        picture,
+        scale: 1.0,
+        windows: windows.to_vec(),
+        active_window: windows.first().copied(),
+    };
+    Capture {
+        screens: vec![screen],
+        knows_windows: !windows.is_empty(),
+    }
+}
+
+const TERMINAL: Frame = Frame::new(100, 80, 500, 300);
+
+fn choosing(folder: &Folder, is_quick: bool) -> Bench {
+    let mut app = App::new(prefs(folder));
+    app.window = Size::new(1160.0, 560.0);
+    let capture = Ok(frozen(blank(1160, 560), &[TERMINAL]));
+    drop(app.begin(Start::Region { capture, is_quick }));
+    Bench::new(app)
+}
+
+#[test]
+fn a_drag_on_the_frozen_screen_opens_that_region() {
+    with_globals(|| {
+        let folder = Folder::new("app-region");
+        let mut bench = choosing(&folder, false);
+        bench.drag(&[(200.0, 100.0), (300.0, 200.0), (500.0, 250.0)]);
+        let desk = bench.app.desk().expect("the editor");
+        let visible = desk.editor.document().visible();
+        assert_eq!(visible, Frame::new(200, 100, 300, 150));
+        assert!(!desk.editor.document().has_unkept_work());
+        bench.named(Named::Escape);
+        assert!(bench.has_ended, "nothing was drawn, so nothing is asked");
+    });
+}
+
+#[test]
+fn a_click_takes_the_window_and_enter_the_screen() {
+    with_globals(|| {
+        let folder = Folder::new("app-window");
+        let visible = |bench: &Bench| {
+            let desk = bench.app.desk().expect("the editor");
+            desk.editor.document().visible()
+        };
+        let mut bench = choosing(&folder, false);
+        bench.click(300.0, 200.0);
+        assert_eq!(visible(&bench), TERMINAL);
+
+        let mut bench = choosing(&folder, false);
+        bench.point_at(300.0, 200.0);
+        bench.named(Named::Enter);
+        assert_eq!(visible(&bench), Frame::new(0, 0, 1160, 560));
+
+        // Without a mouse: Tab lights the window.
+        let mut bench = choosing(&folder, false);
+        bench.named(Named::Tab);
+        bench.named(Named::Enter);
+        assert_eq!(visible(&bench), TERMINAL);
+
+        // Or two corners with the arrow keys.
+        let mut bench = choosing(&folder, false);
+        bench.named(Named::ArrowRight);
+        bench.named(Named::Space);
+        bench.hold(Modifiers::SHIFT);
+        for _ in 0..3 {
+            bench.named(Named::ArrowRight);
+            bench.named(Named::ArrowDown);
+        }
+        bench.hold(Modifiers::empty());
+        bench.named(Named::Space);
+        assert_eq!(visible(&bench), Frame::new(581, 280, 30, 30));
+    });
+}
+
+#[test]
+fn each_tool_draws_with_the_pointer_and_undo_takes_it_back() {
+    with_globals(|| {
+        let folder = Folder::new("app-tools");
+        let mut bench = editing(&folder);
+        for (tool, count) in [(Tool::Arrow, 1), (Tool::Rectangle, 2), (Tool::Mask, 3)] {
+            bench.tool(tool);
+            // Beside the last one, whose handles can be caught with any tool.
+            let x = 100.0 + 200.0 * count as f32;
+            bench.drag(&[(x, 200.0), (x + 80.0, 260.0), (x + 160.0, 280.0)]);
+            assert_eq!(bench.objects().len(), count, "{tool:?}");
+        }
+        bench.tool(Tool::Number);
+        bench.click(400.0, 380.0);
+        bench.click(480.0, 380.0);
+        assert_eq!(bench.objects().len(), 5, "two quick numbers are two");
+        for left in (0..5).rev() {
+            bench.command("z");
+            assert_eq!(bench.objects().len(), left);
+        }
+        bench.hold(Modifiers::SHIFT);
+        bench.command("z");
+        assert_eq!(bench.objects().len(), 1);
+    });
+}
+
+#[test]
+fn a_stroke_goes_on_under_the_bar_which_steps_aside() {
+    with_globals(|| {
+        let folder = Folder::new("app-aside");
+        let mut bench = editing(&folder);
+        bench.tool(Tool::Rectangle);
+        bench.point_at(400.0, 300.0);
+        bench.button(mouse::Button::Left, true);
+        bench.point_at(580.0, 484.0);
+        assert_eq!(bench.app.motion.bar.target(), 0.15);
+        bench.button(mouse::Button::Left, false);
+        assert_eq!(bench.app.motion.bar.target(), 1.0);
+        let Shape::Rectangle(area) = bench.objects()[0].shape else {
+            panic!("a rectangle");
+        };
+        assert_eq!(area.size(), Size::new(180.0, 184.0));
+    });
+}
+
+#[test]
+fn a_text_is_typed_in_place_and_keeps_its_letters() {
+    with_globals(|| {
+        let folder = Folder::new("app-text");
+        let mut bench = editing(&folder);
+        bench.tool(Tool::Text);
+        bench.click(300.0, 200.0);
+        // Letters and digits that are keys of the editor too.
+        bench.write("h1 é");
+        bench.named(Named::Enter);
+        bench.write("mr");
+        let Shape::Text(text) = &bench.objects()[0].shape else {
+            panic!("a text");
+        };
+        assert_eq!(text.content, "h1 é\nmr");
+        assert_eq!(
+            bench.app.desk().unwrap().editor.tool(),
+            Tool::Text,
+            "the digit is not a tool"
+        );
+        bench.named(Named::Escape);
+        assert!(bench.app.desk().unwrap().field.is_none());
+        assert!(!bench.has_ended);
+
+        // Another colour while typing does not lose the field.
+        bench.click(300.0, 350.0);
+        bench.write("a");
+        bench.update(Message::Colour(Colour::WHITE));
+        bench.write("b");
+        let Shape::Text(text) = &bench.objects()[1].shape else {
+            panic!("a text");
+        };
+        assert_eq!(text.content, "ab");
+    });
+}
+
+/// iced draws its field with its own layout: the letters of the picture have to
+/// be where it thinks they are, or the caret would drift.
+#[test]
+fn the_caret_follows_the_letters_of_the_picture() {
+    with_globals(|| {
+        let folder = Folder::new("app-caret");
+        let mut bench = editing(&folder);
+        bench.tool(Tool::Text);
+        bench.click(300.0, 200.0);
+        bench.write("mmmm");
+        let desk = bench.app.desk().unwrap();
+        let typing = desk.typing().unwrap();
+        let shown = desk.editor.selected().unwrap().bounds(1.0);
+        let end = typing.caret.x;
+        assert!((end - (shown.x + shown.width)).abs() < 1.0);
+        bench.named(Named::ArrowLeft);
+        bench.named(Named::ArrowLeft);
+        let half = bench.app.desk().unwrap().typing().unwrap().caret.x;
+        assert!((half - (shown.x + shown.width / 2.0)).abs() < 1.0);
+    });
+}
+
+#[test]
+fn a_corner_of_the_viewfinder_crops_with_any_tool() {
+    with_globals(|| {
+        let folder = Folder::new("app-corner");
+        let mut bench = editing(&folder);
+        bench.settle();
+        bench.drag(&[(34.0, 40.0), (100.0, 80.0), (134.0, 90.0)]);
+        let desk = bench.app.desk().unwrap();
+        assert_eq!(desk.editor.document().visible().x, 100);
+        assert_eq!(desk.editor.document().visible().y, 50);
+        assert_eq!(desk.editor.tool(), Tool::Crop);
+        assert!(bench.objects().is_empty(), "nothing is drawn");
+    });
+}
+
+#[test]
+fn drawing_works_without_a_mouse() {
+    with_globals(|| {
+        let folder = Folder::new("app-keys");
+        let mut bench = editing(&folder);
+        bench.tool(Tool::Rectangle);
+        bench.named(Named::ArrowLeft);
+        bench.named(Named::Space);
+        bench.hold(Modifiers::SHIFT);
+        for _ in 0..4 {
+            bench.named(Named::ArrowRight);
+            bench.named(Named::ArrowDown);
+        }
+        bench.hold(Modifiers::empty());
+        bench.named(Named::Space);
+        let Shape::Rectangle(area) = bench.objects()[0].shape else {
+            panic!("a rectangle");
+        };
+        assert_eq!(area.size(), Size::new(40.0, 40.0));
+
+        // It is selected now, so the same keys move it.
+        bench.named(Named::ArrowDown);
+        let Shape::Rectangle(moved) = bench.objects()[0].shape else {
+            panic!("a rectangle");
+        };
+        assert_eq!(moved.y, area.y + 1.0);
+        bench.named(Named::Delete);
+        assert!(bench.objects().is_empty());
+    });
+}
+
+#[test]
+fn work_is_not_lost_without_a_question() {
+    with_globals(|| {
+        let folder = Folder::new("app-question");
+        let mut bench = editing(&folder);
+        bench.drag(&[(300.0, 200.0), (380.0, 260.0), (460.0, 280.0)]);
+        bench.named(Named::Escape);
+        assert!(bench.app.sheet.is_none(), "it only lets go of the arrow");
+        bench.command("w");
+        assert!(matches!(
+            bench.app.sheet,
+            Some(Sheet::Question(After::Close))
+        ));
+        bench.command("w");
+        bench.send(Event::Window(window::Event::CloseRequested));
+        assert!(!bench.has_ended, "a key pressed twice is not an answer");
+        assert!(asks_about_work(&bench));
+        bench.named(Named::Escape);
+        assert!(bench.app.sheet.is_none());
+        assert_eq!(bench.objects().len(), 1);
+
+        bench.update(Message::Finish(Way::Save, After::Stay));
+        assert!(
+            !bench
+                .app
+                .desk()
+                .unwrap()
+                .editor
+                .document()
+                .has_unkept_work()
+        );
+        assert_eq!(bench.app.photos.len(), 1, "the new photo is in the pile");
+        bench.command("w");
+        assert!(bench.has_ended, "it was saved");
+    });
+}
+
+/// The sandbox and CI have no clipboard: "Done" saves, cannot copy, and must
+/// not close as if everything was fine.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_copy_that_fails_brings_the_picture_back() {
+    if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        // It would copy for real.
+        return;
+    }
+    with_globals(|| {
+        let folder = Folder::new("app-done");
+        let mut bench = editing(&folder);
+        bench.drag(&[(300.0, 200.0), (380.0, 260.0), (460.0, 280.0)]);
+        bench.named(Named::Enter);
+        assert!(!bench.has_ended);
+        assert!(bench.app.notice.as_ref().unwrap().is_problem);
+        assert!(bench.app.leaving.is_none());
+        assert_eq!(bench.app.motion.flight.target(), 0.0);
+        assert_eq!(bench.objects().len(), 1);
+        assert_eq!(std::fs::read_dir(&folder.0).unwrap().count(), 1);
+    });
+}
+
+#[test]
+fn a_file_that_is_not_a_picture_leaves_the_window_as_it_was() {
+    with_globals(|| {
+        let folder = Folder::new("app-open");
+        let wrong = folder.0.join("notes.png");
+        std::fs::write(&wrong, "hello").unwrap();
+        let mut bench = editing(&folder);
+        bench.update(Message::OpenPhoto(wrong));
+        assert!(bench.app.notice.as_ref().unwrap().is_problem);
+        assert!(bench.app.desk().is_some());
+
+        let right = folder.0.join("small.png");
+        blank(300, 200).save(&right).unwrap();
+        bench.update(Message::OpenPhoto(right));
+        let document = bench.app.desk().unwrap().editor.document().frame();
+        assert_eq!(document, Frame::new(0, 0, 300, 200));
+    });
+}
+
+#[test]
+fn tab_reaches_every_control_and_enter_presses_it() {
+    with_globals(|| {
+        let folder = Folder::new("app-tab");
+        let mut bench = editing(&folder);
+        // The name, then the seven tools.
+        for _ in 0..4 {
+            bench.named(Named::Tab);
+        }
+        bench.named(Named::Enter);
+        let tool = bench.app.desk().unwrap().editor.tool();
+        assert_eq!(tool, Tool::Rectangle);
+        assert!(!bench.has_ended, "Enter was for the control");
+        for _ in 0..5 {
+            bench.named(Named::Tab);
+        }
+        bench.named(Named::Enter);
+        assert!(
+            matches!(bench.app.sheet, Some(Sheet::Colours)),
+            "the colour in use opens the others"
+        );
+        bench.named(Named::Escape);
+        bench.named(Named::Tab);
+        bench.named(Named::Enter);
+        let red = Colour::choices().nth(1).unwrap().1;
+        assert_eq!(bench.app.prefs.ink.colour, red);
+    });
+}
+
+#[test]
+fn the_name_opens_preferences_and_a_change_is_saved_at_once() {
+    with_globals(|| {
+        let folder = Folder::new("app-preferences");
+        let mut app = App::new(prefs(&folder));
+        let path = folder.0.join("preferences").join("preferences.json");
+        app.prefs_path = Some(path.clone());
+        app.show(Document::new(blank(1160, 560), 1.0));
+        let mut bench = Bench::new(app);
+        bench.click(120.0, 50.0);
+        assert!(bench.app.page.is_some());
+        bench.update(Message::Preference(Change::HighContrast(true)));
+        let saved = preferences::load(&path).unwrap();
+        assert_eq!(saved.standard, bench.app.prefs.standard);
+        bench.named(Named::Escape);
+        assert!(bench.app.page.is_none());
+        assert!(bench.app.desk().is_some(), "the picture is still there");
+    });
+}
+
+#[test]
+fn the_picture_can_be_enlarged_and_moved() {
+    with_globals(|| {
+        let folder = Folder::new("app-zoom");
+        let mut bench = editing(&folder);
+        bench.point_at(300.0, 200.0);
+        bench.hold(Modifiers::COMMAND);
+        let wheel = |y| {
+            Event::Mouse(mouse::Event::WheelScrolled {
+                delta: mouse::ScrollDelta::Lines { x: 0.0, y },
+            })
+        };
+        bench.send(wheel(3.0));
+        bench.hold(Modifiers::empty());
+        let view = |bench: &Bench| bench.app.desk().unwrap().table.view.clone();
+        assert!(view(&bench).zoom() > 1.5);
+        let before = view(&bench).to_window(Point::new(300.0, 200.0));
+        assert!(before.distance(Point::new(300.0, 200.0)) < 1.0);
+        bench.button(mouse::Button::Middle, true);
+        bench.point_at(280.0, 190.0);
+        bench.button(mouse::Button::Middle, false);
+        let after = view(&bench).to_window(Point::new(300.0, 200.0));
+        assert!((after - before - Vector::new(-20.0, -10.0)).x.abs() < 1.0);
+        bench.key(Key::Character("à".into()), Code::Digit0, None);
+        assert!(view(&bench).zoom() > 1.5, "a digit without Ctrl is a tool");
+        bench.update(Message::Act(Action::Fit));
+        assert_eq!(view(&bench).zoom(), 1.0);
+    });
+}
+
+fn arrow(bench: &mut Bench) {
+    bench.drag(&[(300.0, 200.0), (380.0, 260.0), (460.0, 280.0)]);
+}
+
+fn asks_about_work(bench: &Bench) -> bool {
+    matches!(bench.app.sheet, Some(Sheet::Question(_))) && !bench.has_ended
+}
+
+/// A caret that blinks is an object too, and must not hide the others.
+#[test]
+fn an_open_text_without_a_letter_does_not_hide_the_work() {
+    with_globals(|| {
+        let folder = Folder::new("app-caret-close");
+        let mut bench = editing(&folder);
+        bench.tool(Tool::Text);
+        bench.click(300.0, 420.0);
+        bench.command("w");
+        assert!(bench.has_ended, "an empty text alone is no work");
+
+        let mut bench = editing(&folder);
+        arrow(&mut bench);
+        bench.tool(Tool::Text);
+        bench.click(700.0, 300.0);
+        bench.command("w");
+        assert!(asks_about_work(&bench));
+        assert_eq!(bench.objects().len(), 1);
+    });
+}
+
+#[test]
+fn a_picture_that_arrives_late_does_not_replace_new_work() {
+    with_globals(|| {
+        let folder = Folder::new("app-late");
+        let path = folder.0.join("small.png");
+        blank(300, 200).save(&path).unwrap();
+        let is_small = |bench: &Bench| {
+            let desk = bench.app.desk().unwrap();
+            desk.editor.document().frame() == Frame::new(0, 0, 300, 200)
+        };
+
+        let mut bench = editing(&folder);
+        let on_its_way = bench.app.update(Message::OpenPhoto(path.clone()));
+        arrow(&mut bench);
+        bench.run(on_its_way);
+        assert!(asks_about_work(&bench));
+        assert_eq!(bench.objects().len(), 1);
+
+        // Who has agreed to lose the work is not asked again.
+        let mut bench = editing(&folder);
+        arrow(&mut bench);
+        bench.update(Message::OpenPhoto(path.clone()));
+        assert!(asks_about_work(&bench));
+        bench.update(Message::Discard(After::Open(path.clone())));
+        assert!(is_small(&bench));
+
+        // But only for what was there to be lost.
+        let mut bench = editing(&folder);
+        arrow(&mut bench);
+        let on_its_way = bench
+            .app
+            .update(Message::Discard(After::Open(path.clone())));
+        bench.tool(Tool::Number);
+        bench.click(700.0, 300.0);
+        bench.run(on_its_way);
+        assert!(asks_about_work(&bench));
+
+        // Of two pictures, the last one asked for wins, not the slowest.
+        let other = folder.0.join("other.png");
+        blank(50, 40).save(&other).unwrap();
+        let mut bench = editing(&folder);
+        let slow = bench.app.update(Message::OpenPhoto(other));
+        bench.update(Message::OpenPhoto(path));
+        bench.run(slow);
+        assert!(is_small(&bench));
+    });
+}
+
+#[test]
+fn the_window_waits_for_a_file_that_is_being_written() {
+    with_globals(|| {
+        let folder = Folder::new("app-wait");
+        let mut bench = editing(&folder);
+        let writing = bench.app.update(Message::Finish(Way::Save, After::Stay));
+        bench.named(Named::Escape);
+        assert!(!bench.has_ended, "the thread would end with the program");
+        assert!(bench.app.leaving.is_some());
+        bench.run(writing);
+        assert!(bench.has_ended);
+        assert_eq!(std::fs::read_dir(&folder.0).unwrap().count(), 1);
+    });
+}
+
+#[test]
+fn a_disk_that_hangs_does_not_hold_the_window_for_ever() {
+    with_globals(|| {
+        let folder = Folder::new("app-hang");
+        let mut bench = editing(&folder);
+        let writing = bench.app.update(Message::Finish(Way::Save, After::Stay));
+        bench.command("w");
+        bench.command("w");
+        assert!(!bench.has_ended && bench.app.notice.is_none(), "too early");
+        bench.frame(Duration::from_secs(5));
+        bench.command("w");
+        assert!(!bench.has_ended && bench.app.notice.is_some(), "told first");
+        bench.command("w");
+        assert!(bench.has_ended);
+        // Not in a folder that the end of the test has removed.
+        bench.run(writing);
+    });
+}
+
+#[test]
+fn a_file_that_fails_brings_the_picture_back_and_says_what_worked() {
+    with_globals(|| {
+        let folder = Folder::new("app-half");
+        let mut bench = editing(&folder);
+        arrow(&mut bench);
+        let snapshot = bench.app.desk().unwrap().editor.document().snapshot();
+        // As after Enter, without a copy for real.
+        (bench.app.finishing, bench.app.leaving) = (1, Some(After::Close));
+        let error = crate::engine::finish::SaveError {
+            path: folder.0.clone(),
+            kind: std::io::ErrorKind::StorageFull,
+        };
+        let finished = Finished {
+            copied: Some(Ok(())),
+            saved: Some(Err(error)),
+        };
+        bench.update(Message::Finished(Arc::new(snapshot), Some(finished)));
+        assert!(!bench.has_ended && bench.app.leaving.is_none());
+        let notice = &bench.app.notice.as_ref().unwrap().text;
+        for word in ["disk is full", "+Shift+S", "Copied"] {
+            assert!(notice.contains(word), "{notice}");
+        }
+    });
+}
+
+/// The rest of the screen comes back into view with the crop tool: the crop
+/// has to follow the hand, not the view.
+#[test]
+fn a_corner_of_a_region_moves_only_as_far_as_the_pointer() {
+    with_globals(|| {
+        let folder = Folder::new("app-region-corner");
+        let mut bench = choosing(&folder, false);
+        bench.drag(&[(200.0, 100.0), (300.0, 200.0), (500.0, 250.0)]);
+        bench.settle();
+        let shown = bench.app.motion.corners.target();
+        let corner = (shown.x + shown.width, shown.y + shown.height);
+        bench.drag(&[corner, (corner.0 + 1.0, corner.1)]);
+        let desk = bench.app.desk().unwrap();
+        assert_eq!(desk.editor.tool(), Tool::Crop);
+        let visible = desk.editor.document().visible();
+        assert_eq!((visible.x, visible.y), (200, 100));
+        assert!(visible.width.abs_diff(300) <= 2, "{visible:?}");
+        assert!(visible.height.abs_diff(150) <= 1, "{visible:?}");
+    });
+}
+
+#[test]
+fn the_capture_keys_work_again_as_soon_as_nothing_is_left_to_choose() {
+    with_globals(|| {
+        let folder = Folder::new("app-lock");
+        let lock = || crate::capture_lock::take_in(Some(&folder.0));
+        for start in [Start::Screen, Start::Window] {
+            let mut app = App::new(prefs(&folder));
+            app.lock = lock();
+            assert!(lock().is_none());
+            drop(app.begin(start(Ok(frozen(blank(1160, 560), &[TERMINAL])))));
+            assert!(app.desk().is_some());
+            assert!(lock().is_some(), "the editor holds nothing");
+        }
+    });
+}
+
+#[test]
+fn closing_leaves_the_preferences_of_others_and_a_broken_file_alone() {
+    with_globals(|| {
+        let folder = Folder::new("app-preferences-close");
+        let path = folder.0.join("preferences.json");
+        // It greets too: that also writes in the file.
+        let window = |tool: Option<Tool>| {
+            let mut app = App::new(preferences::load(&path).unwrap_or_default());
+            app.prefs_path = Some(path.clone());
+            app.show(Document::new(blank(1160, 560), 1.0));
+            let mut bench = Bench::new(app);
+            if let Some(tool) = tool {
+                bench.tool(tool);
+            }
+            bench
+        };
+
+        let broken = r#"{"captures": {"folder": "/mnt/Captures"},}"#;
+        std::fs::write(&path, broken).unwrap();
+        for tool in [None, Some(Tool::Mask)] {
+            let mut bench = window(tool);
+            bench.command("w");
+            assert!(bench.has_ended);
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), broken);
+        }
+
+        std::fs::remove_file(&path).unwrap();
+        let mut first = window(Some(Tool::Mask));
+        let mut second = window(None);
+        let captures = Captures {
+            with_pointer: true,
+            ..Captures::default()
+        };
+        second.update(Message::Captures(captures.clone()));
+        second.command("w");
+        first.command("w");
+        let saved = preferences::load(&path).unwrap();
+        assert_eq!((saved.captures, saved.tool), (captures, Tool::Mask));
+        assert!(saved.knows_menu);
+    });
+}
+
+#[test]
+fn enter_ends_a_crop_first_and_then_the_work() {
+    with_globals(|| {
+        let folder = Folder::new("app-crop-enter");
+        let mut bench = editing(&folder);
+        bench.tool(Tool::Rectangle);
+        bench.tool(Tool::Crop);
+        bench.drag(&[(150.0, 90.0), (500.0, 300.0), (900.0, 430.0)]);
+        bench.named(Named::Enter);
+        let desk = bench.app.desk().unwrap();
+        assert_eq!(desk.editor.tool(), Tool::Rectangle);
+        assert_eq!(
+            desk.editor.document().visible(),
+            Frame::new(150, 90, 750, 340)
+        );
+        assert!(bench.app.leaving.is_none() && bench.app.notice.is_none());
+        assert_eq!(std::fs::read_dir(&folder.0).unwrap().count(), 0);
+
+        // With nothing cut, Enter does what it always does.
+        bench.tool(Tool::Crop);
+        assert!(!bench.app.desk().unwrap().editor.has_new_crop());
+    });
+}
+
+#[test]
+fn a_right_click_opens_a_menu_that_undoes_deletes_and_closes() {
+    with_globals(|| {
+        let folder = Folder::new("app-menu");
+        let mut bench = editing(&folder);
+        arrow(&mut bench);
+        bench.named(Named::Escape);
+        let ask = |bench: &mut Bench| {
+            // On the arrow.
+            bench.point_at(460.0, 280.0);
+            bench.button(mouse::Button::Right, true);
+            bench.button(mouse::Button::Right, false);
+            assert!(matches!(bench.app.sheet, Some(Sheet::Menu(_))));
+        };
+        // The lines are under the pointer, one after the other.
+        let line = |bench: &mut Bench, index: u8| {
+            bench.click(540.0, 306.0 + 35.0 * f32::from(index));
+            assert!(!matches!(bench.app.sheet, Some(Sheet::Menu(_))));
+        };
+        ask(&mut bench);
+        line(&mut bench, 2);
+        assert!(bench.objects().is_empty(), "deleted");
+        ask(&mut bench);
+        line(&mut bench, 0);
+        assert_eq!(bench.objects().len(), 1, "undone");
+        ask(&mut bench);
+        line(&mut bench, 1);
+        assert!(bench.objects().is_empty(), "redone");
+        bench.command("z");
+        ask(&mut bench);
+        line(&mut bench, 4);
+        assert!(asks_about_work(&bench));
+    });
+}
+
+#[test]
+fn the_first_picture_says_once_where_undo_and_help_are() {
+    with_globals(|| {
+        let folder = Folder::new("app-greeting");
+        let mut app = App::new(prefs(&folder));
+        app.prefs.knows_menu = false;
+        app.show(Document::new(blank(1160, 560), 1.0));
+        let mut bench = Bench::new(app);
+        let said = bench.app.notice.as_ref().unwrap();
+        assert_eq!(said.text, t("menu_exists"));
+        bench.update(Message::DismissNotice);
+        assert!(bench.app.notice.is_none());
+    });
+}
+
+#[test]
+fn the_corners_leave_the_name_of_the_program_alone() {
+    with_globals(|| {
+        let folder = Folder::new("app-corners");
+        for (width, height) in [(700, 344), (700, 380), (940, 420), (900, 470), (1160, 560)] {
+            let mut app = App::new(prefs(&folder));
+            app.show(Document::new(blank(width, height), 1.0));
+            let bench = Bench::new(app);
+            let places = Places::new(bench.app.window, &Look::current(bench.app.window));
+            let name = places.label(110.0, false);
+            let corners = screens::corners(&bench.app, &places);
+            for line in corners.lines() {
+                for ends in line.windows(2) {
+                    let arm = crate::engine::geometry::between(ends[0], ends[1]);
+                    let arm = arm.expand(corners.width / 2.0);
+                    assert!(!arm.intersects(&name), "{width}x{height}: {arm:?} {name:?}");
+                }
+            }
+        }
+    });
+}
+
+#[test]
+fn a_text_that_reaches_the_edge_of_the_picture_moves_back() {
+    with_globals(|| {
+        let folder = Folder::new("app-text-edge");
+        let mut bench = editing(&folder);
+        bench.tool(Tool::Text);
+        bench.click(1000.0, 550.0);
+        bench.write("a longer sentence");
+        bench.named(Named::Enter);
+        bench.write("two");
+        let end = |bench: &Bench| {
+            let bounds = bench.objects()[0].bounds(1.0);
+            (bounds.x + bounds.width, bounds.y + bounds.height)
+        };
+        let (right, bottom) = end(&bench);
+        assert!(right <= 1160.5 && bottom <= 560.5, "{right} {bottom}");
+        let caret = bench.app.desk().unwrap().typing().unwrap().caret;
+        assert!(caret.x < 1160.0 && caret.y + caret.height <= 560.5);
+    });
+}
+
+fn with_photos(folder: &Folder, mut app: App) -> Bench {
+    for index in 0..5 {
+        let path = folder.0.join(format!("{index}.png"));
+        blank(300, 180).save(path).unwrap();
+    }
+    app.window = Size::new(1160.0, 560.0);
+    let mut bench = Bench::new(app);
+    let load = bench.app.load_photos(false);
+    bench.run(load);
+    assert_eq!(bench.app.photos.len(), 5);
+    bench
+}
+
+/// The photos spread along the bottom, and never take a click meant for one of
+/// the three buttons.
+#[test]
+fn the_photos_leave_the_buttons_of_the_first_screen_alone() {
+    if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        // It would paste for real.
+        return;
+    }
+    with_globals(|| {
+        let folder = Folder::new("app-home-photos");
+        let mut bench = with_photos(&folder, App::new(prefs(&folder)));
+        bench.point_at(1040.0, 440.0);
+        bench.settle();
+        bench.settle();
+        // On the way to "Paste", at the middle of its disc.
+        for (x, y) in [(960.0, 340.0), (764.0, 300.0)] {
+            bench.point_at(x, y);
+        }
+        bench.button(mouse::Button::Left, true);
+        let pasting = bench.app.openings;
+        bench.button(mouse::Button::Left, false);
+        assert_eq!(bench.app.openings, pasting + 1);
+        assert!(bench.app.desk().is_none(), "no photo was opened");
+
+        // A photo at the far end of the row does open.
+        let mut bench = with_photos(&folder, App::new(prefs(&folder)));
+        bench.point_at(1040.0, 440.0);
+        bench.settle();
+        bench.settle();
+        bench.click(350.0, 470.0);
+        assert!(bench.app.desk().is_some());
+    });
+}
+
+#[test]
+fn a_drag_that_starts_on_a_photo_draws_on_the_picture() {
+    with_globals(|| {
+        let folder = Folder::new("app-photo-drag");
+        let mut app = App::new(prefs(&folder));
+        app.show(Document::new(blank(1160, 560), 1.0));
+        let mut bench = with_photos(&folder, app);
+        bench.tool(Tool::Rectangle);
+        bench.drag(&[(1040.0, 440.0), (1000.0, 400.0), (800.0, 250.0)]);
+        let Shape::Rectangle(area) = bench.objects()[0].shape else {
+            panic!("a rectangle");
+        };
+        assert_eq!(area.size(), Size::new(240.0, 190.0));
+        assert!(bench.app.opening.is_none());
+        bench.named(Named::Escape);
+        bench.command("z");
+        bench.click(1040.0, 440.0);
+        let shown = bench.app.desk().unwrap().editor.document().frame();
+        assert_eq!(shown, Frame::new(0, 0, 300, 180), "a click still opens it");
+    });
+}

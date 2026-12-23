@@ -127,6 +127,22 @@ mod tests {
         }
     }
 
+    /// Every Colony program says "vous". And no dash longer than a hyphen, in
+    /// any language.
+    #[test]
+    fn the_tone_and_the_signs_are_the_ones_of_colony() {
+        for (key, french) in fr::STRINGS {
+            let familiar = french
+                .to_lowercase()
+                .split(|letter: char| !letter.is_alphabetic())
+                .any(|word| ["tu", "te", "toi", "ton", "ta", "tes"].contains(&word));
+            assert!(!familiar, "{key}: {french}");
+        }
+        for (key, words) in en::STRINGS.iter().chain(fr::STRINGS) {
+            assert!(!words.contains(['\u{2013}', '\u{2014}']), "{key}: {words}");
+        }
+    }
+
     /// The shared labels are not copied into these tables, yet they must
     /// still resolve through `t_in`, in the requested locale.
     #[test]

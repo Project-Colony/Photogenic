@@ -1,0 +1,425 @@
+use super::*;
+use crate::engine::document::arrow::Arrow;
+use crate::engine::document::object::{Ink, Mask, Text, Thickness};
+use crate::engine::geometry::between;
+use crate::engine::save;
+use iced::Point;
+use image::Rgba;
+
+const WHITE: Ink = Ink {
+    colour: Colour::WHITE,
+    thickness: Thickness::Medium,
+};
+const RED: Ink = Ink {
+    colour: Colour([224, 85, 85]),
+    thickness: Thickness::Thick,
+};
+
+/// No two neighbours have the same colour, so any shift or blur shows.
+fn picture(width: u32, height: u32) -> RgbaImage {
+    RgbaImage::from_fn(width, height, |x, y| {
+        Rgba([(x * 7) as u8, (y * 5) as u8, (x ^ y) as u8, 255])
+    })
+}
+
+fn document(picture: RgbaImage) -> Document {
+    text::load_fonts();
+    Document::new(Arc::new(picture), 1.0)
+}
+
+fn mask(area: (f32, f32, f32, f32), seed: u64) -> Shape {
+    Shape::Mask(Mask {
+        area: between(Point::new(area.0, area.1), Point::new(area.2, area.3)),
+        seed,
+    })
+}
+
+fn text(at: (f32, f32), content: &str) -> Shape {
+    Shape::Text(Text {
+        at: Point::new(at.0, at.1),
+        content: content.to_string(),
+        font: text::annotation_font(),
+    })
+}
+
+/// One object of each kind, some of them over a mask, over a tile border and
+/// over the edge of the picture.
+fn everything(document: &mut Document) {
+    document.add(mask((40.0, 40.0, 180.0, 90.0), 1), WHITE);
+    document.add(mask((170.4, 60.7, 300.2, 130.0), 2), WHITE);
+    document.add(mask((0.0, 380.0, 90.0, 400.0), 3), WHITE);
+    let arrow = Arrow {
+        from: Point::new(100.0, 60.0),
+        bend: Point::new(300.0, 80.0),
+        to: Point::new(330.0, 300.0),
+    };
+    document.add(Shape::Arrow(arrow), WHITE);
+    let area = between(Point::new(-10.0, 200.0), Point::new(280.0, 390.0));
+    document.add(Shape::Rectangle(area), RED);
+    document.add(text((60.0, 50.0), "Été 🌻\nsur le masque"), RED);
+    document.add(Shape::Number(Point::new(256.0, 256.0)), RED);
+}
+
+/// What the masks of [`everything`] and the crop of the test hide.
+fn is_hidden(x: u32, y: u32, crop: Option<Frame>) -> bool {
+    [
+        Frame::new(40, 40, 140, 50),
+        Frame::new(170, 60, 131, 70),
+        Frame::new(0, 380, 90, 20),
+    ]
+    .iter()
+    .any(|frame| frame.contains(x, y))
+        || crop.is_some_and(|crop| !crop.contains(x, y))
+}
+
+/// The promise of the program: what is masked or cropped is nowhere. Two
+/// captures that differ only there give the same bytes, in the file, in the
+/// small photos and on the screen.
+#[test]
+fn a_hidden_pixel_changes_nothing_anywhere() {
+    for crop in [None, Some(Frame::new(30, 35, 250, 270))] {
+        let secrets = [0_u8, 255, 97].map(|secret| {
+            let mut picture = picture(400, 400);
+            for (x, y, pixel) in picture.enumerate_pixels_mut() {
+                if is_hidden(x, y, crop) {
+                    *pixel = Rgba([secret, secret.wrapping_mul(3), !secret, 255 - secret / 2]);
+                }
+            }
+            let mut document = document(picture);
+            everything(&mut document);
+            document.set_crop(crop);
+
+            let finished = flatten(&document);
+            let small = image::imageops::thumbnail(&finished, 60, 60);
+            // Without a crop, the window shows nothing else than the file.
+            let shown = [1.0, 0.3].map(|zoom| {
+                let mut canvas = Canvas::default();
+                canvas.update(&document, document.visible(), zoom);
+                crop.is_none().then(|| pixels_of(&canvas))
+            });
+            (save::png(&finished).unwrap(), small, shown)
+        });
+        assert!(secrets[0] == secrets[1] && secrets[1] == secrets[2]);
+    }
+}
+
+fn pixels_of(canvas: &Canvas) -> Vec<Vec<u8>> {
+    canvas
+        .tiles()
+        .map(|tile| match &tile.handle {
+            Handle::Rgba { pixels, .. } => pixels.to_vec(),
+            other => panic!("{other:?}"),
+        })
+        .collect()
+}
+
+/// Puts the tiles of a canvas back together.
+fn assembled(canvas: &Canvas, size: (u32, u32)) -> RgbaImage {
+    let mut whole = RgbaImage::new(size.0, size.1);
+    for tile in canvas.tiles() {
+        let Handle::Rgba {
+            width,
+            height,
+            pixels,
+            ..
+        } = &tile.handle
+        else {
+            panic!("a tile is made of pixels");
+        };
+        let tile_picture = RgbaImage::from_raw(*width, *height, pixels.to_vec()).unwrap();
+        image::imageops::replace(
+            &mut whole,
+            &tile_picture,
+            tile.frame.x.into(),
+            tile.frame.y.into(),
+        );
+    }
+    whole
+}
+
+#[test]
+fn the_file_and_the_window_have_the_same_pixels() {
+    let mut document = document(picture(700, 520));
+    everything(&mut document);
+    let mut canvas = Canvas::default();
+    canvas.update(&document, document.frame(), 1.0);
+    assert!(assembled(&canvas, (700, 520)) == flatten(&document));
+}
+
+#[test]
+fn a_picture_without_objects_is_not_touched() {
+    let transparent = RgbaImage::from_fn(300, 300, |x, y| {
+        Rgba([x as u8, y as u8, 200, (x + y) as u8])
+    });
+    let mut document = document(transparent.clone());
+    assert!(flatten(&document) == transparent);
+
+    let frame = Frame::new(17, 33, 101, 60);
+    document.set_crop(Some(frame));
+    let cropped = image::imageops::crop_imm(&transparent, 17, 33, 101, 60).to_image();
+    assert!(flatten(&document) == cropped);
+}
+
+/// The tiles kept from one frame to the next must be the ones that a new
+/// canvas would paint.
+#[test]
+fn a_change_paints_again_every_tile_it_touches_and_no_other() {
+    let mut document = document(picture(1000, 600));
+    let mut canvas = Canvas::default();
+    canvas.update(&document, document.frame(), 1.0);
+    let id_of =
+        |canvas: &Canvas| -> Vec<_> { canvas.tiles().map(|tile| tile.handle.id()).collect() };
+    let changed = |canvas: &mut Canvas, document: &Document| {
+        let before = id_of(canvas);
+        canvas.update(document, document.frame(), 1.0);
+        let mut new = Canvas::default();
+        new.update(document, document.frame(), 1.0);
+        assert!(pixels_of(canvas) == pixels_of(&new), "an old tile was kept");
+        let after = id_of(canvas);
+        after.iter().filter(|id| !before.contains(id)).count()
+    };
+
+    assert_eq!(changed(&mut canvas, &document), 0);
+    let badge = document.add(Shape::Number(Point::new(100.0, 100.0)), WHITE);
+    assert_eq!(changed(&mut canvas, &document), 1);
+    let second = document.add(Shape::Number(Point::new(900.0, 100.0)), WHITE);
+    assert_eq!(changed(&mut canvas, &document), 1);
+    document.remove(badge);
+    assert_eq!(
+        changed(&mut canvas, &document),
+        2,
+        "the other badge is now 1"
+    );
+
+    // Two masks side by side: hiding more changes the tints of the first.
+    document.add(mask((300.0, 300.0, 340.0, 340.0), 4), WHITE);
+    assert_eq!(changed(&mut canvas, &document), 1);
+    document.add(mask((340.0, 300.0, 700.0, 340.0), 5), WHITE);
+    assert_eq!(changed(&mut canvas, &document), 2);
+
+    let object = document.object_mut(second).unwrap();
+    *object = object.moved(iced::Vector::new(-400.0, 330.0));
+    assert!(
+        changed(&mut canvas, &document) >= 2,
+        "where it was and where it is"
+    );
+    document.set_crop(Some(Frame::new(0, 0, 320, 600)));
+    changed(&mut canvas, &document);
+}
+
+#[test]
+fn only_what_is_shown_is_painted() {
+    let document = document(picture(2000, 3000));
+    let mut canvas = Canvas::default();
+    canvas.update(&document, Frame::new(300, 300, 100, 100), 1.0);
+    assert_eq!(canvas.tiles().count(), 1);
+    canvas.update(&document, Frame::new(500, 500, 100, 100), 1.0);
+    assert_eq!(canvas.tiles().count(), 4);
+    // Far away: larger tiles, and few of them.
+    canvas.update(&document, document.frame(), 0.2);
+    assert_eq!(canvas.reduction, 4);
+    assert_eq!(canvas.tiles().count(), 6);
+    canvas.update(&document, Frame::default(), 1.0);
+    assert_eq!(canvas.tiles().count(), 0);
+}
+
+#[test]
+fn a_reduced_tile_is_the_average_of_the_pixels() {
+    let frame = Frame::new(0, 0, 3, 2);
+    let pixels = [
+        [10, 0, 0, 255],
+        [30, 0, 0, 255],
+        [7, 8, 9, 255],
+        [20, 0, 0, 255],
+        [255, 255, 255, 0],
+        [7, 8, 9, 255],
+    ]
+    .concat();
+    let (width, height, reduced) = reduce(pixels, frame, 2);
+    assert_eq!((width, height), (2, 1));
+    assert_eq!(reduced, [[20, 0, 0, 191], [7, 8, 9, 255]].concat());
+}
+
+/// iced would put the text above the rectangle and the arrow below the mask.
+#[test]
+fn the_last_object_drawn_is_above_the_others() {
+    let area = between(Point::new(20.0, 20.0), Point::new(180.0, 80.0));
+    let line = Shape::Arrow(Arrow::straight(
+        Point::new(10.0, 50.0),
+        Point::new(190.0, 50.0),
+    ));
+    let on_the_line = |shapes: [(Shape, Ink); 2]| {
+        let mut document = document(RgbaImage::from_pixel(200, 100, Rgba([0, 0, 0, 255])));
+        for (shape, ink) in shapes {
+            document.add(shape, ink);
+        }
+        flatten(&document).get_pixel(100, 50).0
+    };
+    let hidden = Shape::Mask(Mask { area, seed: 1 });
+
+    let above = on_the_line([(hidden.clone(), WHITE), (line.clone(), WHITE)]);
+    assert_eq!(above, [255; 4]);
+    let below = on_the_line([(line.clone(), WHITE), (hidden, WHITE)]);
+    assert!(below[0] < 20, "the mask covers the arrow: {below:?}");
+
+    let block = || text((60.0, 20.0), "█████");
+    let red = [224, 85, 85, 255];
+    let thick = Ink {
+        thickness: Thickness::Thick,
+        ..WHITE
+    };
+    assert_eq!(on_the_line([(block(), thick), (line.clone(), RED)]), red);
+    assert_eq!(on_the_line([(line, RED), (block(), thick)]), [255; 4]);
+}
+
+/// White on a white page: without its edge, nobody would see what was drawn.
+#[test]
+fn a_shape_has_a_dark_edge_only_where_its_colour_would_be_lost() {
+    let shapes = || {
+        let area = between(Point::new(40.0, 40.0), Point::new(260.0, 260.0));
+        let ends = (Point::new(300.0, 60.0), Point::new(480.0, 240.0));
+        [
+            Shape::Rectangle(area),
+            Shape::Arrow(Arrow::straight(ends.0, ends.1)),
+            Shape::Number(Point::new(400.0, 300.0)),
+            text((60.0, 300.0), "Texte"),
+        ]
+    };
+    for shape in shapes() {
+        let on = |ground: u8| {
+            let ground = Rgba([ground, ground, ground, 255]);
+            let mut document = document(RgbaImage::from_pixel(520, 400, ground));
+            document.add(shape.clone(), WHITE);
+            flatten(&document)
+        };
+        let darkest = on(255).pixels().map(|pixel| pixel[0]).min().unwrap();
+        // A digit is dark anyway, and has its own contrast.
+        assert!(darkest < 150, "{shape:?} is lost on white: {darkest}");
+        assert!(
+            on(60).pixels().all(|pixel| pixel[0] >= 60) || matches!(shape, Shape::Number(_)),
+            "{shape:?} needs no edge on a dark ground"
+        );
+    }
+}
+
+/// Where two shapes cross, the lower one counts as the ground.
+#[test]
+fn a_white_shape_shows_on_a_white_one() {
+    let mut document = document(RgbaImage::from_pixel(200, 200, Rgba([0, 0, 0, 255])));
+    document.add(
+        Shape::Number(Point::new(100.0, 100.0)),
+        Ink {
+            thickness: Thickness::Thick,
+            ..WHITE
+        },
+    );
+    let area = between(Point::new(90.0, 118.0), Point::new(190.0, 180.0));
+    document.add(Shape::Rectangle(area), WHITE);
+    let finished = flatten(&document);
+    let edge = (121..124)
+        .map(|y| finished.get_pixel(108, y)[0])
+        .min()
+        .unwrap();
+    assert!(edge < 200, "the line is lost on the badge: {edge}");
+}
+
+/// Letters with several accents go above their line, and under it.
+#[test]
+fn a_tall_letter_is_whole_on_the_border_of_two_tiles() {
+    let drawn_at = |y: f32| {
+        let mut document = document(RgbaImage::from_pixel(300, 400, Rgba([60, 60, 60, 255])));
+        document.add(
+            text((40.0, y), "A\u{301}\u{302}\u{303}\u{308} g\u{323}\u{331}"),
+            WHITE,
+        );
+        let finished = flatten(&document);
+        image::imageops::crop_imm(&finished, 0, y as u32 - 60, 300, 140).to_image()
+    };
+    assert!(drawn_at(257.0) == drawn_at(120.0));
+}
+
+#[test]
+fn an_emoji_keeps_its_colours_where_the_system_has_one() {
+    let mut document = document(RgbaImage::from_pixel(100, 60, Rgba([0, 0, 0, 255])));
+    document.add(text((10.0, 10.0), "🌻"), WHITE);
+    let picture = flatten(&document);
+    let drawn = picture.pixels().filter(|pixel| pixel[0] > 60).count();
+    let coloured = picture
+        .pixels()
+        .filter(|pixel| pixel[0].abs_diff(pixel[2]) > 60)
+        .count();
+    let scene = Scene::new(&document, &Scene::default());
+    let Marks::Drawing(drawing) = &*scene.items[0].marks else {
+        panic!("a text is made of letters");
+    };
+    if drawing
+        .glyphs
+        .iter()
+        .any(|glyph| matches!(glyph.ink, text::GlyphInk::Coloured(_)))
+    {
+        assert!(coloured > 50, "{coloured} coloured pixels out of {drawn}");
+    }
+}
+
+/// `PHOTOGENIC_PICTURES=folder`: a picture to look at, close to the mock-up,
+/// and the time it takes to follow a hand.
+#[test]
+#[ignore = "writes pictures"]
+fn pictures() {
+    let folder = std::path::PathBuf::from(std::env::var_os("PHOTOGENIC_PICTURES").unwrap());
+    let sky = RgbaImage::from_fn(1920, 1080, |x, y| {
+        let part = y as f32 / 1080.0;
+        let mix = |from: f32, to: f32| (from + (to - from) * part) as u8;
+        let letters = (150..160).contains(&(y % 40)) || (300..500).contains(&x) && y % 9 < 4;
+        if letters {
+            Rgba([20, 20, 30, 255])
+        } else {
+            Rgba([mix(32.0, 243.0), mix(48.0, 199.0), mix(79.0, 138.0), 255])
+        }
+    });
+    let mut document = document(sky);
+    document.add(mask((281.0, 215.0, 598.0, 294.0), 5), WHITE);
+    let green = Ink {
+        colour: Colour([0x21, 0xa0, 0x4d]),
+        thickness: Thickness::Thick,
+    };
+    document.add(Shape::Number(Point::new(877.0, 265.0)), green);
+    let curve = Arrow {
+        from: Point::new(927.0, 278.0),
+        bend: Point::new(1076.0, 298.0),
+        to: Point::new(1185.0, 404.0),
+    };
+    document.add(Shape::Arrow(curve), RED);
+    for (index, thickness) in Thickness::ALL.into_iter().enumerate() {
+        let y = 500.0 + index as f32 * 120.0;
+        let ink = Ink { thickness, ..WHITE };
+        document.add(text((100.0, y), "Été à Liège, œuvre 🌻\nligne 2"), ink);
+        let area = between(Point::new(700.0, y), Point::new(900.0, y + 80.0));
+        document.add(Shape::Rectangle(area), Ink { thickness, ..RED });
+        document.add(Shape::Number(Point::new(960.0, y + 40.0)), ink);
+        let line = Arrow::straight(Point::new(1020.0, y + 70.0), Point::new(1300.0, y));
+        document.add(Shape::Arrow(line), ink);
+    }
+
+    let start = std::time::Instant::now();
+    let finished = flatten(&document);
+    println!("flatten: {:?}", start.elapsed());
+    let start = std::time::Instant::now();
+    let png = save::png(&finished).unwrap();
+    println!("png: {:?}, {} bytes", start.elapsed(), png.len());
+    save::write_new(&folder.join("everything.png"), &png).unwrap();
+
+    let mut canvas = Canvas::default();
+    let start = std::time::Instant::now();
+    canvas.update(&document, document.frame(), 1.0);
+    println!("first tiles: {:?}", start.elapsed());
+    let arrow = document.add(Shape::Arrow(curve), WHITE);
+    let start = std::time::Instant::now();
+    for step in 0..100 {
+        let object = document.object_mut(arrow).unwrap();
+        let to = Point::new(300.0 + step as f32 * 10.0, 900.0 - step as f32 * 5.0);
+        object.shape = Shape::Arrow(curve.with_ends(Point::new(100.0, 100.0), to));
+        canvas.update(&document, document.frame(), 1.0);
+    }
+    println!("one move of a long arrow: {:?}", start.elapsed() / 100);
+}
