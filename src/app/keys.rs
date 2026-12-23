@@ -118,7 +118,7 @@ pub fn action(press: &Press, is_typing: bool) -> Option<Action> {
     if is_typing || press.is_repeated {
         return None;
     }
-    if let Some(digit) = digit(press.physical)
+    if let Some(digit) = digit(press)
         && let Some(tool) = digit.checked_sub(1).and_then(|index| Tool::ALL.get(index))
     {
         return Some(Action::Tool(*tool));
@@ -141,7 +141,7 @@ pub fn action(press: &Press, is_typing: bool) -> Option<Action> {
 }
 
 fn with_command(press: &Press, shift: bool) -> Option<Action> {
-    match digit(press.physical) {
+    match digit(press) {
         Some(0) => return Some(Action::Fit),
         Some(1) => return Some(Action::RealSize),
         _ => {}
@@ -181,11 +181,12 @@ fn with_command(press: &Press, shift: bool) -> Option<Action> {
 /// digits with Shift only.
 pub fn typed_digit(press: &Press) -> Option<usize> {
     let has_command = press.modifiers.command() || press.modifiers.alt() || press.modifiers.logo();
-    digit(press.physical).filter(|_| !has_command)
+    digit(press).filter(|_| !has_command)
 }
 
-fn digit(physical: Physical) -> Option<usize> {
-    let Physical::Code(code) = physical else {
+fn digit(press: &Press) -> Option<usize> {
+    // Without NumLock, 8 on the numeric keypad is an arrow.
+    let (Physical::Code(code), Key::Character(_)) = (press.physical, &press.key) else {
         return None;
     };
     [
@@ -245,6 +246,14 @@ mod tests {
         let command = letter("&", Code::Digit1, Modifiers::COMMAND);
         assert_eq!(typed_digit(&command), None);
         assert_eq!(typed_digit(&letter("a", Code::KeyQ, none)), None);
+
+        // The numeric keypad without NumLock.
+        let up = press(Key::Named(Named::ArrowUp), Code::Numpad8, none);
+        assert_eq!(typed_digit(&up), None);
+        assert!(matches!(action(&up, false), Some(Action::Step(_))));
+        let command = Modifiers::COMMAND;
+        let insert = press(Key::Named(Named::Insert), Code::Numpad0, command);
+        assert_eq!(action(&insert, false), None);
     }
 
     #[test]
