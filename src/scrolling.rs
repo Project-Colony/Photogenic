@@ -16,6 +16,7 @@ use crate::engine::scroll::{Step, Strip};
 use crate::i18n::{t, t_with};
 use crate::layer::{Corners, Layers, Marks, Place, Seen, Spec, Sticker, Touch};
 use crate::screens::places::Places;
+use crate::trace;
 use crate::ui::Look;
 use iced::{Point, Rectangle, Size, Vector};
 use image::RgbaImage;
@@ -419,6 +420,8 @@ fn follow(
     let mut shown = None;
     let mut problem = None;
     let mut is_full = false;
+    let mut count = 1;
+    trace::mark("the page is followed");
     while wish == Wish::GoOn {
         let now = (word, strip.size(), strip.gaps());
         let has_sizes = |overlay: &&mut Overlay| overlay.sizes.iter().all(Option::is_some);
@@ -430,7 +433,10 @@ fn follow(
         }
         let next = Instant::now() + PACE;
         let step = match live.next() {
-            Ok(picture) => strip.push(picture),
+            Ok(picture) => {
+                count += 1;
+                strip.push(picture)
+            }
             Err(error) => {
                 problem = Some(error);
                 break;
@@ -451,6 +457,7 @@ fn follow(
         }
         wish = wait(next, &mut overlay);
     }
+    trace::mark(&format!("it was seen {count} times"));
     if wish == Wish::Cancel {
         return Ok(None);
     }

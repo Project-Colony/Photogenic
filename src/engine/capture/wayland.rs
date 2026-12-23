@@ -2,6 +2,7 @@
 
 use super::CaptureError;
 use crate::engine::geometry::Frame;
+use crate::shared_memory::unnamed_file;
 use crate::trace;
 use iced::{Point, Rectangle, Size};
 use image::metadata::Orientation;
@@ -9,9 +10,12 @@ use image::{DynamicImage, RgbaImage};
 use libwayshot::output::{OutputInfo, SingleOutputInfo};
 use libwayshot::reexport::Transform;
 use libwayshot::{Error, WayshotConnection, WayshotTarget};
+use std::fs::File;
+use std::os::unix::fs::FileExt;
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
+use wayland_client::protocol::wl_shm::Format;
 
 /// libwayshot waits for the compositor without a limit, and the compositor can
 /// be stuck. A screen takes about 40 ms.
@@ -336,20 +340,56 @@ fn look_again(
     let output = outputs
         .find(|output| output.name == screen)
         .ok_or(Error::NoOutputs)?;
-    let source = SingleOutputInfo::new(output.wl_output.clone());
+    let size = output.physical_size;
+    // The same memory for all of them.
+    let memory = unnamed_file(u64::from(size.width) * u64::from(size.height) * 4)?;
     while asked.recv().is_ok() {
-        let picture = connection.screenshot_single_output(&source, false)?;
-        let part = picture.crop_imm(frame.x, frame.y, frame.width, frame.height);
-        let mut part = part.into_rgba8();
-        for pixel in part.as_chunks_mut::<4>().0 {
-            pixel[3] = 255;
+        let (format, _guard) =
+            connection.capture_output_frame_shm_fd(&output.wl_output, 0, &memory, None)?;
+        if format.size.width < frame.right() || format.size.height < frame.bottom() {
+            // The screen has another size now.
+            return Err(Error::NoOutputs);
         }
-        if part.dimensions() != (frame.width, frame.height) || sender.send(Ok(part)).is_err() {
-            // The screen has another size now, or nobody looks any more.
+        let picture = read_part(&memory, format.format, format.stride, frame)?;
+        if sender.send(Ok(picture)).is_err() {
+            // Nobody looks any more.
             break;
         }
     }
     Ok(())
+}
+
+/// A part of a screen, out of the memory where the desktop has written all of it.
+fn read_part(memory: &File, format: Format, stride: u32, frame: Frame) -> Result<RgbaImage, Error> {
+    let row_bytes = frame.width as usize * 4;
+    let mut pixels = vec![0; row_bytes * frame.height as usize];
+    for (y, row) in (frame.y..).zip(pixels.chunks_exact_mut(row_bytes)) {
+        let start = u64::from(y) * u64::from(stride) + u64::from(frame.x) * 4;
+        memory.read_exact_at(row, start)?;
+    }
+    let pixels_of = pixels.as_chunks_mut::<4>().0;
+    match format {
+        Format::Xrgb8888 | Format::Argb8888 => {
+            for pixel in pixels_of {
+                *pixel = [pixel[2], pixel[1], pixel[0], 255];
+            }
+        }
+        Format::Xbgr8888 | Format::Abgr8888 => {
+            for pixel in pixels_of {
+                pixel[3] = 255;
+            }
+        }
+        // Ten bits for each colour, on some screens.
+        Format::Xbgr2101010 | Format::Abgr2101010 => {
+            for pixel in pixels_of {
+                let all = u32::from_le_bytes(*pixel);
+                let channel = |start: u32| (all >> (start + 2)) as u8;
+                *pixel = [channel(0), channel(10), channel(20), 255];
+            }
+        }
+        _ => return Err(Error::NoSupportedBufferFormat),
+    }
+    Ok(RgbaImage::from_raw(frame.width, frame.height, pixels).expect("whole rows"))
 }
 
 fn capture_error(error: Error) -> CaptureError {

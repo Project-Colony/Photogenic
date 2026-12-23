@@ -48,8 +48,10 @@ impl PartialEq for Sticker {
     }
 }
 
-/// How dark the line around the corners is.
+/// How dark the line around the corners is, on a frozen screen that is dark around
+/// them, and over a desktop that can be white.
 const HALO: u32 = 56;
+const HALO_OVER_ANYTHING: u32 = 170;
 
 /// A filled part of the sheet: columns, rows, brightness and cover.
 struct Bar {
@@ -60,7 +62,7 @@ struct Bar {
 }
 
 impl Corners {
-    fn bars(&self) -> Vec<Bar> {
+    fn bars(&self, halo: u32) -> Vec<Bar> {
         let Rectangle {
             x,
             y,
@@ -73,7 +75,7 @@ impl Corners {
         let arm = self.arm.min(width / 2.5).min(height / 2.5);
         let mut bars = Vec::new();
         // The halo of all of them first: it must not lie on a line.
-        for (white, extra, cover) in [(false, 1.0, HALO), (true, 0.0, 255)] {
+        for (white, extra, cover) in [(false, 1.0, halo), (true, 0.0, 255)] {
             let half = self.width / 2.0 + extra;
             for (x, right) in [(x, 1.0), (x + width, -1.0)] {
                 for (y, down) in [(y, 1.0), (y + height, -1.0)] {
@@ -121,7 +123,7 @@ pub fn changed(a: &Marks, b: &Marks, height: u32) -> Range<u32> {
     }
     if a.corners != b.corners {
         for corners in [&a.corners, &b.corners].into_iter().flatten() {
-            let bars = corners.bars().into_iter().map(|bar| bar.rows);
+            let bars = corners.bars(HALO).into_iter().map(|bar| bar.rows);
             rows = bars.fold(rows, join);
         }
     }
@@ -137,11 +139,12 @@ pub fn changed(a: &Marks, b: &Marks, height: u32) -> Range<u32> {
 /// The pixels of `rows`, as blue, green, red and alpha, the colours multiplied
 /// by alpha: what every Wayland desktop reads.
 pub fn paint(ground: Option<&RgbaImage>, width: u32, marks: &Marks, rows: Range<u32>) -> Vec<u8> {
-    let bars = marks
-        .corners
-        .as_ref()
-        .map(Corners::bars)
-        .unwrap_or_default();
+    let halo = match ground {
+        Some(_) => HALO,
+        None => HALO_OVER_ANYTHING,
+    };
+    let bars = marks.corners.as_ref();
+    let bars = bars.map_or_else(Vec::new, |corners| corners.bars(halo));
     let row_bytes = width as usize * 4;
     let mut painted = vec![0; row_bytes * rows.len()];
     for (y, row) in rows.zip(painted.chunks_exact_mut(row_bytes)) {

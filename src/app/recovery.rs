@@ -11,6 +11,10 @@ use std::time::Duration;
 
 /// A hand that draws changes the picture at each move: this waits for it.
 const PAUSE: Duration = Duration::from_millis(800);
+/// Writing one of 100 million pixels takes seconds: this many of them add a second
+/// to the pause, beyond the first `USUAL` ones.
+const A_SECOND: u64 = 1_000_000;
+const USUAL: u64 = 40_000_000;
 
 /// What is written of the picture on the table.
 #[derive(Default)]
@@ -40,8 +44,15 @@ impl App {
         if recovery.is_busy || recovery.written.as_ref().is_some_and(is_written) {
             return Task::none();
         }
+        let frame = document.frame();
         self.recovery.is_busy = true;
-        let pause = if cfg!(test) { Duration::ZERO } else { PAUSE };
+        let pixels = u64::from(frame.width) * u64::from(frame.height);
+        let more = Duration::from_secs(pixels.saturating_sub(USUAL) / A_SECOND);
+        let pause = if cfg!(test) {
+            Duration::ZERO
+        } else {
+            PAUSE + more
+        };
         let wait = background::run(move || std::thread::sleep(pause));
         Task::perform(wait, |_| Message::KeepWork)
     }

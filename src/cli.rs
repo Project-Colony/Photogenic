@@ -364,6 +364,14 @@ mod tests {
                 },
             ),
             (
+                &["scroll", "--copy", "--delay", "3"],
+                Request {
+                    delay: Some(Duration::from_secs(3)),
+                    ending: straight(true, Place::Folder),
+                    ..Request::new(What::Scroll)
+                },
+            ),
+            (
                 &["screen", "--delay=60", "--json"],
                 Request {
                     delay: Some(Duration::from_secs(60)),
@@ -421,6 +429,7 @@ mod tests {
                 (&["screen", "--stdout", "--output", "a"], "--output"),
                 (&["screen", "--alone"], "--alone"),
                 (&["window", "--transparent"], "--transparent"),
+                (&["scroll", "--cursor", "--copy"], "--cursor"),
             ] {
                 let Cli::Wrong(sentence) = read(args) else {
                     panic!("{args:?} was accepted");

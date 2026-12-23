@@ -719,3 +719,51 @@ fn pictures() {
         document.remove(zone);
     }
 }
+
+/// What the longest picture costs, to read in a release build.
+#[test]
+#[ignore = "prints times and memory"]
+fn the_longest_picture() {
+    let peak = || {
+        let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+        let line = status.lines().find(|line| line.starts_with("VmHWM"));
+        line.map_or(String::new(), |line| line[6..].trim().to_string())
+    };
+    let timed = |name: &str, work: &mut dyn FnMut()| {
+        let start = std::time::Instant::now();
+        work();
+        println!("{name}: {:?}, {} at most", start.elapsed(), peak());
+    };
+    let mut document = document(picture(2560, 40_000));
+    document.add(area((300.0, 900.0), (900.0, 1300.0), Kind::Outline), RED);
+    let whole = document.frame();
+    let window = Frame::new(0, 0, 2560, 1440);
+    let (mut canvas, mut small) = (Canvas::default(), Canvas::default());
+    timed("the window", &mut || canvas.update(&document, window, 1.0));
+    timed("the small view", &mut || {
+        small.update(&document, whole, 0.02)
+    });
+    document.add(number(500.0, 1000.0), RED);
+    timed("the window again", &mut || {
+        canvas.update(&document, window, 1.0)
+    });
+    timed("the small view again", &mut || {
+        small.update(&document, whole, 0.02)
+    });
+    timed("a band that closes", &mut || {
+        document.begin();
+        for row in 600..620 {
+            document.restart();
+            document.cut_out(Axis::Rows, 500..row);
+            canvas.update(&document, window, 1.0);
+        }
+    });
+    let mut finished = RgbaImage::new(1, 1);
+    timed("flatten", &mut || finished = flatten(&document));
+    timed("the file", &mut || drop(save::png(&finished).unwrap()));
+    finished = RgbaImage::new(1, 1);
+    timed("the work in progress", &mut || {
+        drop(negative::to_bytes(&negative::seal(&document)).unwrap());
+    });
+    drop(finished);
+}

@@ -28,6 +28,8 @@ mod screens;
     allow(dead_code, reason = "no region can be chosen there")
 )]
 mod scrolling;
+#[cfg(target_os = "linux")]
+mod shared_memory;
 mod shortcuts;
 mod trace;
 mod trouble;

@@ -181,6 +181,38 @@ fn a_side_bar_is_there_once_beside_the_start() {
     assert_same(strip, &wanted);
 }
 
+/// It moves a little when the page moves a lot.
+#[test]
+fn a_scroll_bar_is_not_cut_in_pieces() {
+    let page = page_of(WIDTH, 1200, 24);
+    let track = Rgba([225, 225, 225, 255]);
+    let bar = |height: u32, top: u32| {
+        RgbaImage::from_fn(9, height, |_, y| {
+            let is_thumb = (top..top + 40).contains(&y);
+            if is_thumb {
+                Rgba([130, 130, 130, 255])
+            } else {
+                track
+            }
+        })
+    };
+    let screen = |top: u32| {
+        let mut screen = seen(&page, top);
+        replace(
+            &mut screen,
+            &bar(SCREEN, top * 180 / 980),
+            i64::from(WIDTH) - 9,
+            0,
+        );
+        screen
+    };
+    let strip = scrolled((0..=16).map(|step| step * 50), screen);
+    let mut wanted = part(&page, 0, 800 + SCREEN);
+    let once = bar(800 + SCREEN, 800 * 180 / 980);
+    replace(&mut wanted, &once, i64::from(WIDTH) - 9, 0);
+    assert_same(strip, &wanted);
+}
+
 #[test]
 fn a_blank_part_and_a_plain_photo_are_not_lost() {
     let mut page = page_of(WIDTH, 1400, 5);
@@ -338,6 +370,46 @@ fn a_part_that_looks_like_another_is_not_taken_for_it() {
     assert_eq!(strip.gaps(), 1);
 }
 
+/// A side bar full of words beside a page with few: it does not say that the page
+/// has not moved.
+#[test]
+fn a_jump_beside_a_side_bar_is_a_jump() {
+    let mut page = page_of(WIDTH, 2400, 22);
+    // Two circles for each screen, and nothing else.
+    for (x, y) in (0..WIDTH).flat_map(|x| (0..2400).map(move |y| (x, y))) {
+        let (dx, dy) = (x as f32 - 160.0, (y % 130) as f32 - 60.0);
+        let radius = 20.0 + (y / 130 * 7 % 30) as f32;
+        let ink = if dx.hypot(dy) < radius { 90 } else { 230 };
+        page.put_pixel(x, y, Rgba([ink, ink, 200, 255]));
+    }
+    let mut strip = Strip::new(beside_a_bar(&page, 0));
+    for top in [30, 70, 110] {
+        assert_eq!(strip.push(beside_a_bar(&page, top)), Step::Grew, "{top}");
+    }
+    for top in [700, 700, 1500] {
+        assert_eq!(strip.push(beside_a_bar(&page, top)), Step::Lost, "{top}");
+    }
+    assert_eq!(strip.size().1, 110 + SCREEN);
+}
+
+/// It comes where there was an empty space, and fills most of the screen.
+#[test]
+fn a_large_picture_that_comes_late_is_not_a_jump() {
+    let page = page_of(WIDTH, 1200, 23);
+    let mut empty = page.clone();
+    let hole = RgbaImage::from_pixel(WIDTH, 500, Rgba([240, 240, 240, 255]));
+    replace(&mut empty, &hole, 0, 400);
+    let mut strip = Strip::new(between_bars(&empty, 100));
+    for top in [180, 250] {
+        strip.push(between_bars(&empty, top));
+    }
+    for _ in 0..4 {
+        assert_eq!(strip.push(between_bars(&page, 250)), Step::Still);
+    }
+    assert_eq!(strip.push(between_bars(&page, 330)), Step::Grew);
+    assert_eq!(strip.gaps(), 0);
+}
+
 #[test]
 fn a_page_can_go_across() {
     // Turned, the same page goes to the right.
@@ -425,6 +497,16 @@ fn the_small_view_has_the_shape_of_the_strip() {
     let light: u32 = small.pixels().map(|pixel| u32::from(pixel[0])).sum();
     let light = light / (65 * 130);
     assert!((150..245).contains(&light), "a page with words: {light}");
+
+    // Much longer, it shows its end.
+    let mut page = page_of(WIDTH, 6000, 15);
+    let red = RgbaImage::from_pixel(WIDTH, SCREEN, Rgba([200, 0, 0, 255]));
+    replace(&mut page, &red, 0, 6000 - i64::from(SCREEN) / 2);
+    let strip = scrolled((0..=57).map(|step| step * 100), |top| seen(&page, top));
+    assert_eq!(strip.size().1, 5700 + SCREEN);
+    let small = strip.small(100, 130);
+    assert_eq!(small.dimensions(), (40, 130));
+    assert_eq!(small.get_pixel(20, 129).0, [200, 0, 0, 255]);
 }
 
 /// Two lines in common are enough, and without any there is no answer rather
@@ -432,17 +514,47 @@ fn the_small_view_has_the_shape_of_the_strip() {
 #[test]
 fn a_movement_is_followed_as_far_as_it_can_be_and_never_wrongly() {
     let page_at = |page: &RgbaImage, top| super::page(between_bars(page, top), Way::Down);
-    let page = page_of(WIDTH, 1300, 3);
+    let (page, stays) = (page_of(WIDTH, 1300, 3), Stays::default());
     for by in (5..400).step_by(13) {
         for top in (0..850).step_by(97) {
             let (old, new) = (page_at(&page, top), page_at(&page, top + by));
             let by = by as isize;
-            for (motion, wanted) in [(between(&old, &new), by), (between(&new, &old), -by)] {
+            for (motion, wanted) in [
+                (between(&old, &new, &stays), by),
+                (between(&new, &old, &stays), -by),
+            ] {
                 let can_be_lost = by > 130;
                 let is_right =
                     motion == Motion::By(wanted) || can_be_lost && motion == Motion::Lost;
                 assert!(is_right, "{motion:?} for {wanted} at {top}");
             }
         }
+    }
+}
+
+/// Some desktops draw the pointer in what they show, also over an empty part.
+#[test]
+fn the_pointer_is_only_left_where_it_was_last() {
+    let mut page = page_of(WIDTH, 1300, 25);
+    let blank = RgbaImage::from_pixel(WIDTH, 90, Rgba([248, 248, 246, 255]));
+    replace(&mut page, &blank, 0, 500);
+    let pointer = RgbaImage::from_pixel(8, 14, Rgba([0, 0, 0, 255]));
+    let screen = |top: u32| {
+        let mut screen = between_bars(&page, top);
+        replace(&mut screen, &pointer, 130, 120);
+        screen
+    };
+    let picture = scrolled((0..=16).map(|step| step * 50), screen).finish();
+    let mut wanted = part(&page, 0, 800 + SCREEN);
+    replace(&mut wanted, &page_of(WIDTH, 36, 70), 0, 0);
+    replace(
+        &mut wanted,
+        &page_of(WIDTH, 20, 71),
+        0,
+        i64::from(800 + SCREEN - 20),
+    );
+    replace(&mut wanted, &pointer, 130, 800 + 120);
+    for (y, (is, meant)) in picture.rows().zip(wanted.rows()).enumerate() {
+        assert!(is.eq(meant), "row {y}");
     }
 }

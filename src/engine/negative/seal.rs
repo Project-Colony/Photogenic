@@ -30,11 +30,12 @@ pub struct Sealed {
 /// - What touches one of those goes with it, or it could end up on the wrong side
 ///   of it.
 pub fn seal(document: &Document) -> Sealed {
-    let finished = flatten(document);
     let sealed = lay(document);
-    let is_the_same =
-        sealed.document.objects().is_empty() || is_close(&flatten(&sealed.document), &finished);
-    if is_the_same {
+    if sealed.document.objects().is_empty() {
+        return sealed;
+    }
+    let finished = flatten(document);
+    if is_close(&flatten(&sealed.document), &finished) {
         return sealed;
     }
     // Better a photo that cannot be changed than one that is not the same.

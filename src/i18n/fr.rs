@@ -866,7 +866,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("shortcuts_capture", "Touches de capture"),
     (
         "shortcuts_capture_desc",
-        "Impr écran capture une zone. Avec Maj, la zone est copiée sans l’éditeur, avec Ctrl c’est tout l’écran, avec les deux le même endroit que la dernière fois.",
+        "Impr écran capture une zone. Avec Maj, la zone est copiée sans l’éditeur, avec Ctrl c’est tout l’écran, avec les deux le même endroit que la dernière fois. Avec Alt et Maj, une page que vous faites défiler est capturée en entier\u{a0}: les mêmes touches la terminent.",
     ),
     (
         "shortcuts_capture_window",

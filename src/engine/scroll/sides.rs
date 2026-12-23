@@ -6,13 +6,22 @@ use super::motion::Page;
 use std::collections::HashMap;
 use std::ops::Range;
 
-/// What each column of pixels has done so far.
-#[derive(Debug, Clone, Copy)]
+/// How many pixels of a column were not the expected ones so far.
+#[derive(Debug, Clone, Copy, Default)]
 struct Column {
-    /// It has never changed.
-    is_fixed: bool,
-    /// It is not a part of the page: moving with it, it would have changed.
-    stays_behind: bool,
+    /// If it stays on the screen.
+    as_a_bar: usize,
+    /// If it moves with the page.
+    as_the_page: usize,
+}
+
+impl Column {
+    /// A scroll bar has a part that moves too, but not much.
+    const LITTLE: usize = 2;
+
+    fn may_stay(self) -> bool {
+        self.as_a_bar * Self::LITTLE <= self.as_the_page
+    }
 }
 
 pub struct Sides(Vec<Column>);
@@ -24,27 +33,24 @@ const SAME: u8 = 2;
 impl Sides {
     /// For lines of so many bytes.
     pub fn new(stride: usize) -> Self {
-        let column = Column {
-            is_fixed: true,
-            stays_behind: false,
-        };
-        Self(vec![column; stride / 4])
+        Self(vec![Column::default(); stride / 4])
     }
 
-    /// Learns from two pictures, the page having moved by so many lines.
-    pub fn look(&mut self, old: &Page, new: &Page, by: isize) {
+    /// Learns from two pictures, the page having moved by so many lines. Only these
+    /// `lines` count: the words of a header are not in a side bar.
+    pub fn look(&mut self, old: &Page, new: &Page, by: isize, lines: Range<usize>) {
         let differ = |a: &[u8; 4], b: &[u8; 4]| a.iter().zip(b).any(|(a, b)| a.abs_diff(*b) > SAME);
-        for line in (0..new.lines()).step_by(STEP) {
+        for line in lines.clone().step_by(STEP) {
             let now = new.line(line).as_chunks::<4>().0;
             let before = old.line(line).as_chunks::<4>().0;
             for (column, (now, before)) in self.0.iter_mut().zip(now.iter().zip(before)) {
-                column.is_fixed &= !differ(now, before);
+                column.as_a_bar += usize::from(differ(now, before));
             }
             let moved = usize::try_from(line as isize + by).ok();
-            if let Some(moved) = moved.filter(|line| *line < old.lines()) {
+            if let Some(moved) = moved.filter(|line| lines.contains(line)) {
                 let moved = old.line(moved).as_chunks::<4>().0;
                 for (column, (now, moved)) in self.0.iter_mut().zip(now.iter().zip(moved)) {
-                    column.stays_behind |= differ(now, moved);
+                    column.as_the_page += usize::from(differ(now, moved));
                 }
             }
         }
@@ -53,8 +59,9 @@ impl Sides {
     /// The columns of the two bars, each from its side of the page.
     pub fn bars(&self) -> [Range<usize>; 2] {
         let width = |columns: &mut dyn Iterator<Item = &Column>| {
-            let fixed = columns.take_while(|column| column.is_fixed).enumerate();
-            let last = fixed.filter(|(_, column)| column.stays_behind).last();
+            // A blank column can be a part of either: the last sure one counts.
+            let stay = columns.take_while(|column| column.may_stay()).enumerate();
+            let last = stay.filter(|(_, column)| column.as_the_page > 0).last();
             last.map_or(0, |(index, _)| index + 1)
         };
         let count = self.0.len();

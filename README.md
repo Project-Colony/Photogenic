@@ -59,6 +59,7 @@ or pastes a picture and annotates it.
 | `photogenic window --alone` | the same window without what covers it, as it is at that moment |
 | `photogenic screen` | captures the screen that has the keyboard |
 | `photogenic again` | captures the same place as last time |
+| `photogenic scroll` | captures a page longer than the screen while you scroll it. The same command again ends it |
 | `photogenic picture.png` | opens a PNG, JPEG or WebP file. The file is not changed |
 | `grim - \| photogenic -` | opens the picture that another program sends |
 | `photogenic` | lays all your captures on a table, by day |
@@ -77,9 +78,35 @@ While you choose a region:
   editor then opens on the monitor where you let go.
 - `R` takes the place of the last capture. `W` takes the window under the pointer
   alone, and Shift+W keeps it transparent. `D` lets you choose again in 3 seconds, to
-  open a menu first.
+  open a menu first. `S` follows what you choose while you scroll it.
 
 ![Choosing a region: the loupe, the size and the rest of the screen in the dark](assets/screenshots/region.png)
+
+### A page longer than the screen
+
+`photogenic scroll`, or `S` while you choose a region, then a click on a window or a
+region around the part that scrolls. Scroll at your pace, with the wheel, the keys or
+the scroll bar: Photogenic only looks, 20 times a second at most. The corners of the
+viewfinder stay around the region, and a card beside it shows the page so far, with
+Done and Cancel. Nothing is drawn inside the region.
+
+- Going back adds nothing. Going above the place where you started adds what is there.
+- A header, a footer or a side bar that stays on the screen is in the picture once.
+- What the page loads late replaces the empty space it had left.
+- When the page goes too fast to be followed, the card says so. If you go on, a striped
+  band takes the place of the missing part, and going back over it fills it.
+- The first movement decides between down and to the right.
+- When the region leaves no room for the card, it goes to the other monitor. With only
+  one monitor, a message says before the start that a capture key ends it.
+- It stops by itself at 40,000 pixels on a side, or 200 million in all.
+
+The strip then opens in the editor, from its top. Closing it without a copy or a file
+asks first. `--copy`, `--output` and `--stdout` work here too, `--cursor` does not. A
+rotated monitor is refused, and so is a region over two monitors.
+
+![A page followed while it scrolls, with the card beside it](assets/screenshots/scroll.png)
+
+### Options
 
 These options go after a capture command:
 
@@ -113,6 +140,7 @@ In the editor:
   | Text | with an outline, plain, on a ground of its colour |
   | Number | 1 2 3, a b c, A B C, fixed |
   | Mask | invented squares, a block of colour |
+  | Crop | a frame, a band to cut out |
 
   ![The variants of the rectangle, with an enlarged detail and an arrow tied to a number](assets/screenshots/variants.png)
 
@@ -141,6 +169,16 @@ In the editor:
 - With the crop tool, Enter keeps the crop and goes back to the tool from before.
   The next Enter ends the work. A corner of the viewfinder can be dragged with any
   tool, which crops too.
+- The second variant of the crop tool cuts a band out. Drag across the picture, up and
+  down or sideways: what you go over leaves, and the two halves join under your hand.
+  What was drawn on the band goes with it, and the rest follows. A torn line marks the
+  join, which the variants of the tool and Preferences can turn off. With this tool, a
+  click on the round handle of a join puts the band back with its drawings. A band at
+  the end of the picture is a crop.
+- A picture much longer than the window opens at full width, from its top. The wheel,
+  Page Up, Page Down, Home and End go through it. A small view of the whole takes the
+  place of the photos: press or drag on it to go somewhere. Files up to 256 MB, 200
+  million pixels and 40,000 pixels on a side can be opened.
 - There are eight colours and three thicknesses: click the colour in use to see
   them. The wheel over the colours changes the thickness. A shape whose colour would be
   lost on the picture gets a thin edge, which Preferences can turn off. A colour or a
@@ -185,7 +223,7 @@ the name of the file when it has one, or else from the file itself.
 
 What you draw on a photo can be changed again for 30 days: open it from the pile or the
 table, and its arrows, texts and numbers are still objects. Under the pointer, such a
-photo says "Open and change". Masks and crops are final. They are in the pixels, and what
+photo says "Open and change". Masks, crops and cuts are final. They are in the pixels, and what
 they hide is not kept with them. An object that a mask covers goes into the pixels, with
 the ones that touch it, and so does a text that the crop cuts. A sentence says so when
 you open the photo again. When another program has changed the file since, the photo opens
@@ -221,6 +259,9 @@ Limits of 0.1.0:
 - On Hyprland, a game in full screen stays so under the editor. Elsewhere the editor
   can take it out of full screen. `screen --copy` and `window --copy` open no window.
 - A region cannot go over two monitors of different scales.
+- A page can only be followed when it moves by whole pixels and shows some of the last
+  picture in the next one. A film in the page is not a problem, a page that zooms or
+  fades is.
 - The colour profile of an opened picture is ignored.
 
 ## Installation

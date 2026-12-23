@@ -214,6 +214,11 @@ impl App {
             delay: Some(USUAL_DELAY),
             ..self.request.clone().unwrap_or(usual)
         };
+        let request = Request {
+            // A page that scrolls is never captured with it.
+            with_pointer: request.with_pointer && !scrolls,
+            ..request
+        };
         self.outcome.set(Ended::Later(request));
         iced::exit()
     }

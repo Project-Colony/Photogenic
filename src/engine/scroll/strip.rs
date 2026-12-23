@@ -6,7 +6,7 @@
 //! once the user has come back over what is between them.
 
 use super::motion::{
-    CELLS, Fixed, Known, Motion, Page, between, fixed_ends, is_mostly_still, place_in,
+    CELLS, Fixed, Known, Motion, Page, Stays, between, fixed_ends, is_in_place, place_in,
 };
 use super::sides::{Sides, plain_line};
 use crate::engine::open::{MAX_PIXELS, MAX_SIDE};
@@ -17,6 +17,9 @@ use std::ops::{Range, RangeInclusive};
 /// How many pictures in a row have to show the same unknown place: a page that
 /// is still moving can be found again.
 const SETTLED: u32 = 3;
+/// The share of the screen, at each end, where bars slide in and out: what is seen
+/// there is not written over what is known.
+const EDGE: usize = 6;
 /// Between two parts that could not be joined, in lines, and its stripes.
 const GAP: usize = 48;
 const STRIPE: usize = 16;
@@ -63,6 +66,7 @@ pub struct Strip {
     /// that was seen.
     fixed: Option<(usize, usize)>,
     sides: Sides,
+    stays: Stays,
     /// The last picture that could not be placed, and how many times it came.
     lost: Option<(Page, u32)>,
     is_full: bool,
@@ -112,6 +116,7 @@ impl Strip {
             at: 0,
             fixed: None,
             sides: Sides::new(last.stride),
+            stays: Stays::default(),
             goes_back: false,
             lost: None,
             is_full: false,
@@ -168,7 +173,7 @@ impl Strip {
         if down.pixels.len() != self.last.pixels.len() || down.stride != self.last.stride {
             return Step::Lost;
         }
-        match between(&self.last, &down) {
+        match between(&self.last, &down, &self.stays) {
             Motion::Still => return Step::Still,
             Motion::By(_) => self.way = Some(Way::Down),
             Motion::Lost => {
@@ -177,7 +182,7 @@ impl Strip {
                     Page::new(page.lines(), pixels)
                 };
                 let (first, across) = (turned(&self.last), turned(&down));
-                if let Motion::By(_) = between(&first, &across) {
+                if let Motion::By(_) = between(&first, &across, &self.stays) {
                     self.way = Some(Way::Across);
                     self.last = first;
                     self.start();
@@ -204,10 +209,10 @@ impl Strip {
             self.lost = None;
             return Step::Still;
         }
-        match between(&self.last, &page) {
+        match between(&self.last, &page, &self.stays) {
             Motion::Still => {
                 self.lost = None;
-                if is_mostly_still(&self.last, &page) {
+                if is_in_place(&self.last, &page, &self.stays) {
                     self.refresh(page);
                 }
                 Step::Still
@@ -216,15 +221,14 @@ impl Strip {
                 let (top, bottom) = fixed_ends(&self.last, &page);
                 let (least_top, least_bottom) = self.fixed.unwrap_or((top, bottom));
                 self.fixed = Some((top.min(least_top), bottom.min(least_bottom)));
-                self.sides.look(&self.last, &page, by);
+                let between_ends = top..page.lines().saturating_sub(bottom);
+                self.sides.look(&self.last, &page, by, between_ends);
+                self.stays.look(&self.last, &page);
                 self.goes_back = by < 0;
-                self.place(page, self.part, self.at + by, (top, bottom))
+                self.place(page, self.part, self.at + by)
             }
             Motion::Lost => match self.find(&page) {
-                Some((part, at)) => {
-                    let fixed = self.fixed.unwrap_or_default();
-                    self.place(page, part, at, fixed)
-                }
+                Some((part, at)) => self.place(page, part, at),
                 None => self.lose(page),
             },
         }
@@ -233,7 +237,7 @@ impl Strip {
     /// Something has changed where the page is: a picture that came late, for one.
     fn refresh(&mut self, page: Page) {
         let (top, _) = self.fixed.unwrap_or_default();
-        let from = top.max(page.lines() / 3);
+        let from = top.max(page.lines() / EDGE);
         let part = &mut self.parts[self.part];
         if self.at + page.lines() as isize == part.lines() as isize {
             part.write((self.at + from as isize) as usize, &page, from);
@@ -273,9 +277,9 @@ impl Strip {
         place_in(page, &self.fixed(), &known, within)
     }
 
-    /// `page` is at the line `at` of a part. `fixed` is what does not move at its
-    /// top and at its bottom.
-    fn place(&mut self, page: Page, part: usize, at: isize, (top, bottom): (usize, usize)) -> Step {
+    /// `page` is at the line `at` of a part.
+    fn place(&mut self, page: Page, part: usize, at: isize) -> Step {
+        let (top, bottom) = self.fixed.unwrap_or_default();
         let lines = page.lines();
         let known = self.parts[part].lines();
         let mut at = at;
@@ -284,14 +288,14 @@ impl Strip {
         self.part = part;
 
         // What the user has just gone past is written again: a picture that came
-        // late is there now.
-        let third = lines / 3;
+        // late is there now, and the pointer no longer is, on a desktop that draws it.
+        let edge = lines / EDGE;
         if at + lines as isize > known as isize {
             let at = at.max(0) as usize;
             let new = at + lines - known;
             let mut from = lines - (new + bottom).min(lines);
             if at + top <= known {
-                from = from.max(top).min(third.max(top));
+                from = from.max(top).min(edge.max(top));
             }
             let room = self.room(at + lines, known);
             self.parts[part].write(at + from, &page, from);
@@ -300,7 +304,7 @@ impl Strip {
         } else if at < 0 {
             let new = at.unsigned_abs();
             let most = lines.saturating_sub(bottom).max(new);
-            let to = (new + top).max(lines - third).min(most);
+            let to = (new + top).max(lines - edge).min(most);
             let room = self.room(known + new, known);
             self.parts[part].write_before(to - new, &page, to);
             self.parts[part].truncate(room, page.stride);
@@ -328,7 +332,9 @@ impl Strip {
     /// Nothing is known around `page`. Once it stays there, it starts a part.
     fn lose(&mut self, page: Page) -> Step {
         let times = match self.lost.take() {
-            Some((before, times)) if between(&before, &page) == Motion::Still => times + 1,
+            Some((before, times)) if between(&before, &page, &self.stays) == Motion::Still => {
+                times + 1
+            }
             _ => 1,
         };
         if times < SETTLED {
@@ -411,35 +417,55 @@ impl Strip {
             .collect()
     }
 
-    /// The whole of it, small enough for this space.
+    /// The whole of it, small enough for this space. Once that would be a thread,
+    /// only the part where the last lines came.
     pub fn small(&self, width: u32, height: u32) -> RgbaImage {
         /// How many pixels of the strip make one, each way.
         const SEEN: u32 = 3;
-        let (whole_width, whole_height) = self.size();
+        /// The thinnest that something can be recognised in, as a share of the space.
+        const THREAD: f32 = 0.4;
+        let (all_width, all_height) = self.size();
+        let (mut whole_width, mut whole_height) = (all_width, all_height);
+        let ratio = width as f32 / height as f32;
+        match self.way() {
+            Way::Down => {
+                let most = all_width as f32 / (ratio * THREAD);
+                whole_height = whole_height.min(most as u32).max(1);
+            }
+            Way::Across => {
+                let most = all_height as f32 * ratio / THREAD;
+                whole_width = whole_width.min(most as u32).max(1);
+            }
+        }
+        let (left, top) = if self.goes_back {
+            (0, 0)
+        } else {
+            (all_width - whole_width, all_height - whole_height)
+        };
         let ratio = (width as f32 / whole_width as f32).min(height as f32 / whole_height as f32);
         let along = |length: u32| ((length as f32 * ratio.min(1.0)) as u32).max(1);
         let (width, height) = (along(whole_width), along(whole_height));
         let place = |at: u32, of: u32, whole: u32| {
             ((u64::from(2 * at + 1) * u64::from(whole)) / u64::from(2 * of)) as u32
         };
+        let kept = self.kept();
         let seen = RgbaImage::from_fn(width * SEEN, height * SEEN, |x, y| {
-            let x = place(x, width * SEEN, whole_width);
-            let y = place(y, height * SEEN, whole_height);
+            let x = left + place(x, width * SEEN, whole_width);
+            let y = top + place(y, height * SEEN, whole_height);
             image::Rgba(match self.way() {
-                Way::Down => self.pixel(y as usize, x as usize),
-                Way::Across => self.pixel(x as usize, y as usize),
+                Way::Down => self.pixel(&kept, y as usize, x as usize),
+                Way::Across => self.pixel(&kept, x as usize, y as usize),
             })
         });
         resize(&seen, width, height, FilterType::Triangle)
     }
 
-    fn pixel(&self, line: usize, column: usize) -> [u8; 4] {
+    fn pixel(&self, kept: &[Range<usize>], line: usize, column: usize) -> [u8; 4] {
         let mut line = line;
-        for (part, kept) in self.parts.iter().zip(self.kept()) {
+        for (part, kept) in self.parts.iter().zip(kept) {
             if line < kept.len() {
-                let start = (kept.start + line) * self.last.stride;
-                let bytes = &part.pixels[start..start + self.last.stride];
-                return bytes.as_chunks::<4>().0[column];
+                let start = (kept.start + line) * self.last.stride / 4;
+                return part.pixels.as_chunks::<4>().0[start + column];
             }
             line -= kept.len();
             if line < GAP {

@@ -29,6 +29,12 @@ const PARAGRAPHS: [&str; 4] = [
 
 /// An article with its pictures, as long as asked.
 pub fn article(width: u32, height: u32) -> RgbaImage {
+    // The last part is whole there, and cut here.
+    let mut whole = whole_article(width, height + 1000);
+    image::imageops::crop(&mut whole, 0, 0, width, height).to_image()
+}
+
+fn whole_article(width: u32, height: u32) -> RgbaImage {
     text::load_fonts();
     let mut map = Pixmap::new(width, height).unwrap();
     map.fill(tiny_skia::Color::from_rgba8(250, 250, 247, 255));
@@ -111,7 +117,8 @@ fn opened(studio: &Studio, window: Size, picture: RgbaImage) -> Bench {
     let load = bench.app.load_photos(false);
     bench.run(load);
     bench.app.start_readable();
-    bench.point_at(8.0, 300.0);
+    // Any message brings the window up to date.
+    bench.update(Message::KeyUp(None));
     bench.settle();
     bench
 }

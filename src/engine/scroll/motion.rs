@@ -154,8 +154,38 @@ fn a_few(voters: Vec<Voter>) -> Vec<Voter> {
     voters.into_iter().step_by(step).collect()
 }
 
+/// The cells that stay on the screen while the page moves: words of a header, of a
+/// side bar, of a button that floats. Empty before the first movement.
+#[derive(Debug, Clone, Default)]
+pub struct Stays(Vec<[bool; CELLS]>);
+
+impl Stays {
+    /// Learns from two pictures, the page having moved in between.
+    pub fn look(&mut self, old: &Page, new: &Page) {
+        self.0.resize(new.lines(), [false; CELLS]);
+        for (line, cell, is_kept) in telling(old, new) {
+            self.0[line][cell] |= is_kept;
+        }
+    }
+}
+
+/// The cells of `new` that say something, and whether each was there in `old`: the
+/// same to the last bit, with what is above it. The blank under a word looks like the
+/// one under another word.
+fn telling<'a>(old: &'a Page, new: &'a Page) -> impl Iterator<Item = (usize, usize, bool)> + 'a {
+    let is_kept = |line: usize, cell: usize| {
+        let bytes = cell_bytes(cell, new.stride);
+        is_same(new.sketch[line][cell], old.sketch[line][cell])
+            && new.line(line)[bytes.clone()] == old.line(line)[bytes]
+    };
+    (1..new.lines().min(old.lines()))
+        .flat_map(|line| (0..CELLS).map(move |cell| (line, cell)))
+        .filter(|(line, cell)| !is_same(new.sketch[*line][*cell], new.sketch[line - 1][*cell]))
+        .map(move |(line, cell)| (line, cell, is_kept(line, cell) && is_kept(line - 1, cell)))
+}
+
 /// How `new` has moved since `old`.
-pub fn between(old: &Page, new: &Page) -> Motion {
+pub fn between(old: &Page, new: &Page, stays: &Stays) -> Motion {
     let come = moving(&new.sketch, &old.sketch);
     let gone = moving(&old.sketch, &new.sketch);
     if come.len() < QUORUM && gone.len() < QUORUM {
@@ -175,7 +205,7 @@ pub fn between(old: &Page, new: &Page) -> Motion {
         {
             Motion::By(by)
         }
-        _ if is_mostly_still(old, new) => Motion::Still,
+        _ if is_in_place(old, new, stays) => Motion::Still,
         _ => Motion::Lost,
     }
 }
@@ -356,12 +386,32 @@ fn is_same_cell(a: &[u8], b: &[u8], cell: usize) -> bool {
     apart <= CLOSE * a.len() as u32
 }
 
-/// Whether most of what can be told is where it was: something plays in a page
-/// that nobody scrolls.
-pub fn is_mostly_still(old: &Page, new: &Page) -> bool {
-    let all = moving(&new.sketch, &[]).len();
-    let moved = moving(&new.sketch, &old.sketch).len();
-    all - moved >= QUORUM && 2 * moved < all
+/// Whether the page is where it was, and only a part of it is not the same: a film
+/// plays, or a picture has come.
+///
+/// What says so is what has not changed above or below that part. What stays on the
+/// screen in any case says nothing. As long as nobody has scrolled, a header is not
+/// known for one, so there has to be much more.
+pub fn is_in_place(old: &Page, new: &Page, stays: &Stays) -> bool {
+    /// So many times what has not changed is enough.
+    const KNOWN: usize = 8;
+    const UNKNOWN: usize = 1;
+    /// Fewer cells than this in a column are the pointer, or a caret.
+    const FEW: usize = 3;
+    let (mut changed, mut same) = ([0; CELLS], [0; CELLS]);
+    for (line, cell, is_kept) in telling(old, new) {
+        if !is_kept {
+            changed[cell] += 1;
+        } else if !is_barred(&stays.0, line, cell) {
+            same[cell] += 1;
+        }
+    }
+    let columns = (0..CELLS).filter(|cell| changed[*cell] >= FEW);
+    let (changed, same) = columns.fold((0, 0), |(all, kept), cell| {
+        (all + changed[cell], kept + same[cell])
+    });
+    let times = if stays.0.is_empty() { UNKNOWN } else { KNOWN };
+    changed < QUORUM || same >= 2 * QUORUM && same * times >= changed
 }
 
 /// How many lines did not change, from the first one down and from the last one

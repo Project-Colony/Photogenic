@@ -807,7 +807,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("shortcuts_capture", "Capture keys"),
     (
         "shortcuts_capture_desc",
-        "Print Screen captures a region. With Shift the region is copied without the editor, with Ctrl it is the whole screen, with both the same place as last time.",
+        "Print Screen captures a region. With Shift the region is copied without the editor, with Ctrl it is the whole screen, with both the same place as last time. With Alt and Shift, a page that you scroll is captured whole: press the same keys again to end it.",
     ),
     (
         "shortcuts_capture_window",

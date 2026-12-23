@@ -3,14 +3,13 @@
 use super::Handler;
 use crate::layer::paint::{Marks, changed, paint};
 use crate::layer::{Part, Touch};
+use crate::shared_memory::unnamed_file;
 use image::RgbaImage;
 use std::fs::File;
 use std::io;
 use std::os::fd::AsFd;
-use std::os::unix::fs::{FileExt, OpenOptionsExt};
-use std::path::PathBuf;
+use std::os::unix::fs::FileExt;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
 use wayland_client::QueueHandle;
 use wayland_client::protocol::{
     wl_buffer::WlBuffer,
@@ -251,28 +250,16 @@ impl Sheet {
     }
 }
 
-/// Memory that the desktop reads too. It has no name: nothing of the screen
-/// can stay behind.
+/// Memory that the desktop reads too.
 pub fn shared(
     shm: &WlShm,
     (width, height): (u32, u32),
     format: Format,
     queue: &QueueHandle<Handler>,
 ) -> io::Result<(File, WlBuffer)> {
-    static COUNT: AtomicU32 = AtomicU32::new(0);
-    let folder = std::env::var_os("XDG_RUNTIME_DIR").ok_or(io::ErrorKind::NotFound)?;
-    let number = COUNT.fetch_add(1, Ordering::Relaxed);
-    let path = PathBuf::from(folder).join(format!("photogenic-{}-{number}", std::process::id()));
-    let file = File::options()
-        .read(true)
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&path)?;
-    std::fs::remove_file(&path)?;
     let bytes =
         i32::try_from(u64::from(width) * u64::from(height) * 4).map_err(io::Error::other)?;
-    file.set_len(bytes as u64)?;
+    let file = unnamed_file(bytes as u64)?;
     let pool = shm.create_pool(file.as_fd(), bytes, queue, ());
     let stride = width as i32 * 4;
     let buffer = pool.create_buffer(0, width as i32, height as i32, stride, format, queue, ());
