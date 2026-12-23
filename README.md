@@ -14,8 +14,33 @@ annotation: arrows, rectangles, text, numbers and crop. A mask replaces what it
 covers with invented squares, so that nobody can recover it from the saved
 picture. The result goes to the clipboard and to a file.
 
-> **Status:** no release yet. The whole program has only run on simulated Wayland
-> desktops, not on a real one.
+> **Status:** 0.1.0 is not released yet, and nobody has used it on a real desktop
+> so far. At each change, the tests draw with every tool in the whole window,
+> without a screen, on Linux and Windows. On macOS they are started by hand. On
+> Linux they also run the program against a small simulated Wayland desktop: a
+> capture, the copy that stays after the program has closed, a desktop that never
+> answers. The finished program has been run by hand on such a desktop too, with a
+> keyboard and a pointer, and pictures of its screens were drawn on an NVIDIA card.
+> Not tried yet: a capture on Hyprland, Sway or niri, several monitors, fractional
+> scaling, HDR, a game in full screen, the file dialogs of the system, pasting into
+> a browser or a chat.
+
+![A capture with a masked area, a number and an arrow, the bar of tools and the last captures](assets/screenshots/editor.png)
+
+## Why Photogenic
+
+On a wlroots desktop, a screenshot is usually a command made of
+[grim](https://gitlab.freedesktop.org/emersion/grim),
+[slurp](https://github.com/emersion/slurp) and an editor such as
+[Satty](https://github.com/Satty-org/Satty).
+
+- Photogenic does the three steps in one program. The screen is captured before
+  its window opens, so an open menu stays in the picture.
+- Blur and pixelation are computed from what they cover, which leaves traces of
+  it. The squares of the mask take their tints from the pixels around it. A test
+  changes the hidden pixels and checks that the finished picture stays the same.
+- A capture that the desktop never answers is given up after 3 seconds, with a
+  message.
 
 ## What it does
 
@@ -41,32 +66,45 @@ In the editor:
 - Every object can be moved, changed or deleted until the end. Undo and redo have
   no limit. What was cropped can come back too.
 - With the crop tool, Enter keeps the crop and goes back to the tool from before.
-  The next Enter ends the work.
+  The next Enter ends the work. A corner of the viewfinder can be dragged with any
+  tool, which crops too.
 - There are eight colours and three thicknesses: click the colour in use to see
   them. On a light ground, a light shape gets a thin dark edge.
 - The round button, or Enter, copies the picture, saves it as a new PNG in
   `Pictures/Photogenic` and closes. A right click on it copies or saves without
-  closing.
-  A file is never replaced, and the copy stays available after the program has
-  closed.
+  closing. A file is never replaced, and the copy stays available after the
+  program has closed.
 - The last five captures lie in the corner as photos. Click one to open it.
 - A right click on the picture opens a menu with undo, redo, delete, the list of
   the keys (F1) and close. Everything can be done from the keyboard too.
+
+![A crop in progress, with its size in the corner](assets/screenshots/crop.png)
 
 A click on the program's name opens Preferences: the folder of the captures, the
 mouse pointer in captures, the Colony themes, text size, high contrast, a
 dyslexia-friendly font, reduced motion, and English or French. Preferences also
 show the lines that put Photogenic on the Print Screen key of Hyprland, Sway or
-niri, and the file they go to.
-Photogenic never changes the configuration of your desktop.
+niri, and the file they go to. On Hyprland they first free the key, or the tool
+that had it would start too. Photogenic never changes the configuration of your
+desktop.
 
 `photogenic --version` and `--help` print and exit. A wrong argument exits with
 code 2, a capture that fails without the editor with code 1.
 
+Limits of 0.1.0:
+
+- No capture on Windows, macOS, GNOME or KDE Plasma.
+- A capture that opens the editor uses an ordinary window over the whole screen,
+  which can take a game out of full screen. `screen --copy` and `window --copy`
+  open no window.
+- A text goes to a new line only when you press Enter.
+- The colour profile of an opened picture is ignored.
+
 ## Installation
 
 There is nothing to install yet, neither in
-[Colony](https://github.com/Project-Colony/Colony) nor on the releases page.
+[Colony](https://github.com/Project-Colony/Colony) nor on the releases page. Until
+the first release, build it from source.
 
 ### Build from source
 
