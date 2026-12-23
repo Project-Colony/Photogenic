@@ -552,6 +552,7 @@ fn a_light_edge_goes_all_around_or_not_at_all() {
     let [left, right] = on(150);
     assert!(left > 150 && right > 150, "{left} {right}");
     assert_eq!(on(0), [85, 85], "nothing to separate it from");
+    assert_eq!(on(48), [85, 85], "a small part is not worth one");
 }
 
 /// The order of the objects holds for what changes the picture too.

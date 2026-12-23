@@ -23,8 +23,9 @@ const LIGHT_GROUNDS: (f32, f32) = (0.25, 0.5);
 const SAME_COLOUR: (f32, f32) = (1.7, 1.25);
 /// How much of the way around a shape has to be so for an edge, and for a whole
 /// one. It then goes all the way around: one that starts and stops along a shape
-/// would look broken.
-const LOST: (f32, f32) = (0.03, 0.12);
+/// would look broken. Lines of letters cover a fifth of a page, and are not what
+/// a shape gets lost on.
+const LOST: (f32, f32) = (0.2, 0.35);
 /// Such a shape gets a light edge if it is darker than this.
 const DARK_INK: f32 = 0.3;
 
