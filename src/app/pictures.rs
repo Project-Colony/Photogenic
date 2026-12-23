@@ -465,6 +465,11 @@ fn states(studio: &Studio) {
     studio.save(bench, "28-small-picture");
 
     let mut app = studio.app(DESIGN);
+    app.show(Document::new(landscape_on(940, 420), 1.0));
+    let bench = studio.bench(app);
+    studio.save(bench, "28b-as-high-as-it-goes");
+
+    let mut app = studio.app(DESIGN);
     let tall = After::Show(white_page(700, 6000));
     drop(app.go(tall));
     let bench = studio.bench(app);

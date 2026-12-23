@@ -54,6 +54,8 @@ const NOTICE: Duration = Duration::from_secs(4);
 const FIRST_NOTICE: Duration = Duration::from_secs(12);
 const QUICK: Duration = Duration::from_millis(160);
 const FLIGHT: Duration = Duration::from_millis(280);
+/// From the picture to the corners of the viewfinder.
+const AROUND: f32 = 14.0;
 
 pub struct App {
     pub prefs: Prefs,
@@ -667,7 +669,9 @@ impl App {
         if let Stage::Editing(desk) = &mut self.stage {
             let bottom = places.window.height - places.bar.y + 24.0 * places.unit;
             // With the corners of the viewfinder around the picture.
-            let around = 28.0 * places.unit;
+            let around = AROUND * 2.0 * places.unit;
+            // The corners go under the name and the size, not through them.
+            let top = places.under_header + (AROUND + 4.0) * places.unit;
             let pile = places.pile();
             let corner = if places.shows_pile && !self.photos.is_empty() {
                 Size::new(
@@ -678,7 +682,7 @@ impl App {
                 Size::ZERO
             };
             let view = &mut desk.table.view;
-            view.set_margins(places.header + around, bottom, corner);
+            view.set_margins(top, bottom, corner);
         }
         let wants_keyboard = match &mut self.stage {
             Stage::Home { .. } => false,
@@ -716,11 +720,9 @@ impl App {
         if self.prefs.knows_menu || !is_calm || self.desk().is_none() {
             return Task::none();
         }
-        let saved = self.change_preferences(|prefs| prefs.knows_menu = true);
-        Task::batch([
-            saved,
-            self.say_for(t("menu_exists").to_string(), FIRST_NOTICE),
-        ])
+        self.prefs.knows_menu = true;
+        self.note(|prefs| prefs.knows_menu = true);
+        self.say_for(t("menu_exists").to_string(), FIRST_NOTICE)
     }
 
     /// Where the four corners of the viewfinder go, and whether they are being
@@ -752,7 +754,7 @@ impl App {
                     let crop = part.intersection(&window.shrink(2.0)).unwrap_or(part);
                     (crop, desk.editor.is_busy())
                 } else {
-                    (around(part, 14.0), false)
+                    (around(part, AROUND), false)
                 }
             }
         }
@@ -858,21 +860,28 @@ impl App {
         ))
     }
 
-    /// Keeps the last tool and ink for the next capture. Nobody asked for it,
-    /// so a file that cannot be read is left alone.
+    /// Keeps the last tool and ink for the next capture.
     fn save_tool(&mut self) {
         let last = (self.prefs.tool, self.prefs.ink);
-        let Some(path) = self.prefs_path.as_ref().filter(|_| last != self.saved_tool) else {
-            return;
+        if last != self.saved_tool && self.note(|prefs| (prefs.tool, prefs.ink) = last) {
+            self.saved_tool = last;
+        }
+    }
+
+    /// Writes in the file of the preferences something that nobody asked to
+    /// keep, so a file that cannot be read is left alone.
+    fn note(&self, change: impl Fn(&mut Prefs)) -> bool {
+        let Some(path) = &self.prefs_path else {
+            return false;
         };
         let saved = preferences::load(path).and_then(|mut prefs| {
-            (prefs.tool, prefs.ink) = last;
+            change(&mut prefs);
             preferences::save(path, &prefs).map_err(|error| error.to_string())
         });
-        match saved {
-            Ok(()) => self.saved_tool = last,
-            Err(error) => tracing::warn!("the last tool is not kept: {error}"),
+        if let Err(error) = &saved {
+            tracing::warn!("not noted in the preferences: {error}");
         }
+        saved.is_ok()
     }
 
     /// The lines that bind the capture keys of this desktop.

@@ -28,7 +28,7 @@ pub struct View {
     /// The place of the picture in the middle of the window.
     centre: Point,
     /// What lies over the top and the bottom of the window. A picture small
-    /// enough goes between the two.
+    /// enough goes between the two, or at least under the first.
     margins: (f32, f32),
     /// The size of what lies in the bottom right corner of the window. A
     /// picture that would be under it goes beside it, if it can.
@@ -186,13 +186,13 @@ impl View {
         let ratio = self.zoom() / self.scale_factor;
         let width = self.area.width as f32 * ratio;
         let height = self.area.height as f32 * ratio;
-        let is_between = height <= self.window.height - top - bottom;
-        let shift = if is_between {
-            (top - bottom) / 2.0
+        let y = if height <= self.window.height - top - bottom {
+            (self.window.height + top - bottom) / 2.0
+        } else if height <= self.window.height - top {
+            top + height / 2.0
         } else {
-            0.0
+            self.window.height / 2.0
         };
-        let y = self.window.height / 2.0 + shift;
         let beside = self.window.width - self.corner.width;
         let is_under = (self.window.width + width) / 2.0 > beside
             && y + height / 2.0 > self.window.height - self.corner.height;
@@ -362,6 +362,11 @@ mod tests {
         view.set_margins(100.0, 150.0, Size::ZERO);
         assert_eq!(view.to_window(Point::ORIGIN), Point::new(300.0, 125.0));
         assert_eq!(view.shown(), Frame::new(0, 0, 400, 300));
+
+        // No room above the lower margin, but the upper one stays free.
+        let mut view = View::new(window, 1.0, Frame::new(0, 0, 400, 480));
+        view.set_margins(100.0, 150.0, Size::ZERO);
+        assert_eq!(view.to_window(Point::ORIGIN), Point::new(300.0, 100.0));
 
         let mut view = View::new(window, 1.0, Frame::new(0, 0, 1000, 600));
         view.set_margins(100.0, 150.0, Size::ZERO);

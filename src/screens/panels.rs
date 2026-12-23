@@ -7,12 +7,13 @@ use crate::app::choosing::Choosing;
 use crate::app::desk::Desk;
 use crate::app::{Action, After, App, Message, Notice, Sheet, Stage, Way};
 use crate::engine::document::object::Shape;
+use crate::engine::geometry::Frame;
 use crate::i18n::{t, t_with};
 use crate::ui::glass::{Weight, bold, button, panel, words};
 use crate::ui::{Look, glass};
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{Column, column, container, mouse_area, pin, row, scrollable, space, text};
-use iced::{Element, Length, Padding, Point, Size};
+use iced::{Element, Length, Padding, Point, Rectangle, Size};
 
 pub fn sheet<'a>(
     app: &'a App,
@@ -374,8 +375,7 @@ pub fn opening<'a>(look: &Look, places: &Places) -> Element<'a, Message> {
         .into()
 }
 
-/// The size of what is lit, under its right corner or inside it when there is
-/// no room.
+/// The size of the region that is being chosen.
 pub fn size_of_choice<'a>(
     choosing: &Choosing,
     look: &Look,
@@ -383,6 +383,42 @@ pub fn size_of_choice<'a>(
 ) -> Element<'a, Message> {
     let frame = choosing.frame();
     let lit = choosing.table.view.frame_to_window(frame);
+    let is_everything =
+        lit.width >= places.window.width - 1.0 && lit.height >= places.window.height - 1.0;
+    let place = if is_everything {
+        // Where the size is in the editor.
+        SizePlace::Header
+    } else if choosing.is_dragging() {
+        SizePlace::Beside(places.window.height)
+    } else {
+        // Above the sentence that says what to do.
+        SizePlace::Beside(places.bar.y)
+    };
+    size_label(frame, lit, place, look, places)
+}
+
+/// The size of the crop while it is dragged: the one at the top of the window
+/// steps aside for the pointer.
+pub fn size_of_crop<'a>(desk: &Desk, look: &Look, places: &Places) -> Element<'a, Message> {
+    let frame = desk.editor.document().visible();
+    let lit = desk.table.view.frame_to_window(frame);
+    size_label(frame, lit, SizePlace::Beside(places.bar.y), look, places)
+}
+
+enum SizePlace {
+    Header,
+    /// Under the right corner of the frame, or inside it when that would be
+    /// lower than this.
+    Beside(f32),
+}
+
+fn size_label<'a>(
+    frame: Frame,
+    lit: Rectangle,
+    place: SizePlace,
+    look: &Look,
+    places: &Places,
+) -> Element<'a, Message> {
     let size = t_with(
         "size",
         &[
@@ -396,23 +432,23 @@ pub fn size_of_choice<'a>(
         look.sz(13.0) * 1.3 + look.px(12.0),
     );
     let margin = 10.0;
-    let is_everything =
-        lit.width >= places.window.width - 1.0 && lit.height >= places.window.height - 1.0;
-    let (x, y) = if is_everything {
-        // Where the size is in the editor.
-        let x = places.window.width - places.header_side - width;
-        (x, places.header - height / 2.0)
-    } else {
-        let below = lit.y + lit.height + margin;
-        let end = if choosing.is_dragging() {
-            places.window.height - margin
-        } else {
-            // Above the sentence that says what to do.
-            places.bar.y - margin
-        };
-        let inside = (lit.y + lit.height).min(end) - height - margin;
-        let y = if below + height <= end { below } else { inside };
-        (lit.x + lit.width - width, y)
+    let (x, y) = match place {
+        SizePlace::Header => {
+            let x = places.window.width - places.header_side - width;
+            (x, places.header - height / 2.0)
+        }
+        SizePlace::Beside(end) => {
+            let end = end - margin;
+            let below = lit.y + lit.height + margin;
+            let right = lit.x + lit.width - width;
+            if below + height <= end {
+                (right, below)
+            } else {
+                // Clear of the corner.
+                let y = (lit.y + lit.height).min(end) - height - margin;
+                (right - margin, y)
+            }
+        }
     };
     let x = x.clamp(margin, (places.window.width - width - margin).max(margin));
     let label = panel(look, words(look, size, 13.0, look.glass_ink))

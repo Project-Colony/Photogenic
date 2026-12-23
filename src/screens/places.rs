@@ -36,6 +36,8 @@ pub struct Places {
     /// The colours are one dot, which opens the others.
     pub folded: bool,
     pub header: f32,
+    /// Where the button around the name ends.
+    pub under_header: f32,
     pub header_side: f32,
     pub shows_size: bool,
     pub shows_pile: bool,
@@ -93,6 +95,7 @@ impl Places {
             bar_unit,
             folded,
             header,
+            under_header: header + look.sz(17.0) * 0.65 + look.px(5.0),
             header_side,
             // "Photogenic" and "1920 x 1080   100 %".
             shows_size: window.width > 2.0 * header_side + 34.0 * letter,

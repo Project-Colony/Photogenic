@@ -527,7 +527,10 @@ fn work_is_not_lost_without_a_question() {
             bench.app.sheet,
             Some(Sheet::Question(After::Close))
         ));
-        assert!(!bench.has_ended);
+        bench.command("w");
+        bench.send(Event::Window(window::Event::CloseRequested));
+        assert!(!bench.has_ended, "a key pressed twice is not an answer");
+        assert!(asks_about_work(&bench));
         bench.named(Named::Escape);
         assert!(bench.app.sheet.is_none());
         assert_eq!(bench.objects().len(), 1);
@@ -848,9 +851,9 @@ fn closing_leaves_the_preferences_of_others_and_a_broken_file_alone() {
     with_globals(|| {
         let folder = Folder::new("app-preferences-close");
         let path = folder.0.join("preferences.json");
+        // It greets too: that also writes in the file.
         let window = |tool: Option<Tool>| {
             let mut app = App::new(preferences::load(&path).unwrap_or_default());
-            app.prefs.knows_menu = true;
             app.prefs_path = Some(path.clone());
             app.show(Document::new(blank(1160, 560), 1.0));
             let mut bench = Bench::new(app);
@@ -881,6 +884,7 @@ fn closing_leaves_the_preferences_of_others_and_a_broken_file_alone() {
         first.command("w");
         let saved = preferences::load(&path).unwrap();
         assert_eq!((saved.captures, saved.tool), (captures, Tool::Mask));
+        assert!(saved.knows_menu);
     });
 }
 
@@ -955,6 +959,28 @@ fn the_first_picture_says_once_where_undo_and_help_are() {
         assert_eq!(said.text, t("menu_exists"));
         bench.update(Message::DismissNotice);
         assert!(bench.app.notice.is_none());
+    });
+}
+
+#[test]
+fn the_corners_leave_the_name_of_the_program_alone() {
+    with_globals(|| {
+        let folder = Folder::new("app-corners");
+        for (width, height) in [(700, 344), (700, 380), (940, 420), (900, 470), (1160, 560)] {
+            let mut app = App::new(prefs(&folder));
+            app.show(Document::new(blank(width, height), 1.0));
+            let bench = Bench::new(app);
+            let places = Places::new(bench.app.window, &Look::current(bench.app.window));
+            let name = places.label(110.0, false);
+            let corners = screens::corners(&bench.app, &places);
+            for line in corners.lines() {
+                for ends in line.windows(2) {
+                    let arm = crate::engine::geometry::between(ends[0], ends[1]);
+                    let arm = arm.expand(corners.width / 2.0);
+                    assert!(!arm.intersects(&name), "{width}x{height}: {arm:?} {name:?}");
+                }
+            }
+        }
     });
 }
 

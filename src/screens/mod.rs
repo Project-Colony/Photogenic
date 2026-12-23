@@ -6,7 +6,7 @@ mod panels;
 pub mod places;
 pub mod preferences;
 
-use crate::app::{Action, App, Label, Message, Stage};
+use crate::app::{Action, App, Label, Message, Sheet, Stage};
 use crate::engine::editor::Tool;
 use crate::engine::geometry::{Grip, between};
 use crate::i18n::{t, t_with};
@@ -56,6 +56,9 @@ pub fn view(app: &App) -> Element<'_, Message> {
                 .push(header(app, &look, &places))
                 .push(bar::view(app, desk, &look, &places))
                 .push(panels::how_to_end_a_text(desk, &look, &places));
+            if desk.editor.tool() == Tool::Crop && desk.editor.is_busy() {
+                layers = layers.push(panels::size_of_crop(desk, &look, &places));
+            }
         }
         _ => {}
     }
@@ -76,7 +79,15 @@ pub fn view(app: &App) -> Element<'_, Message> {
             return layers.into();
         }
     }
-    if let Some(notice) = app.notice.as_ref().filter(|_| !is_bare) {
+    // The colours, the endings and the menu open where a message lies, and a
+    // stroke can pass there: it waits for their end.
+    let is_free = !is_bare
+        && !matches!(
+            app.sheet,
+            Some(Sheet::Colours | Sheet::Endings | Sheet::Menu(_))
+        )
+        && !app.desk().is_some_and(|desk| desk.editor.is_busy());
+    if let Some(notice) = app.notice.as_ref().filter(|_| is_free) {
         let bottom = match app.stage {
             Stage::Home { .. } => 26.0 * places.unit,
             _ => places.window.height - places.bar.y + 14.0 * places.unit,

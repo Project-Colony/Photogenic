@@ -417,7 +417,8 @@ impl App {
     /// Closes the window, or asks what to do with the work.
     fn close(&mut self) -> Task<Message> {
         if matches!(self.sheet, Some(Sheet::Question(After::Close))) {
-            return self.go(After::Close);
+            // A key pressed twice is not an answer.
+            return Task::none();
         }
         self.leave(After::Close)
     }
