@@ -2201,6 +2201,7 @@ fn a_band_closes_under_the_hand_and_one_step_brings_it_back() {
         };
         bench.drag_without_release(&[(400.0, 200.0), (402.0, 260.0), (404.0, 330.0)]);
         assert_eq!(size(&bench), (1160, 430));
+        assert!(bench.app.notice.is_none(), "the hand knows");
         let view = |bench: &Bench| bench.app.desk().unwrap().table.view.clone();
         assert_eq!(view(&bench).to_window(Point::ORIGIN), Point::ORIGIN);
         // The other way, then back a little.

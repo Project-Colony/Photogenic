@@ -683,6 +683,10 @@ impl App {
                 }
                 let pointer = desk.pointer(at, modifiers);
                 desk.editor.press(pointer);
+                if desk.editor.is_closing() {
+                    // The hand does what the message says.
+                    self.notice = self.notice.take().filter(|notice| notice.is_problem);
+                }
             }
             Pointed::PressedTwice(at, modifiers) => {
                 let pointer = desk.pointer(at, modifiers);
