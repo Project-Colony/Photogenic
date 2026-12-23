@@ -78,6 +78,8 @@ fn usage() -> String {
 fn main() -> ExitCode {
     trace::start();
     without_opengl();
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    with_few_pools();
     // The system's language until the preferences are read: --help uses it.
     i18n::set_locale(i18n::system_locale());
 
@@ -324,6 +326,23 @@ fn without_opengl() {
     if std::env::var_os(CHOICE).is_none() {
         // SAFETY: called first of all, before there is any other thread.
         unsafe { std::env::set_var(CHOICE, "vulkan,metal,dx12") };
+    }
+}
+
+/// The C library of Linux gives each thread a pool of memory of its own, and keeps
+/// it when the thread ends. A thread reads each picture of the table: their pools
+/// were half of what the window took.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn with_few_pools() {
+    unsafe extern "C" {
+        fn mallopt(parameter: i32, value: i32) -> i32;
+    }
+    const M_ARENA_MAX: i32 = -8;
+
+    // SAFETY: called before there is any other thread. It takes two numbers, and
+    // changes nothing when it does not know the first one.
+    unsafe {
+        mallopt(M_ARENA_MAX, 2);
     }
 }
 
