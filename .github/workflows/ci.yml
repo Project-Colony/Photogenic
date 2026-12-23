@@ -24,8 +24,8 @@ env:
   CARGO_TERM_COLOR: always
 
 # rustup is on every GitHub-hosted runner image, so there is no third-party
-# toolchain action to pin. No system packages on Linux: iced loads Wayland,
-# X11 and the graphics drivers at run time.
+# toolchain action to pin. No system packages to build on Linux: iced loads
+# Wayland, X11 and the graphics drivers at run time.
 
 jobs:
   linux:
@@ -71,6 +71,32 @@ jobs:
           [ "$code" -eq 2 ] || { echo "::error::an unknown argument exited $code, expected 2"; exit 1; }
 
           [ -z "$(ls -A "$home")" ] || { echo "::error::a flag wrote to the home folder"; exit 1; }
+
+  # Not a required check. The program on a real desktop: Sway, which can run
+  # without a screen.
+  sway:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Sway
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends sway swaybg wl-clipboard
+
+      - name: Install Rust
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Capture, copy and wait
+        run: cargo test --locked --test on_sway -- --ignored
 
   windows:
     runs-on: windows-latest
