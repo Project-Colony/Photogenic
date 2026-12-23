@@ -1,7 +1,7 @@
 //! The Preferences page: the categories of the Colony kit, then the captures
 //! and the keys.
 
-use super::panels::keys_of_the_editor;
+use super::panels::{keys_of_the_choice, keys_of_the_cross, keys_of_the_editor};
 use super::places::Places;
 use crate::app;
 use crate::app::{App, Label, Message, PAGE, Page};
@@ -344,8 +344,14 @@ fn shortcuts_page<'a>(app: &App, look: &Look) -> Element<'a, Message> {
             .push(lines)
             .push(copy)
     };
-    keys_of_the_editor()
+    // All of them: another screen can come.
+    let choice = keys_of_the_choice(app.desktop.knows_windows(), 2);
+    let can_capture = app.cannot_capture.is_none();
+    let choice = can_capture.then_some([choice, keys_of_the_cross()]);
+    choice
         .into_iter()
+        .flatten()
+        .chain(keys_of_the_editor())
         .fold(page, |page, keys| {
             let lines = keys.lines.into_iter().map(|(key, does)| {
                 row![

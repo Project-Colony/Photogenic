@@ -13,6 +13,8 @@ mod system;
 use crate::engine::geometry::Frame;
 use iced::Point;
 use image::RgbaImage;
+#[cfg(test)]
+pub use paint::paint;
 pub use paint::{Corners, Light, Marks, Sticker};
 use std::sync::Arc;
 pub use system::Layers;

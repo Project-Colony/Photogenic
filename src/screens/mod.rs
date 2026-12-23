@@ -6,7 +6,7 @@ mod panels;
 pub mod places;
 pub mod preferences;
 
-use crate::app::choosing::shade;
+use crate::app::choosing::{Choosing, shade};
 use crate::app::{Action, App, Label, Message, Notice, Sheet, Stage};
 use crate::engine::editor::Tool;
 use crate::engine::geometry::{Grip, between};
@@ -20,7 +20,7 @@ use crate::{NAME, app};
 use iced::alignment::{Horizontal, Vertical};
 use iced::mouse::Interaction;
 use iced::widget::canvas::{Frame, Path};
-use iced::widget::{Stack, container, pin, row, space, text, text_editor, tooltip};
+use iced::widget::{Stack, container, image, pin, row, space, text, text_editor, tooltip};
 use iced::{Color, Element, Length, Padding, Point, Rectangle, Size, Vector, border};
 use places::Places;
 
@@ -50,7 +50,8 @@ pub fn view(app: &App) -> Element<'_, Message> {
         Stage::Choosing(choosing) if is_settled => {
             layers = layers
                 .push(panels::how_to_choose(app, choosing, &look, &places))
-                .push(panels::size_of_choice(choosing, &look, &places));
+                .push(panels::size_of_choice(choosing, &look, &places))
+                .push(loupe(app, choosing));
         }
         Stage::Editing(desk) if is_settled => {
             layers = layers
@@ -130,6 +131,20 @@ pub fn corners(app: &App, places: &Places) -> Corners {
     corners
 }
 
+/// The enlarged pixels under the pointer, above everything else: the hand
+/// brings them where the eyes are.
+fn loupe<'a>(app: &App, choosing: &Choosing) -> Element<'a, Message> {
+    let Some((place, handle)) = choosing.loupe(app.window) else {
+        return space().into();
+    };
+    // As many pixels as the screen has there.
+    let picture = image(handle)
+        .width(place.width)
+        .height(place.height)
+        .filter_method(image::FilterMethod::Nearest);
+    pin(picture).position(place.position()).into()
+}
+
 /// The picture, its corners, and what can be caught on it.
 fn viewfinder<'a>(app: &'a App, look: &Look, places: &Places) -> Viewfinder<'a, Message> {
     let window = Rectangle::with_size(app.window);
@@ -149,7 +164,6 @@ fn viewfinder<'a>(app: &'a App, look: &Look, places: &Places) -> Viewfinder<'a, 
         knobs: Vec::new(),
         corners: (!app.is_bare).then_some(corners),
         cross: None,
-        loupe: None,
         caret: None,
         accent: look.accent,
         follows: false,
@@ -166,7 +180,6 @@ fn viewfinder<'a>(app: &'a App, look: &Look, places: &Places) -> Viewfinder<'a, 
             finder.lit = Some(choosing.lit());
             finder.shade = shade(look);
             finder.cross = choosing.cross();
-            finder.loupe = choosing.loupe(app.window);
             finder.follows = true;
             finder.interaction = Box::new(|_| Interaction::Crosshair);
         }

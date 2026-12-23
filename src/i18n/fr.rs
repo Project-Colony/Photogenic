@@ -175,7 +175,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("done_copies", "Copier et fermer. Clic droit pour plus"),
     ("done_keeps_the_crop", "Garder ce recadrage, puis continuer"),
     ("ending_copy", "Copier sans fermer"),
-    ("ending_copy_file", "Enregistrer, puis copier le fichier"),
+    ("ending_copy_file", "Copier comme un fichier"),
     ("ending_save", "Enregistrer sans fermer"),
     ("ending_save_as", "Enregistrer sous…"),
     // Choosing a region
@@ -390,7 +390,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("shortcuts_capture", "Touches de capture"),
     (
         "shortcuts_capture_desc",
-        "Impr écran capture une zone. Avec Maj, la zone est copiée sans l’éditeur, avec Ctrl c’est tout l’écran.",
+        "Impr écran capture une zone. Avec Maj, la zone est copiée sans l’éditeur, avec Ctrl c’est tout l’écran, avec les deux le même endroit que la dernière fois.",
     ),
     (
         "shortcuts_capture_window",

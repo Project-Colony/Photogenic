@@ -149,6 +149,11 @@ impl Choosing {
         )))
     }
 
+    /// What the hand or the keys point at, in the window.
+    pub fn pointer(&self) -> Option<Point> {
+        self.in_window(self.choice.aim()?)
+    }
+
     /// The colour under the pointer.
     pub fn colour(&self) -> Option<[u8; 4]> {
         self.span().colour_at(&self.capture, self.choice.aim()?)

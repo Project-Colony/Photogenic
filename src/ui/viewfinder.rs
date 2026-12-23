@@ -97,8 +97,6 @@ pub struct Viewfinder<'a, Message> {
     pub corners: Option<Corners>,
     /// The pointer of the keyboard.
     pub cross: Option<Point>,
-    /// The enlarged pixels under the pointer.
-    pub loupe: Option<(Rectangle, Handle)>,
     /// The caret of the text being typed.
     pub caret: Option<Rectangle>,
     pub accent: Color,
@@ -265,15 +263,6 @@ impl<Message> Widget<Message, Theme, Renderer> for Viewfinder<'_, Message> {
             }
             paint(renderer, bounds, |frame| self.draw_marks(frame));
         });
-        if let Some((place, handle)) = &self.loupe {
-            renderer.with_layer(bounds, |renderer| {
-                // As many pixels as the screen has there.
-                let image = Image::new(handle.clone())
-                    .filter_method(FilterMethod::Nearest)
-                    .snap(true);
-                renderer.draw_image(image, *place, bounds);
-            });
-        }
     }
 
     fn mouse_interaction(

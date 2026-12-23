@@ -167,7 +167,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("done_copies", "Copy and close. Right click for more"),
     ("done_keeps_the_crop", "Keep this crop, then go on"),
     ("ending_copy", "Copy without closing"),
-    ("ending_copy_file", "Save, then copy the file"),
+    ("ending_copy_file", "Copy as a file"),
     ("ending_save", "Save without closing"),
     ("ending_save_as", "Save as..."),
     // Choosing a region
@@ -370,7 +370,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("shortcuts_capture", "Capture keys"),
     (
         "shortcuts_capture_desc",
-        "Print Screen captures a region. With Shift the region is copied without the editor, with Ctrl it is the whole screen.",
+        "Print Screen captures a region. With Shift the region is copied without the editor, with Ctrl it is the whole screen, with both the same place as last time.",
     ),
     (
         "shortcuts_capture_window",

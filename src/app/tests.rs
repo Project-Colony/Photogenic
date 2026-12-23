@@ -177,6 +177,15 @@ impl Bench {
         self.button(mouse::Button::Left, false);
     }
 
+    /// The same, and the button stays down.
+    pub fn drag_without_release(&mut self, places: &[(f32, f32)]) {
+        self.point_at(places[0].0, places[0].1);
+        self.button(mouse::Button::Left, true);
+        for (x, y) in &places[1..] {
+            self.point_at(*x, *y);
+        }
+    }
+
     pub fn hold(&mut self, modifiers: Modifiers) {
         self.modifiers = modifiers;
         self.send(Event::Keyboard(keyboard::Event::ModifiersChanged(

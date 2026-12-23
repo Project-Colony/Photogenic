@@ -184,7 +184,8 @@ fn keys_of_the_first_screen(can_capture: bool) -> Keys {
     }
 }
 
-fn keys_of_the_choice(choosing: &Choosing) -> Keys {
+/// `screens` is how many there are.
+pub fn keys_of_the_choice(knows_windows: bool, screens: usize) -> Keys {
     let mut lines = vec![
         (t("choice_drag").to_string(), "choice_region"),
         (t("key_shift").to_string(), "help_choice_shift"),
@@ -197,13 +198,13 @@ fn keys_of_the_choice(choosing: &Choosing) -> Keys {
         (t("key_enter").to_string(), "choice_screen"),
         (t("key_escape").to_string(), "choice_cancel"),
     ];
-    if choosing.knows_windows() {
+    if knows_windows {
         lines.insert(1, (t("choice_click").to_string(), "choice_window"));
         lines.insert(2, (t("key_tab").to_string(), "help_choice_tab"));
         lines.insert(3, (t("key_w").to_string(), "help_choice_alone"));
         lines.insert(4, (t("key_shift_w").to_string(), "help_choice_glass"));
     }
-    if choosing.screens() > 1 {
+    if screens > 1 {
         lines.push((t("key_m").to_string(), "choice_next_screen"));
     }
     Keys {
@@ -213,7 +214,7 @@ fn keys_of_the_choice(choosing: &Choosing) -> Keys {
 }
 
 /// Without a mouse.
-fn keys_of_the_cross() -> Keys {
+pub fn keys_of_the_cross() -> Keys {
     Keys {
         title: "help_cross",
         lines: vec![
@@ -255,7 +256,8 @@ fn help<'a>(app: &App, look: &Look, places: &Places) -> Element<'a, Message> {
             (group(keys), 460.0)
         }
         Stage::Choosing(choosing) => {
-            let keys = vec![keys_of_the_choice(choosing), keys_of_the_cross()];
+            let choice = keys_of_the_choice(choosing.knows_windows(), choosing.screens());
+            let keys = vec![choice, keys_of_the_cross()];
             (groups(keys).into(), 500.0)
         }
         Stage::Editing(_) if is_wide => {
@@ -564,5 +566,13 @@ pub fn how_to_choose<'a>(
     } else {
         edge + height + 2.0 * gap
     };
+    // The words give way to a hand that comes for what is under them.
+    let row = places.window.height - bottom - height / 2.0;
+    let is_near = |at: Point| (at.y - row).abs() < height / 2.0 + look.px(28.0);
+    let loupe = choosing.loupe(places.window).map(|(place, _)| place);
+    let is_under = |loupe: iced::Rectangle| (loupe.y..loupe.y + loupe.height).contains(&row);
+    if choosing.pointer().is_some_and(is_near) || loupe.is_some_and(is_under) {
+        return space().into();
+    }
     pill(look, line, bottom, places)
 }
