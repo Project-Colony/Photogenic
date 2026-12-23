@@ -29,6 +29,8 @@ pub struct Choosing {
     choice: Choice,
     /// The screen that the window shows.
     shown: usize,
+    /// The screen where the hand was last seen.
+    under: usize,
     /// Only to paint this screen.
     document: Document,
     pub table: Table,
@@ -76,6 +78,7 @@ impl Choosing {
             document,
             capture,
             shown: 0,
+            under: 0,
             loupe: None,
             field: None,
             is_stopped: false,
@@ -86,6 +89,19 @@ impl Choosing {
 
     pub fn refresh(&mut self) {
         self.table.refresh(&self.document, self.document.frame());
+    }
+
+    /// Where the hand is, when that is not on the screen of the window: which
+    /// screen, its size in points, its scale, and whether a window has it all.
+    pub fn elsewhere(&self) -> Option<(usize, Size, f32, bool)> {
+        let screen = &self.capture.screens[self.under];
+        let place = (
+            self.under,
+            screen.place.size(),
+            screen.scale,
+            screen.is_taken,
+        );
+        (self.under != self.shown).then_some(place)
     }
 
     pub fn screens(&self) -> usize {
@@ -186,6 +202,7 @@ impl Choosing {
             let mut spans = self.spans.iter();
             spans.position(|span| span.part(screen).is_some())
         });
+        self.under = under.unwrap_or(self.under);
         if let Some(span) = span.filter(|span| *span != self.span) {
             if self.choice.is_drawing() || self.choice.is_held() {
                 self.is_stopped = true;
@@ -219,6 +236,11 @@ impl Choosing {
 
     pub fn press(&mut self) {
         self.choice.press();
+    }
+
+    /// The desktop has taken the button out of the hand.
+    pub fn go_on_alone(&mut self) {
+        self.choice.go_on_alone();
     }
 
     pub fn release(&mut self) -> Option<Taken> {

@@ -7,6 +7,7 @@ mod sheet;
 use super::paint::Marks;
 use super::{Seen, Spec, Touch};
 use iced::Point;
+use iced::time::Instant;
 use sheet::{Sheet, shared};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
@@ -476,7 +477,7 @@ impl Dispatch<WlPointer, ()> for Handler {
                 ..
             } => match (button, state) {
                 (LEFT_BUTTON, ButtonState::Pressed) => Seen::Pressed,
-                (LEFT_BUTTON, ButtonState::Released) => Seen::Released,
+                (LEFT_BUTTON, ButtonState::Released) => Seen::Released(Instant::now()),
                 (RIGHT_BUTTON, ButtonState::Pressed) => Seen::Asked,
                 _ => return,
             },

@@ -317,6 +317,19 @@ impl Choice {
         };
     }
 
+    /// The desktop has taken the button out of the hand. The region goes on
+    /// without it, until a click.
+    pub fn go_on_alone(&mut self) {
+        if let Stage::Pressed(from) | Stage::Drawing { from, .. } = self.stage {
+            self.stage = Stage::Drawing {
+                from,
+                by_keys: true,
+            };
+            self.is_carrying = false;
+            self.drift = Pixel::default();
+        }
+    }
+
     /// The part to keep. `None` when the button was not pressed here first.
     pub fn release(&mut self) -> Option<Frame> {
         self.is_held().then(|| self.take())

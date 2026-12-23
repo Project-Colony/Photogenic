@@ -12,6 +12,7 @@ mod system;
 
 use crate::engine::geometry::Frame;
 use iced::Point;
+use iced::time::Instant;
 use image::RgbaImage;
 #[cfg(test)]
 pub use paint::paint;
@@ -46,7 +47,7 @@ pub enum Seen {
     Sized(usize, (u32, u32), u32),
     Moved(usize, Point),
     Pressed,
-    Released,
+    Released(Instant),
     /// Pressed with the other button.
     Asked,
     Escape,

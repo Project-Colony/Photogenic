@@ -204,6 +204,7 @@ fn show(
         outcome: outcome.clone(),
         veil,
         over,
+        covers: false,
     };
     if let Err(ended) = open_window(start, session) {
         return ended;
@@ -250,23 +251,9 @@ fn open_window(start: Start, session: Session) -> Result<(), Ended> {
 
     // A capture covers the screen it comes from. A picture opened otherwise is
     // in a window like any other, which can be moved and closed.
-    let covers = matches!(&start, Start::Taken(_) | Start::Choice(..));
-    // Hyprland takes the screen back from a game when another window wants it,
-    // but not when the window is a dialog. It knows one by its fixed size.
-    let over = session.over;
-    let settings = iced::window::Settings {
-        size: over.unwrap_or(ui::look::DRAWN_FOR),
-        min_size: Some(over.unwrap_or(ui::look::SMALLEST)),
-        max_size: over,
-        resizable: over.is_none(),
-        fullscreen: covers && over.is_none(),
-        decorations: !covers,
-        #[cfg(target_os = "linux")]
-        platform_specific: iced::window::settings::PlatformSpecific {
-            application_id: env!("CARGO_PKG_NAME").to_string(),
-            ..Default::default()
-        },
-        ..iced::window::Settings::default()
+    let session = Session {
+        covers: matches!(&start, Start::Taken(_) | Start::Choice(..)),
+        ..session
     };
     // iced asks for the first state once, through a function it could call
     // again.
@@ -283,16 +270,15 @@ fn open_window(start: Start, session: Session) -> Result<(), Ended> {
     let result = colony_ui::fonts::BYTES
         .into_iter()
         .fold(
-            iced::application(boot, app::App::update, app::App::view),
-            |application, font| application.font(font),
+            // A program with windows of its own accord: one can go on on
+            // another screen in a new one.
+            iced::daemon(boot, app::App::update, app::App::view_of),
+            |daemon, font| daemon.font(font),
         )
-        .title(NAME)
-        .window(settings)
-        // The window asks first when there is work to lose.
-        .exit_on_close_request(false)
+        .title(|_: &app::App, _| NAME.to_string())
         // The symbols and the corners are shapes.
         .antialiasing(true)
-        .theme(app::App::theme)
+        .theme(|app: &app::App, _| app.theme())
         .subscription(app::App::subscription)
         .default_font(colony_ui::ui_font())
         .run();
@@ -301,6 +287,29 @@ fn open_window(start: Start, session: Session) -> Result<(), Ended> {
         eprintln!("{}", t_with("no_window", &[("reason", &error.to_string())]));
         Ended::Failed
     })
+}
+
+/// The window of a capture covers its screen. `over` is the size of a screen
+/// that a game has: Hyprland takes it back from the game when another window
+/// wants it, but not when this window is a dialog, which it knows by its fixed
+/// size.
+pub fn window_settings(covers: bool, over: Option<Size>) -> iced::window::Settings {
+    iced::window::Settings {
+        size: over.unwrap_or(ui::look::DRAWN_FOR),
+        min_size: Some(over.unwrap_or(ui::look::SMALLEST)),
+        max_size: over,
+        resizable: over.is_none(),
+        fullscreen: covers && over.is_none(),
+        decorations: !covers,
+        // The window asks first when there is work to lose.
+        exit_on_close_request: false,
+        #[cfg(target_os = "linux")]
+        platform_specific: iced::window::settings::PlatformSpecific {
+            application_id: env!("CARGO_PKG_NAME").to_string(),
+            ..Default::default()
+        },
+        ..iced::window::Settings::default()
+    }
 }
 
 /// Through OpenGL, iced leaves out shapes: the bar would have no symbols. A

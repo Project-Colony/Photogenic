@@ -94,6 +94,12 @@ pub struct App {
     scale_factor: f32,
     /// The window covers the screen, or will again once a dialog is closed.
     is_full: bool,
+    /// The one window. It is another one after a choice on another screen.
+    id: Option<window::Id>,
+    /// It is asked for and not there yet.
+    is_awaited: bool,
+    /// The window before it, on its way out, with the screen that it shows.
+    left: Option<(window::Id, Table)>,
     pub now: Instant,
 
     /// The pointer of the keyboard over the picture, in its pixels.
@@ -129,7 +135,8 @@ pub struct App {
     veil: Option<Veil>,
     /// The keys that are held, for what happens outside of the window.
     modifiers: Modifiers,
-    has_drawn: bool,
+    /// When the window drew its first picture.
+    drawn: Option<Instant>,
     /// The file that was saved, and what was on the picture then.
     saved: Option<(Arc<Document>, PathBuf)>,
 }
@@ -144,6 +151,8 @@ pub struct Session {
     /// The size of the screen, when the window has to lie over it without
     /// asking for all of it: a game would lose it.
     pub over: Option<Size>,
+    /// The window covers its screen.
+    pub covers: bool,
 }
 
 pub struct Opening {
@@ -315,15 +324,18 @@ pub enum Message {
     DismissNotice,
     NoticeOver(usize),
     Frame(Instant),
-    Resized(Size),
-    Rescaled(f32),
+    Resized(window::Id, Size),
+    Rescaled(window::Id, f32),
     Opening(window::Id, Size),
+    Closed(window::Id),
 }
 
 impl App {
     /// The state at launch, with the saved preferences in effect before the
     /// first frame is drawn.
     pub fn boot(start: Start, session: Session) -> (Self, Task<Message>) {
+        let settings = crate::window_settings(session.covers, session.over);
+        let (id, opened) = window::open(settings);
         let prefs_path = preferences::file_path();
         let loaded = prefs_path
             .as_deref()
@@ -337,6 +349,7 @@ impl App {
 
         let mut app = Self::new(prefs);
         app.prefs_path = prefs_path;
+        app.id = Some(id);
         app.last_frame = last_frame::file_path();
         app.request = session.request;
         app.lock = session.lock;
@@ -356,7 +369,10 @@ impl App {
         let photos = app.load_photos(false);
         let settled = app.settle(true);
         trace::mark("the window is asked for");
-        (app, Task::batch([notice, begun, photos, settled, seen]))
+        (
+            app,
+            Task::batch([opened.discard(), notice, begun, photos, settled, seen]),
+        )
     }
 
     pub fn new(prefs: Prefs) -> Self {
@@ -380,6 +396,9 @@ impl App {
             window,
             scale_factor: 1.0,
             is_full: false,
+            id: None,
+            is_awaited: true,
+            left: None,
             now,
             cross: None,
             steps: 0,
@@ -406,7 +425,7 @@ impl App {
             has_last_frame: false,
             veil: None,
             modifiers: Modifiers::empty(),
-            has_drawn: false,
+            drawn: None,
             saved: None,
         }
     }
@@ -474,13 +493,12 @@ impl App {
     pub fn update(&mut self, message: Message) -> Task<Message> {
         if let Message::Frame(now) = message {
             self.now = self.now.max(now);
-            self.uncover();
-            return Task::none();
+            return self.uncover();
         }
         self.now = self.now.max(Instant::now());
         let follows_hand = matches!(
             message,
-            Message::Pointed(_) | Message::Seen(_) | Message::Resized(_)
+            Message::Pointed(_) | Message::Seen(_) | Message::Resized(..)
         );
         let done = self.receive(message);
         let settled = self.settle(follows_hand);
@@ -686,14 +704,48 @@ impl App {
                 self.notice = self.notice.take().filter(|notice| notice.number != number);
             }
             Message::Frame(_) => {}
-            Message::Resized(size) => self.resize(size, self.scale_factor),
-            Message::Rescaled(scale) => self.resize(self.window, scale),
-            Message::Opening(id, size) => {
+            Message::Resized(id, size) if self.is_own(id) => {
                 self.resize(size, self.scale_factor);
-                return window::scale_factor(id).map(Message::Rescaled);
             }
+            Message::Rescaled(id, scale) if self.is_own(id) => self.resize(self.window, scale),
+            Message::Opening(id, size) if self.is_own(id) => {
+                self.id = Some(id);
+                self.is_awaited = false;
+                self.resize(size, self.scale_factor);
+                return window::scale_factor(id).map(move |scale| Message::Rescaled(id, scale));
+            }
+            // Not by this program, so nothing can be asked any more.
+            Message::Closed(id) if self.is_own(id) => return iced::exit(),
+            Message::Closed(_) => {}
+            // Of the window that has just been left.
+            Message::Resized(..) | Message::Rescaled(..) | Message::Opening(..) => {}
         }
         Task::none()
+    }
+
+    fn is_own(&self, id: window::Id) -> bool {
+        self.id.is_none_or(|own| own == id)
+    }
+
+    /// Goes on in a new window on another screen. The desktop opens it where
+    /// the pointer is, and gives it the keyboard: here, the keys would go to
+    /// whatever is under the pointer over there.
+    fn go_to(
+        &mut self,
+        size: Size,
+        scale_factor: f32,
+        is_taken: bool,
+        table: Table,
+    ) -> Task<Message> {
+        let over = is_taken.then_some(size);
+        let (id, opened) = window::open(crate::window_settings(true, over));
+        // The first one stays until the other is there: without any window, the
+        // desktop would take the keyboard back to where it was.
+        self.left = self.id.replace(id).map(|old| (old, table));
+        (self.is_awaited, self.drawn) = (true, None);
+        self.is_full = over.is_none();
+        self.resize(size, scale_factor);
+        opened.discard()
     }
 
     fn resize(&mut self, window: Size, scale_factor: f32) {
@@ -709,9 +761,12 @@ impl App {
     }
 
     /// The window has drawn itself: what stood for it goes.
-    fn uncover(&mut self) {
-        if !self.has_drawn {
-            self.has_drawn = true;
+    fn uncover(&mut self) -> Task<Message> {
+        if self.is_awaited {
+            return Task::none();
+        }
+        if self.drawn.is_none() {
+            self.drawn = Some(self.now);
             trace::mark("the window has drawn itself");
         }
         let is_held = matches!(&self.stage, Stage::Choosing(choosing) if choosing.is_held());
@@ -720,6 +775,11 @@ impl App {
             if !veil.is_over_the_window() && !matches!(self.stage, Stage::Choosing(_)) {
                 self.veil = None;
             }
+        }
+        let is_covered = self.veil.as_ref().is_some_and(Veil::is_over_the_window);
+        match self.left.take_if(|_| !is_covered) {
+            Some((old, _)) => window::close(old),
+            None => Task::none(),
         }
     }
 
@@ -1040,7 +1100,7 @@ impl App {
         let motion = &self.motion;
         // What stands for the window leaves with the time.
         let is_covered = self.veil.as_ref().is_some_and(Veil::is_over_the_window);
-        if is_covered || !self.has_drawn {
+        if is_covered || self.drawn.is_none() || self.left.is_some() {
             return true;
         }
         self.opening.is_some() && colony_ui::effects_enabled()
@@ -1084,6 +1144,14 @@ impl App {
 
     pub fn view(&self) -> Element<'_, Message> {
         screens::view(self)
+    }
+
+    /// The same, or the last picture of the window that is on its way out.
+    pub fn view_of(&self, id: window::Id) -> Element<'_, Message> {
+        match &self.left {
+            Some((old, table)) if *old == id => screens::still(table, self.window),
+            _ => self.view(),
+        }
     }
 }
 
@@ -1135,8 +1203,9 @@ fn listen(event: Event, status: event::Status, id: window::Id) -> Option<Message
     match event {
         Event::Window(event) => match event {
             window::Event::Opened { size, .. } => Some(Message::Opening(id, size)),
-            window::Event::Resized(size) => Some(Message::Resized(size)),
-            window::Event::Rescaled(scale) => Some(Message::Rescaled(scale)),
+            window::Event::Resized(size) => Some(Message::Resized(id, size)),
+            window::Event::Rescaled(scale) => Some(Message::Rescaled(id, scale)),
+            window::Event::Closed => Some(Message::Closed(id)),
             window::Event::CloseRequested => Some(Message::Act(keys::Action::Close)),
             window::Event::FileDropped(path) => Some(Message::OpenPhoto(path)),
             // The key can be released while another window has the keyboard.

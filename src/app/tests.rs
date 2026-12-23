@@ -1241,7 +1241,7 @@ fn a_region_goes_on_over_the_other_screen() {
             Seen::Moved(1, Point::new(10.0, 20.0)),
             Seen::Pressed,
             Seen::Moved(1, Point::new(109.0, 69.0)),
-            Seen::Released,
+            Seen::Released(Instant::now()),
         ] {
             bench.update(Message::Seen(seen));
         }

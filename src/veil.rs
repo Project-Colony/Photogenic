@@ -14,7 +14,7 @@ use crate::ui::Look;
 use iced::futures::channel::mpsc::{UnboundedReceiver, unbounded};
 use iced::time::{Duration, Instant};
 
-/// The screen of the window comes first in a capture.
+/// The screen where the window opens comes first in a capture.
 const WINDOW: usize = 0;
 /// A desktop can make a new window appear little by little. The picture above
 /// hides that.
@@ -24,6 +24,8 @@ pub struct Veil {
     layers: Layers,
     /// How many screens have a sheet.
     screens: usize,
+    /// The screen of the window, and whether its sheet still stands for it.
+    window: usize,
     is_over_the_window: bool,
     /// When the window drew its first picture.
     since: Option<Instant>,
@@ -70,6 +72,7 @@ impl Veil {
         let veil = Self {
             layers,
             screens,
+            window: WINDOW,
             is_over_the_window: true,
             since: None,
             marks,
@@ -95,8 +98,19 @@ impl Veil {
     pub fn uncover(&mut self, now: Instant, is_held: bool) {
         let since = *self.since.get_or_insert(now);
         if self.is_over_the_window && !is_held && now.duration_since(since) >= SETTLING {
-            self.layers.lift(WINDOW);
+            self.layers.lift(self.window);
             self.is_over_the_window = false;
+        }
+    }
+
+    /// The choice is over. Only one sheet stays, for the window that comes to
+    /// this screen: the one that is there, or a new one.
+    pub fn stay_on(&mut self, screen: usize) {
+        if screen != self.window {
+            (self.window, self.is_over_the_window, self.since) = (screen, true, None);
+        }
+        for other in (0..self.screens).filter(|other| *other != screen) {
+            self.layers.lift(other);
         }
     }
 

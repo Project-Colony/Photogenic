@@ -223,6 +223,22 @@ fn the_hand_takes_over_from_the_keys() {
     assert_eq!(choice.release(), Some(Frame::new(500, 300, 41, 41)));
 }
 
+/// Hyprland releases every button when a window appears, and says nothing of
+/// the hand that still holds one.
+#[test]
+fn a_drag_cut_by_the_desktop_goes_on_until_a_click() {
+    let mut choice = choice();
+    choice.move_to(at(20, 20), LOOSE);
+    choice.press();
+    choice.move_to(at(60, 60), LOOSE);
+    choice.go_on_alone();
+    assert_eq!(choice.release(), None, "the button is no longer known");
+    choice.move_to(at(119, 69), LOOSE);
+    assert_eq!(choice.frame(), Frame::new(20, 20, 100, 50));
+    choice.press();
+    assert_eq!(choice.release(), Some(Frame::new(20, 20, 100, 50)));
+}
+
 #[test]
 fn space_moves_the_region_and_arrows_its_corner_during_a_drag() {
     let mut choice = choice();

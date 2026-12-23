@@ -801,6 +801,7 @@ fn preferences(studio: &Studio) {
     set_locale_french();
     let mut bench = page(3);
     bench.app.window = Size::new(460.0, 640.0);
-    bench.update(Message::Resized(Size::new(460.0, 640.0)));
+    let size = Size::new(460.0, 640.0);
+    bench.update(Message::Resized(window::Id::unique(), size));
     studio.save(bench, "76-preferences-narrow");
 }

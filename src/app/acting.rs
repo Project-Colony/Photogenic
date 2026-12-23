@@ -25,7 +25,7 @@ use crate::trouble;
 use crate::ui::viewfinder::Pointed;
 use crate::ui::{Look, focus};
 use iced::keyboard::Modifiers;
-use iced::time::Duration;
+use iced::time::{Duration, Instant};
 use iced::widget::operation;
 use iced::{Point, Rectangle, Size, Task, Vector};
 use image::RgbaImage;
@@ -258,9 +258,25 @@ impl App {
     /// The part of the screen that was chosen goes on the table.
     fn keep(&mut self, taken: Taken) -> Task<Message> {
         self.notice = None;
+        let elsewhere = match &self.stage {
+            Stage::Choosing(choosing) => choosing.elsewhere(),
+            _ => None,
+        };
+        // Without the editor, there is nothing to show over there.
+        let elsewhere = elsewhere.filter(|_| self.veil.is_some() && !self.is_straight());
+        let home = Stage::Home { problem: None };
+        let moved = match (elsewhere, std::mem::replace(&mut self.stage, home)) {
+            (Some((_, size, scale, is_taken)), Stage::Choosing(choosing)) => {
+                self.go_to(size, scale, is_taken, choosing.table)
+            }
+            _ => Task::none(),
+        };
         self.show_taken(taken);
-        // Its sheet over the window still stands for a window that has not
-        // drawn itself.
+        if let Some(veil) = &mut self.veil {
+            veil.stay_on(elsewhere.map_or(0, |(screen, ..)| screen));
+        }
+        // The sheet over the window still stands for one that has not drawn
+        // itself.
         if self
             .veil
             .as_ref()
@@ -271,7 +287,7 @@ impl App {
         if self.is_straight() {
             return self.finish(Way::Done, After::Close);
         }
-        Task::none()
+        moved
     }
 
     /// Whether the capture ends without the editor.
@@ -440,10 +456,26 @@ impl App {
                 self.say_where_it_stops()
             }
             Seen::Pressed => self.press_on_choice(true),
-            Seen::Released => self.press_on_choice(false),
+            Seen::Released(at) if self.is_cut(at) => {
+                if let Stage::Choosing(choosing) = &mut self.stage {
+                    choosing.go_on_alone();
+                }
+                self.say(t("choice_click_to_end").to_string())
+            }
+            Seen::Released(_) => self.press_on_choice(false),
             Seen::Asked | Seen::Escape => self.act_on_choice(Action::Escape),
             Seen::Sized(..) => Task::none(),
         }
+    }
+
+    /// Whether a button released at `at` is the work of the desktop: Hyprland
+    /// releases them all when a window appears, which this one does shortly
+    /// before it says that it is drawn.
+    fn is_cut(&self, at: Instant) -> bool {
+        const APPEARING: Duration = Duration::from_millis(150);
+        let drawn = self.drawn.unwrap_or_else(Instant::now);
+        let apart = drawn.max(at).duration_since(drawn.min(at));
+        self.veil.is_some() && apart < APPEARING
     }
 
     fn press_on_choice(&mut self, is_down: bool) -> Task<Message> {

@@ -7,6 +7,7 @@ pub mod places;
 pub mod preferences;
 
 use crate::app::choosing::{Choosing, shade};
+use crate::app::desk::Table;
 use crate::app::{Action, App, Label, Message, Notice, Sheet, Stage};
 use crate::engine::editor::Tool;
 use crate::engine::geometry::{Grip, between};
@@ -91,6 +92,13 @@ pub fn view(app: &App) -> Element<'_, Message> {
     layers.into()
 }
 
+/// Only the frozen screen, as if there was no window.
+pub fn still(table: &Table, window: Size) -> Element<'_, Message> {
+    let mut finder = nothing(Rectangle::with_size(window));
+    finder.tiles = table.tiles();
+    finder.into()
+}
+
 /// Whether a message is in nobody's way. If not, it waits.
 fn shows(app: &App, notice: &Notice) -> bool {
     let is_drawing = app.desk().is_some_and(|desk| desk.editor.is_busy());
@@ -131,6 +139,26 @@ pub fn corners(app: &App, places: &Places) -> Corners {
     corners
 }
 
+fn nothing<'a>(window: Rectangle) -> Viewfinder<'a, Message> {
+    Viewfinder {
+        tiles: Vec::new(),
+        enlarged: false,
+        clip: window,
+        lit: None,
+        shade: 0.0,
+        outline: None,
+        thirds: false,
+        knobs: Vec::new(),
+        corners: None,
+        cross: None,
+        caret: None,
+        accent: Color::WHITE,
+        follows: false,
+        interaction: Box::new(|_| Interaction::Idle),
+        on_pointer: Message::Pointed,
+    }
+}
+
 /// The enlarged pixels under the pointer, above everything else: the hand
 /// brings them where the eyes are.
 fn loupe<'a>(app: &App, choosing: &Choosing) -> Element<'a, Message> {
@@ -153,23 +181,9 @@ fn viewfinder<'a>(app: &'a App, look: &Look, places: &Places) -> Viewfinder<'a, 
     for ink in &mut corners.inks {
         *ink = ink.scale_alpha(1.0 - flight);
     }
-    let mut finder = Viewfinder {
-        tiles: Vec::new(),
-        enlarged: false,
-        clip: window,
-        lit: None,
-        shade: 0.0,
-        outline: None,
-        thirds: false,
-        knobs: Vec::new(),
-        corners: (!app.is_bare).then_some(corners),
-        cross: None,
-        caret: None,
-        accent: look.accent,
-        follows: false,
-        interaction: Box::new(|_| Interaction::Idle),
-        on_pointer: Message::Pointed,
-    };
+    let mut finder = nothing(window);
+    finder.corners = (!app.is_bare).then_some(corners);
+    finder.accent = look.accent;
     if let Some(table) = app.table() {
         finder.tiles = table.tiles();
         finder.enlarged = table.view.zoom() >= 1.0;

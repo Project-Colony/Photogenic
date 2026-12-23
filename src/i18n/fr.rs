@@ -183,6 +183,10 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("choice_region", "une zone"),
     ("choice_click", "Clic"),
     ("choice_window", "une fenêtre"),
+    (
+        "choice_click_to_end",
+        "La fenêtre vient de s’ouvrir et a relâché le bouton. Cliquez où la zone se termine.",
+    ),
     ("choice_screen", "tout l’écran"),
     ("choice_again", "la même que la dernière fois"),
     ("choice_next_screen", "l’autre écran"),
