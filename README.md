@@ -172,9 +172,11 @@ the one of the tool you used before. They are read where they are. The date come
 the name of the file when it has one, or else from the file itself.
 
 - Type a date or a part of a name to go there: `12/11`, `november`, `firefox`. A date
-  starts with the day. The arrow keys then go from one match to the next.
-- Click or Enter opens a photo, and Escape comes back to the table. Ctrl+click, Space
-  or the round mark on a photo choose several.
+  starts with the day. The other photos turn pale, and the arrow keys go from one match
+  to the next. Photogenic only writes the name of the program in its files when
+  Preferences ask for it, and most other tools never do.
+- Click or Enter opens a photo. Escape and Enter then come back to the table. Ctrl+click,
+  Space or the round mark on a photo choose several.
 - `C` copies the picture, or the files when there are several.
 - Delete lists the chosen photos, then moves them to the bin of your system. Ctrl+Z
   puts them back until the window closes. On Windows, the Recycle Bin does that.
@@ -182,10 +184,13 @@ the name of the file when it has one, or else from the file itself.
 ![The table of the photos, with one of them chosen](assets/screenshots/table.png)
 
 What you draw on a photo can be changed again for 30 days: open it from the pile or the
-table, and its arrows, texts and numbers are still objects. Masks and crops are final.
-They are in the pixels, and what they hide is not kept with them. An object that a mask
-covers goes into the pixels with it. When another program has changed the file since,
-the photo opens flat and a sentence says so.
+table, and its arrows, texts and numbers are still objects. Under the pointer, such a
+photo says "Open and change". Masks and crops are final. They are in the pixels, and what
+they hide is not kept with them. An object that a mask covers goes into the pixels, with
+the ones that touch it, and so does a text that the crop cuts. A sentence says so when
+you open the photo again. When another program has changed the file since, the photo opens
+flat, with a sentence too. Enter on a photo that you did not change copies it and saves no
+second file.
 
 If Photogenic or the desktop stops while you draw, the work waits on top of the pile and
 on the table, with a dot, until you log out. This uses the session folder
@@ -193,14 +198,14 @@ on the table, with a dot, until you log out. This uses the session folder
 
 A mask placed on a photo that was already saved, or copied, does not change the first
 one. When you finish, Photogenic names the file that still shows what you masked and can
-move it to the bin. It does not touch a clipboard history, which may have kept an earlier
-copy.
+move it to the bin. If you kept it on the screen, it leaves the screen too. A clipboard
+history may have kept an earlier copy: Photogenic does not touch it.
 
 `P` on a photo, or a drag out of the open pile, keeps it on the screen: above the
 windows, on every workspace, under a game in full screen. Drag it anywhere, also to the
 other monitor. The wheel changes its size, a double click opens it, and a middle click or
-the cross in its corner removes it. `P` again removes it too. It appears in captures. This works on
-Hyprland, Sway and niri.
+the cross in its corner removes it. `P` again removes it too. There can be eight at a
+time. They appear in captures. This works on Hyprland, Sway and niri.
 
 A click on the program's name opens Preferences: the folder of the captures, the
 name of the program at the end of the file names, the mouse pointer in captures, the
@@ -294,7 +299,7 @@ network code and connects to no server.
 |---|---|---|
 | Your captures | stored on this computer | `Pictures/Photogenic` (or the name of that folder in your language), or the folder you choose, one PNG for each. The photos in the corner are made from these files and kept nowhere. The file holds the pixels and nothing about you or the program. What you delete on the table goes to the bin of your system |
 | The copied picture | kept in memory | by a small process without a window, which ends when something else is copied. A clipboard history can keep its own copy |
-| What can still be changed in a photo | stored on this computer | `negatives` in the data folder, which only you can open. The picture with its masks and its crop, and the list of your arrows, texts and numbers. Written when you save a picture that you drew on, erased after 30 days or beyond 500 MB, or at once from Preferences, where you can also turn it off. When the photo goes to the bin from the table, this goes at the next start |
+| What can still be changed in a photo | stored on this computer | `negatives` in the data folder, which only you can open. The picture with its masks and its crop, and the list of your arrows, texts and numbers. Written when you save a picture that you drew on, erased after 30 days or beyond 500 MB, or at once from Preferences, where you can also turn it off. When the photo goes to the bin from the table, this waits one day for it to come back, then goes at the next start |
 | Work in progress | kept in memory | `photogenic-unfinished-...` in the session folder, in the same form. Erased when you finish or give up, and when you log out |
 | Photos kept on the screen | kept in memory | by one small process, which ends with the last photo |
 | Your preferences | stored on this computer | `preferences/preferences.json` in the config folder, with the last tool, its variant and the last colour, written when you change one, open your first picture or close the window, and read at launch |
