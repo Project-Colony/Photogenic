@@ -394,8 +394,9 @@ impl Strip {
         let start = ((offset + from as isize).max(0) as usize).min(part.lines());
         part.truncate(start, stride);
         part.sketch.extend_from_slice(&second.sketch[from..]);
-        part.pixels
-            .extend_from_slice(&second.pixels[from * stride..]);
+        let more = &second.pixels[from * stride..];
+        part.pixels.reserve_exact(more.len());
+        part.pixels.extend_from_slice(more);
         if self.part > first {
             self.part = first;
             self.at += offset;
@@ -411,7 +412,9 @@ impl Strip {
         parts
             .map(|(index, part)| {
                 let start = if index > 0 { top.min(part.lines()) } else { 0 };
-                let end = part.lines() - if index < last { bottom } else { 0 };
+                // The last part can be cut short by the largest size.
+                let footer = if index < last { bottom } else { 0 };
+                let end = part.lines().saturating_sub(footer);
                 start..end.max(start)
             })
             .collect()
@@ -515,7 +518,8 @@ impl Strip {
             // Without a copy: it can be hundreds of megabytes.
             self.parts.remove(0).pixels
         } else {
-            let mut pixels = Vec::new();
+            let lines = kept.iter().map(Range::len).sum::<usize>() + self.gaps() * GAP;
+            let mut pixels = Vec::with_capacity(lines * stride);
             for (index, (part, kept)) in self.parts.iter().zip(&kept).enumerate() {
                 if index > 0 {
                     let gap = (0..GAP).flat_map(|line| (0..stride / 4).map(move |x| (line, x)));

@@ -289,14 +289,14 @@ mod tests {
             .iter()
             .map(|pixel| pixel[3])
             .collect();
-        assert!(covers.contains(&255) && covers.contains(&(HALO as u8)));
+        assert!(covers.contains(&255) && covers.contains(&(HALO_OVER_ANYTHING as u8)));
         let nothing = covers.iter().filter(|cover| **cover == 0).count();
         assert!(nothing > covers.len() * 8 / 10);
         // Two arms never lie on one another, which would show on the halo.
         assert!(
             covers
                 .iter()
-                .all(|cover| [0, 255, HALO as u8].contains(cover))
+                .all(|cover| [0, 255, HALO_OVER_ANYTHING as u8].contains(cover))
         );
     }
 

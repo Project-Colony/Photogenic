@@ -23,7 +23,10 @@ the saved picture. The result goes to the clipboard and to a file.
 > hands: a region over both monitors, a monitor at scale 1.6, a window alone, a window
 > in full screen under the editor, the buttons of the notification, a table of 3,953
 > photos, a photo kept on the screen and moved to the other monitor, work taken up
-> again after the program was killed. Not tried yet:
+> again after the program was killed. Five pages were scrolled there and came out
+> whole: 350 lines of a terminal, a site in Chromium with a fixed header, a side bar and
+> a footer, a comic of 11,900 pixels, a chat from its end to its start, and a page that
+> goes to the right. Not tried yet:
 > niri, HDR, a real game, the file dialogs of the system, pasting into a browser or a
 > chat.
 

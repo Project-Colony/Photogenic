@@ -254,10 +254,10 @@ fn scrolling(studio: &Studio) {
         "120e-scroll-at-the-right",
     );
     let wide = Plan {
-        region: Frame::new(0, 90, 1920, 990),
+        region: Frame::new(0, 160, 1920, 920),
         ..beside.clone()
     };
-    let page_wide = Strip::new((*landscape_on(1920, 990)).clone());
+    let page_wide = Strip::new((*landscape_on(1920, 920)).clone());
     save(&wide, 0, Some(&page_wide), Word::Start, "120f-scroll-above");
     let whole = Plan {
         region: Frame::new(0, 0, 1920, 1080),
@@ -275,6 +275,10 @@ fn scrolling(studio: &Studio) {
         ..whole
     };
     save(&alone, 0, None, Word::Start, "120h-scroll-said-before");
+
+    i18n::set_locale(Locale::En);
+    save(&beside, 0, Some(&some), Word::Going, "123-readme-scroll");
+    set_locale_french();
 
     // The choice of what scrolls, then the strip in the editor.
     let mut app = studio.app(SCREEN);
