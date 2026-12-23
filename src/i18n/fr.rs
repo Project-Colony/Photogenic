@@ -192,6 +192,8 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "choice_click_to_end",
         "La fenêtre vient de s’ouvrir et a relâché le bouton. Cliquez où la zone se termine.",
     ),
+    ("choice_alone", "cette fenêtre seule"),
+    ("choice_later", "dans 3 secondes"),
     ("choice_screen", "tout l’écran"),
     ("choice_again", "la même que la dernière fois"),
     ("choice_next_screen", "l’autre écran"),
@@ -223,7 +225,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "size_refused",
-        "Tapez une taille jusqu’à {width}x{height}, ou des proportions comme 16:9. Rien pour une taille libre.",
+        "Tapez une taille jusqu’à {width}x{height}, ou des proportions comme 16:9. Laissez vide pour une taille libre.",
     ),
     ("size_field", "Taper une taille"),
     (
@@ -254,6 +256,8 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("help_view", "Voir"),
     ("help_program", "Fenêtre"),
     ("help_choice", "Choisir ce qu’il faut capturer"),
+    ("help_adjust", "Ajuster la zone"),
+    ("help_take", "Prendre autre chose"),
     ("help_menu", "le menu\u{a0}: annuler, effacer, fermer"),
     ("help_close", "fermer"),
     ("help_keys", "les touches"),
@@ -279,10 +283,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     ("help_choice_alt", "ne pas coller aux bords des fenêtres"),
     ("help_choice_shift", "un carré"),
-    (
-        "help_choice_glass",
-        "la même, et ce qui laisse voir au travers reste transparent",
-    ),
+    ("help_choice_glass", "la même, avec sa transparence"),
     (
         "help_choice_alone",
         "cette fenêtre seule, sans ce qui la couvre, telle qu’elle est maintenant",

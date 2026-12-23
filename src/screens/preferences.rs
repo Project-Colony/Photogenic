@@ -347,10 +347,10 @@ fn shortcuts_page<'a>(app: &App, look: &Look) -> Element<'a, Message> {
     // All of them: another screen can come.
     let choice = keys_of_the_choice(app.desktop.knows_windows(), 2);
     let can_capture = app.cannot_capture.is_none();
-    let choice = can_capture.then_some([choice, keys_of_the_cross()]);
     choice
         .into_iter()
-        .flatten()
+        .chain([keys_of_the_cross()])
+        .filter(|_| can_capture)
         .chain(keys_of_the_editor())
         .fold(page, |page, keys| {
             let lines = keys.lines.into_iter().map(|(key, does)| {

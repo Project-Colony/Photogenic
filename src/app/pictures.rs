@@ -483,8 +483,8 @@ const WINDOWS: [Frame; 2] = [Frame::new(560, 90, 480, 300), Frame::new(60, 60, 6
 impl Studio {
     fn choosing(&self, window: Size, capture: Capture) -> Bench {
         let mut app = self.app(window);
-        app.has_last_frame = true;
         drop(app.begin(Start::Choice(capture, None)));
+        app.has_last_frame = true;
         self.bench(app)
     }
 
@@ -545,6 +545,9 @@ fn choice(studio: &Studio) {
     let mut help = studio.choice(DESIGN);
     help.named(Named::F1);
     studio.save(help, "34-choice-help");
+    let mut large = studio.choice(SCREEN);
+    large.point_at(200.0, 200.0);
+    studio.save(large, "31b-choice-window-1920x1080");
 
     let field = |words: &str, is_entered: bool| {
         let mut bench = studio.choice(DESIGN);
@@ -556,7 +559,11 @@ fn choice(studio: &Studio) {
         }
         bench
     };
-    studio.save(field("", false), "35-size-field");
+    let mut empty = studio.choice(DESIGN);
+    empty.point_at(1100.0, 30.0);
+    empty.update(Message::OpenSize);
+    studio.save(empty, "35-size-field");
+    studio.save(field("", false), "35a-size-of-the-window");
     studio.save(field("1280x72", false), "35b-size-typed");
     studio.save(field("9000x20", true), "35c-size-refused");
     studio.save(field("400x300", true), "35d-size-in-use");
@@ -589,6 +596,10 @@ fn choice(studio: &Studio) {
     let mut stopped = studio.choosing(DESIGN, two(1.25));
     stopped.drag_without_release(&[(800.0, 150.0), (1100.0, 200.0), (1500.0, 420.0)]);
     studio.save(stopped, "36c-another-scale");
+    let mut low = studio.choosing(DESIGN, two(1.25));
+    low.drag_without_release(&[(500.0, 150.0), (1100.0, 200.0), (1500.0, 505.0)]);
+    low.point_at(620.0, 505.0);
+    studio.save(low, "36d-another-scale-at-the-bottom");
 
     let mut alone = studio.choice(DESIGN);
     alone.point_at(200.0, 200.0);

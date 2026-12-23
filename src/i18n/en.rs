@@ -184,6 +184,8 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "choice_click_to_end",
         "The window has just opened and let go of the button. Click where the region ends.",
     ),
+    ("choice_alone", "this window alone"),
+    ("choice_later", "in 3 seconds"),
     ("choice_screen", "the whole screen"),
     ("choice_again", "the same as last time"),
     ("choice_next_screen", "the other screen"),
@@ -215,7 +217,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "size_refused",
-        "Type a size up to {width}x{height}, or proportions such as 16:9. Nothing for any size.",
+        "Type a size up to {width}x{height}, or proportions such as 16:9. Leave it empty for any size.",
     ),
     ("size_field", "Type a size"),
     (
@@ -246,6 +248,8 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("help_view", "View"),
     ("help_program", "Window"),
     ("help_choice", "Choosing what to capture"),
+    ("help_adjust", "Adjusting the region"),
+    ("help_take", "Taking something else"),
     ("help_menu", "the menu: undo, delete, close"),
     ("help_close", "close"),
     ("help_keys", "the keys"),
@@ -274,10 +278,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "do not stick to the edges of the windows",
     ),
     ("help_choice_shift", "a square"),
-    (
-        "help_choice_glass",
-        "the same, and what can be seen through stays transparent",
-    ),
+    ("help_choice_glass", "the same, with its transparency"),
     (
         "help_choice_alone",
         "this window alone, without what covers it, as it is now",

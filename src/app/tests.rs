@@ -1433,6 +1433,37 @@ fn the_field_starts_from_the_size_that_is_lit() {
     });
 }
 
+/// The hand and the eyes are at the corner of the region.
+#[test]
+fn a_message_never_covers_the_edge_of_the_region() {
+    with_globals(|| {
+        let folder = Folder::new("app-notice-place");
+        for (width, scale) in [(1160.0, 1.0), (420.0, 0.6)] {
+            let mut bench = choosing(&folder);
+            let _ = bench.app.say(t("choice_other_scale").to_string());
+            let notice = bench.app.notice.clone().unwrap();
+            bench.app.window.width = width;
+            let look = Look::current(bench.app.window);
+            let places = Places::new(bench.app.window, &look);
+            bench.point_at(200.0 * scale, 150.0);
+            bench.button(mouse::Button::Left, true);
+            for end in (200_u16..550).step_by(10).map(f32::from) {
+                bench.point_at(560.0 * scale, end);
+                let choosing = region(&bench);
+                let bottom = screens::panels::row_of_a_notice(&notice, choosing, &look, &places);
+                // One line in a wide window, three in a narrow one.
+                let height = if width > 1000.0 { 38.0 } else { 60.0 };
+                let words = 560.0 - bottom - height..560.0 - bottom;
+                let lit = choosing.lit();
+                for edge in [lit.y, lit.y + lit.height] {
+                    assert!(!words.contains(&edge), "{width} {end}: {words:?} {edge}");
+                }
+                assert!(words.start >= 0.0, "{width} {end}: {words:?}");
+            }
+        }
+    });
+}
+
 #[test]
 fn a_held_space_moves_the_region_and_the_other_button_leaves() {
     with_globals(|| {

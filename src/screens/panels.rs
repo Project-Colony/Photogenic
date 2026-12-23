@@ -17,7 +17,7 @@ use iced::widget::canvas::Frame as Drawing;
 use iced::widget::{
     Column, column, container, mouse_area, pin, row, scrollable, space, text, text_input, tooltip,
 };
-use iced::{Element, Length, Padding, Point, Size};
+use iced::{Element, Length, Padding, Point, Rectangle, Size};
 
 pub fn sheet<'a>(
     app: &'a App,
@@ -184,33 +184,45 @@ fn keys_of_the_first_screen(can_capture: bool) -> Keys {
     }
 }
 
+/// What to take, how to adjust it, and the other ways to take something.
 /// `screens` is how many there are.
-pub fn keys_of_the_choice(knows_windows: bool, screens: usize) -> Keys {
-    let mut lines = vec![
-        (t("choice_drag").to_string(), "choice_region"),
+pub fn keys_of_the_choice(knows_windows: bool, screens: usize) -> [Keys; 3] {
+    let mut choose = vec![(t("choice_drag").to_string(), "choice_region")];
+    let mut take = Vec::new();
+    if knows_windows {
+        choose.push((t("choice_click").to_string(), "choice_window"));
+        choose.push((t("key_tab").to_string(), "help_choice_tab"));
+        take.push((t("key_w").to_string(), "help_choice_alone"));
+        take.push((t("key_shift_w").to_string(), "help_choice_glass"));
+    }
+    choose.push((t("key_enter").to_string(), "choice_screen"));
+    if screens > 1 {
+        choose.push((t("key_m").to_string(), "choice_next_screen"));
+    }
+    choose.push((t("key_escape").to_string(), "choice_cancel"));
+    take.push((t("key_r").to_string(), "help_choice_again"));
+    take.push((t("key_d").to_string(), "help_choice_later"));
+    let adjust = vec![
+        (t("key_digits").to_string(), "help_choice_size"),
         (t("key_shift").to_string(), "help_choice_shift"),
         (t("key_alt").to_string(), "help_choice_alt"),
         (t("key_space").to_string(), "help_choice_carry"),
-        (t("key_digits").to_string(), "help_choice_size"),
         (t("key_c").to_string(), "help_choice_colour"),
-        (t("key_r").to_string(), "help_choice_again"),
-        (t("key_d").to_string(), "help_choice_later"),
-        (t("key_enter").to_string(), "choice_screen"),
-        (t("key_escape").to_string(), "choice_cancel"),
     ];
-    if knows_windows {
-        lines.insert(1, (t("choice_click").to_string(), "choice_window"));
-        lines.insert(2, (t("key_tab").to_string(), "help_choice_tab"));
-        lines.insert(3, (t("key_w").to_string(), "help_choice_alone"));
-        lines.insert(4, (t("key_shift_w").to_string(), "help_choice_glass"));
-    }
-    if screens > 1 {
-        lines.push((t("key_m").to_string(), "choice_next_screen"));
-    }
-    Keys {
-        title: "help_choice",
-        lines,
-    }
+    [
+        Keys {
+            title: "help_choice",
+            lines: choose,
+        },
+        Keys {
+            title: "help_adjust",
+            lines: adjust,
+        },
+        Keys {
+            title: "help_take",
+            lines: take,
+        },
+    ]
 }
 
 /// Without a mouse.
@@ -250,20 +262,28 @@ fn help<'a>(app: &App, look: &Look, places: &Places) -> Element<'a, Message> {
     let groups =
         |keys: Vec<Keys>| Column::with_children(keys.into_iter().map(group)).spacing(look.px(14.0));
     let is_wide = places.window.width > look.px(900.0);
+    let in_two = |left: Vec<Keys>, right: Vec<Keys>| {
+        let both = row![groups(left), groups(right)].spacing(look.px(32.0));
+        (both.into(), 900.0)
+    };
     let (lists, width): (Element<'a, Message>, f32) = match &app.stage {
         Stage::Home { .. } => {
             let keys = keys_of_the_first_screen(app.cannot_capture.is_none());
             (group(keys), 460.0)
         }
         Stage::Choosing(choosing) => {
-            let choice = keys_of_the_choice(choosing.knows_windows(), choosing.screens());
-            let keys = vec![choice, keys_of_the_cross()];
-            (groups(keys).into(), 500.0)
+            let [choose, adjust, take] =
+                keys_of_the_choice(choosing.knows_windows(), choosing.screens());
+            let cross = keys_of_the_cross();
+            if is_wide {
+                in_two(vec![choose, cross], vec![adjust, take])
+            } else {
+                (groups(vec![choose, adjust, take, cross]).into(), 500.0)
+            }
         }
         Stage::Editing(_) if is_wide => {
             let [draw, end, view, program] = keys_of_the_editor();
-            let both = row![groups(vec![draw, end]), groups(vec![view, program])];
-            (both.spacing(look.px(32.0)).into(), 900.0)
+            in_two(vec![draw, end], vec![view, program])
         }
         Stage::Editing(_) => (groups(keys_of_the_editor().into()).into(), 460.0),
     };
@@ -392,7 +412,7 @@ pub fn notice<'a>(
         });
     let close = glass::cross(look, look.glass_muted, Message::DismissNotice);
     let content = row![
-        container(sentence).max_width((places.window.width - look.px(130.0)).min(look.px(760.0))),
+        container(sentence).max_width(notice_width(look, places)),
         close
     ]
     .spacing(look.px(10.0))
@@ -415,6 +435,10 @@ pub fn size_of_choice<'a>(
     look: &Look,
     places: &Places,
 ) -> Element<'a, Message> {
+    let is_said_by_the_loupe = choosing.is_drawing() && choosing.loupe(places.window).is_some();
+    if choosing.field.is_none() && is_said_by_the_loupe {
+        return space().into();
+    }
     let size = size_of(choosing.frame());
     let (width, height) = label_size(12.0, look);
     let left = |width: f32| {
@@ -524,12 +548,15 @@ pub fn how_to_choose<'a>(
     look: &Look,
     places: &Places,
 ) -> Element<'a, Message> {
-    if choosing.is_drawing() || app.notice.is_some() {
+    if choosing.is_drawing() || app.notice.is_some() || app.sheet.is_some() {
         return space().into();
     }
     let mut ways = vec![("choice_drag", "choice_region")];
     if choosing.knows_windows() {
         ways.push(("choice_click", "choice_window"));
+    }
+    if choosing.window().is_some() {
+        ways.push(("key_w", "choice_alone"));
     }
     ways.push(("key_enter", "choice_screen"));
     if app.has_last_frame {
@@ -538,8 +565,22 @@ pub fn how_to_choose<'a>(
     if choosing.screens() > 1 {
         ways.push(("key_m", "choice_next_screen"));
     }
+    ways.push(("key_d", "choice_later"));
     ways.push(("key_escape", "choice_cancel"));
     ways.push(("key_f1", "help_keys"));
+    let (gap, line_gap) = (look.px(24.0), look.px(4.0));
+    let inside = places.window.width - 24.0 - look.px(40.0);
+    // As the row below wraps them.
+    let mut lines = 1.0;
+    let mut end = -gap;
+    for (key, does) in &ways {
+        let width = length_of(t(key), look) + look.px(8.0) + length_of(t(does), look);
+        end += gap + width;
+        if end > inside {
+            (lines, end) = (lines + 1.0, width);
+        }
+    }
+    let height = lines * (line_height(look) + line_gap) - line_gap + look.px(22.0);
     let ways = ways.into_iter().map(|(key, does)| {
         row![
             words(look, t(key), 13.0, look.glass_ink).font(look.typo.bold),
@@ -548,34 +589,77 @@ pub fn how_to_choose<'a>(
         .spacing(look.px(8.0))
         .into()
     });
-    let line = row(ways)
-        .spacing(look.px(24.0))
-        .wrap()
-        .vertical_spacing(look.px(4.0));
-    let usual = places.window.height - places.bar.y - places.bar.height;
-    let height = look.sz(13.0) * 1.3 + look.px(22.0);
-    let gap = look.px(10.0);
-    // From the bottom of the window to the edge of the part that is lit. The
-    // user looks at this edge, so the words go under it, or well above.
-    let lit = choosing.lit();
-    let edge = places.window.height - lit.y - lit.height;
-    let bottom = if edge < usual - gap || edge > usual + height + gap {
-        usual
-    } else if edge >= height + 2.0 * gap {
-        (edge - height) / 2.0
-    } else {
-        edge + height + 2.0 * gap
-    };
+    let line = row(ways).spacing(gap).wrap().vertical_spacing(line_gap);
+    let bottom = clear_of_the_edge(choosing, height, look, places);
     // The words give way to a hand that comes for what is under them.
     let row = places.window.height - bottom - height / 2.0;
     let is_near = |at: Point| (at.y - row).abs() < height / 2.0 + look.px(28.0);
     let loupe = choosing.loupe(places.window).map(|(place, _)| place);
-    let is_under = |loupe: iced::Rectangle| {
+    let is_under = |loupe: Rectangle| {
         let middle = loupe.y + loupe.height / 2.0;
-        (middle - row).abs() < (loupe.height + height) / 2.0 + gap
+        (middle - row).abs() < (loupe.height + height) / 2.0 + look.px(10.0)
     };
     if choosing.pointer().is_some_and(is_near) || loupe.is_some_and(is_under) {
         return space().into();
     }
     pill(look, line, bottom, places)
+}
+
+/// The width of words in the letters of the pills, which all have the same.
+fn length_of(words: &str, look: &Look) -> f32 {
+    words.chars().count() as f32 * look.sz(13.0) * 0.62
+}
+
+fn line_height(look: &Look) -> f32 {
+    look.sz(13.0) * 1.3
+}
+
+/// Where a pill of this height goes during a choice, from the bottom of the
+/// window. The user looks at the edge of the part that is lit, so the words go
+/// under it, or well above.
+fn clear_of_the_edge(choosing: &Choosing, height: f32, look: &Look, places: &Places) -> f32 {
+    let usual = places.window.height - places.bar.y - places.bar.height;
+    let gap = look.px(10.0);
+    let lit = choosing.lit();
+    let edge = places.window.height - lit.y - lit.height;
+    if edge < usual - gap || edge > usual + height + gap {
+        usual
+    } else if edge >= height + 2.0 * gap {
+        (edge - height) / 2.0
+    } else {
+        edge + height + 2.0 * gap
+    }
+}
+
+/// Where a message goes during a choice: as the ways to choose, and to the top
+/// when the hand or the loupe is there.
+pub fn row_of_a_notice(notice: &Notice, choosing: &Choosing, look: &Look, places: &Places) -> f32 {
+    let widest = notice_width(look, places);
+    let mut size = Size::new(0.0, 0.0);
+    for line in notice.text.lines() {
+        let length = length_of(line, look);
+        size.width = length.min(widest).max(size.width);
+        size.height += (length / widest).ceil().max(1.0) * line_height(look);
+    }
+    // With the space around, and the cross that closes it.
+    let size = size + Size::new(look.px(90.0), look.px(22.0));
+    let bottom = clear_of_the_edge(choosing, size.height, look, places);
+    let corner = Point::new(
+        (places.window.width - size.width) / 2.0,
+        places.window.height - bottom - size.height,
+    );
+    let words = Rectangle::new(corner, size).expand(look.px(10.0));
+    let loupe = choosing.loupe(places.window).map(|(place, _)| place);
+    let is_covered = loupe.is_some_and(|loupe| loupe.intersects(&words))
+        || choosing.pointer().is_some_and(|at| words.contains(at));
+    if is_covered {
+        let top = places.under_header + look.px(10.0);
+        (places.window.height - top - size.height).max(0.0)
+    } else {
+        bottom
+    }
+}
+
+fn notice_width(look: &Look, places: &Places) -> f32 {
+    (places.window.width - look.px(130.0)).min(look.px(760.0))
 }

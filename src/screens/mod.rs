@@ -2,7 +2,7 @@
 
 mod bar;
 mod home;
-mod panels;
+pub mod panels;
 pub mod places;
 pub mod preferences;
 
@@ -83,9 +83,10 @@ pub fn view(app: &App) -> Element<'_, Message> {
         }
     }
     if let Some(notice) = app.notice.as_ref().filter(|notice| shows(app, notice)) {
-        let bottom = match app.stage {
+        let bottom = match &app.stage {
             Stage::Home { .. } => 26.0 * places.unit,
-            _ => places.window.height - places.bar.y + 14.0 * places.unit,
+            Stage::Choosing(choosing) => panels::row_of_a_notice(notice, choosing, &look, &places),
+            Stage::Editing(_) => places.window.height - places.bar.y + 14.0 * places.unit,
         };
         layers = layers.push(panels::notice(notice, bottom, &look, &places));
     }
