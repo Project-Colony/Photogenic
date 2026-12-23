@@ -228,6 +228,7 @@ impl Request {
     }
 
     /// The arguments that ask for the same, to start again.
+    #[cfg(any(test, target_os = "linux"))]
     pub fn to_args(&self) -> Vec<OsString> {
         let mut args: Vec<OsString> = Vec::new();
         let mut push = |words: &[&str]| args.extend(words.iter().map(OsString::from));
