@@ -6,7 +6,7 @@ use crate::engine::document::object::{Mask, Text, Thickness};
 use crate::engine::document::variants::Variant;
 use crate::engine::editor::Tool;
 use crate::engine::geometry::between;
-use crate::engine::save;
+use crate::engine::{negative, save};
 use iced::Point;
 use image::Rgba;
 
@@ -132,7 +132,7 @@ fn is_hidden(x: u32, y: u32, crop: Option<Frame>) -> bool {
 
 /// The promise of the program: what is masked or cropped is nowhere. Two
 /// captures that differ only there give the same bytes, in the file, in the
-/// small photos and on the screen.
+/// small photos, on the screen and in what is kept to change the photo later.
 #[test]
 fn a_hidden_pixel_changes_nothing_anywhere() {
     for crop in [None, Some(Frame::new(30, 35, 250, 270))] {
@@ -155,7 +155,8 @@ fn a_hidden_pixel_changes_nothing_anywhere() {
                 canvas.update(&document, document.visible(), zoom);
                 crop.is_none().then(|| pixels_of(&canvas))
             });
-            (save::png(&finished).unwrap(), small, shown)
+            let kept = negative::to_bytes(&negative::seal(&document)).unwrap();
+            (save::png(&finished).unwrap(), small, shown, kept)
         });
         assert!(secrets[0] == secrets[1] && secrets[1] == secrets[2]);
     }

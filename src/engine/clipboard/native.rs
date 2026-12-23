@@ -26,7 +26,7 @@ pub fn copy(what: &Copy) -> Result<Kept, CopyError> {
                 bytes: picture.into_raw().into(),
             })
         }
-        Copy::File { path, .. } => clipboard.set().file_list(&[path]),
+        Copy::Files { paths, .. } => clipboard.set().file_list(paths),
         Copy::Text(text) => clipboard.set_text(*text),
     };
     copied.map_err(|error| failed(error.to_string()))?;

@@ -5,7 +5,8 @@ use super::panels::{keys_of_the_choice, keys_of_the_cross, keys_of_the_editor};
 use super::places::Places;
 use crate::app;
 use crate::app::{App, Label, Message, PAGE, Page};
-use crate::i18n::{t, t_with};
+use crate::dates;
+use crate::i18n::{self, t, t_with};
 use crate::logging;
 use crate::preferences::{Captures, Language};
 use crate::ui::look::{mix, typography};
@@ -239,6 +240,42 @@ fn captures<'a>(app: &App, look: &Look) -> Element<'a, Message> {
         ),
     ]
     .map(|(title, detail, is_on, message)| switch(look, t(title), t(detail), is_on, message));
+    let keeps = captures.keep_negatives;
+    let negatives = switch(
+        look,
+        t("negatives_keep"),
+        t("negatives_keep_desc"),
+        keeps,
+        changed(|captures| captures.keep_negatives = !captures.keep_negatives),
+    );
+    let (count, size) = app.drawer_size.unwrap_or_default();
+    let kept = if count == 0 {
+        t("negatives_none").to_string()
+    } else {
+        let locale = i18n::locale();
+        let count = dates::count(count, locale);
+        let words = [("count", &*count), ("size", &dates::size(size, locale))];
+        t_with("negatives_size", &words)
+    };
+    let mut kept = row![glass::words(look, kept, 13.0, look.muted)]
+        .spacing(14)
+        .align_y(Vertical::Center);
+    if count > 0 {
+        kept = kept.push(action(t("negatives_erase"), Message::EraseNegatives));
+    }
+    let others = captures.others.iter().map(|folder| {
+        let mut without = captures.clone();
+        without.others.retain(|other| other != folder);
+        row![
+            glass::words(look, app::short(folder), 13.0, look.muted),
+            action(t("others_remove"), Message::Captures(without)),
+        ]
+        .spacing(14)
+        .align_y(Vertical::Center)
+        .wrap()
+        .into()
+    });
+    let others = Column::with_children(others).spacing(6);
     let edges = app.prefs.edges;
     let edges = switch(
         look,
@@ -258,7 +295,16 @@ fn captures<'a>(app: &App, look: &Look) -> Element<'a, Message> {
     .push(space().height(4))
     .push(folder_actions.wrap())
     .push(space().height(10))
+    .push(glass::bold(look, t("others_title"), 13.0, look.heading))
+    .push(glass::words(look, t("others_desc"), 12.0, look.muted))
+    .push(others)
+    .push(action(t("others_add"), Message::AddFolder))
+    .push(space().height(10))
     .push(column(toggles).spacing(4))
+    .push(space().height(10))
+    .push(glass::bold(look, t("negatives_title"), 13.0, look.heading))
+    .push(negatives)
+    .push(kept)
     .push(space().height(10))
     .push(glass::bold(look, t("help_draw"), 13.0, look.heading))
     .push(edges)

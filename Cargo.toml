@@ -15,12 +15,17 @@ colony-ui = "0.1.6"
 # The Pictures folder, whatever its name in the user's language.
 dirs = "7.0.0"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
+# Moves a photo to the system's bin with a rename, or refuses. Called from
+# src/engine/bin.rs only.
+dua-trash = "0.1.0"
 # The local time in the names of the saved files.
 jiff = "1.1.1"
 # The dialogs of the system that pick a file or a folder.
 rfd = "0.18.0"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
+# Ties what can still be changed in a photo to the bytes of its file.
+sha2 = "0.11.3"
 # Reads the system language on Linux, Windows and macOS for the Automatic
 # language setting.
 sys-locale = "0.3.2"

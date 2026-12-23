@@ -5,9 +5,12 @@ mod home;
 pub mod panels;
 pub mod places;
 pub mod preferences;
+mod questions;
+pub mod table;
 
 use crate::app::choosing::{Choosing, shade};
 use crate::app::desk::Table;
+use crate::app::photos::Kind;
 use crate::app::{Action, App, Label, Message, Notice, Sheet, Stage};
 use crate::engine::editor::Tool;
 use crate::engine::geometry::{Grip, between};
@@ -33,6 +36,20 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let places = app.places(&look);
     let is_bare = app.is_bare;
     let is_settled = app.leaving.is_none() && !is_bare;
+    if app.is_at_table() {
+        let mut layers = Stack::new().push(table::view(app, &look, &places));
+        let look = table::raised(&look);
+        if let Some(sheet) = &app.sheet {
+            layers = layers.push(panels::sheet(app, sheet, &look, &places));
+        }
+        if app.opening.is_some() {
+            layers = layers.push(panels::opening(&look, &places));
+        } else if let Some(notice) = app.notice.as_ref().filter(|notice| shows(app, notice)) {
+            let bottom = places.above_bar(14.0);
+            layers = layers.push(panels::notice(notice, bottom, &look, &places));
+        }
+        return layers.into();
+    }
 
     let mut layers = Stack::new()
         .push(viewfinder(app, &look, &places))
@@ -107,7 +124,9 @@ fn shows(app: &App, notice: &Notice) -> bool {
         None => true,
         // These open where the message lies.
         Some(Sheet::Colours | Sheet::Variants | Sheet::Endings | Sheet::Menu(_)) => false,
-        Some(Sheet::Help | Sheet::Question(_)) => notice.is_problem,
+        Some(
+            Sheet::Help | Sheet::Question(_) | Sheet::Leftover(_) | Sheet::Bin(_) | Sheet::Photo,
+        ) => notice.is_problem,
     };
     is_clear && !is_drawing && !app.is_bare
 }
@@ -478,17 +497,33 @@ fn pile<'a>(app: &App, look: &Look, places: &Places) -> Element<'a, Message> {
         .map(|photo| Card {
             handle: photo.handle.clone(),
             margin: app::desk::PHOTO_MARGIN,
-            name: photo
-                .path
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned(),
-            on_press: Message::OpenPhoto(photo.path.clone()),
+            name: match photo.kind {
+                Kind::Unfinished => t("photo_unfinished").to_string(),
+                Kind::AndMore(_) => t("photos_all").to_string(),
+                Kind::File => {
+                    let name = photo.path.file_name().unwrap_or_default();
+                    name.to_string_lossy().into_owned()
+                }
+            },
+            open: match photo.kind {
+                Kind::Unfinished => t("photo_resume").to_string(),
+                Kind::AndMore(_) => t("key_g").to_string(),
+                Kind::File => t("photo_open_or_keep").to_string(),
+            },
+            on_press: match photo.kind {
+                Kind::AndMore(_) => Message::OpenTable,
+                _ => Message::OpenPhoto(photo.path.clone()),
+            },
+            on_keep: (photo.kind == Kind::File).then_some(Message::KeepOnScreen),
+            path: photo.path.clone(),
+            has_dot: photo.kind == Kind::Unfinished,
         })
         .collect();
     let is_home = matches!(app.stage, Stage::Home { .. });
     let is_drawing = app.desk().is_some_and(|desk| desk.editor.is_busy());
+    let is_typing = app
+        .desk()
+        .is_some_and(|desk| desk.editor.typing().is_some());
     Pile {
         cards,
         unit: places.pile_unit,
@@ -508,7 +543,7 @@ fn pile<'a>(app: &App, look: &Look, places: &Places) -> Element<'a, Message> {
             words: t("home_no_photos"),
             font: look.typo.regular,
         }),
-        open: t("photo_open"),
+        hears_keys: !is_typing,
         look: *look,
     }
     .into()

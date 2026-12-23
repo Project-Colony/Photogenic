@@ -2,15 +2,15 @@
 //! the two labels of the choice of a region.
 
 use super::places::Places;
-use super::{bar, command, shifted};
+use super::{bar, command, questions, shifted};
 use crate::app;
 use crate::app::choosing::Choosing;
 use crate::app::desk::Desk;
-use crate::app::{Action, After, App, Message, Notice, Sheet, Stage, Way};
+use crate::app::{Action, App, Message, Notice, Sheet, Stage};
 use crate::engine::document::object::Shape;
 use crate::engine::geometry::Frame;
 use crate::i18n::{t, t_with};
-use crate::ui::glass::{Weight, bold, button, panel, words};
+use crate::ui::glass::{bold, panel, words};
 use crate::ui::{Look, Press, Status, glass};
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::canvas::Frame as Drawing;
@@ -29,7 +29,12 @@ pub fn sheet<'a>(
         (Sheet::Colours, Some(desk)) => bar::colours(desk.editor.ink(), look, places),
         (Sheet::Variants, Some(desk)) => bar::variants(desk, look, places),
         (Sheet::Endings, Some(_)) => bar::endings(look, places),
-        (Sheet::Question(after), _) => question(app, after, look, places),
+        (Sheet::Question(after), _) => questions::about_work(app, after, look, places),
+        (Sheet::Leftover(leftover), _) => questions::about_the_first(leftover, look, places),
+        (Sheet::Bin(paths), _) => {
+            questions::about_the_bin(paths, app.table_of_photos.photos(), look, places)
+        }
+        (Sheet::Photo, _) => questions::as_photo(app, look, places),
         (Sheet::Help, _) => help(app, look, places),
         (Sheet::Menu(at), Some(desk)) => menu(desk, *at, look, places),
         _ => space().into(),
@@ -37,7 +42,7 @@ pub fn sheet<'a>(
 }
 
 /// The window behind takes nothing while an answer is awaited.
-fn over_everything<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+pub fn over_everything<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
     let layer = container(content)
         .center(Length::Fill)
         .padding(16)
@@ -46,61 +51,6 @@ fn over_everything<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, 
         .interaction(iced::mouse::Interaction::Idle)
         .on_press(Message::CloseSheet)
         .into()
-}
-
-fn question<'a>(app: &App, after: &After, look: &Look, places: &Places) -> Element<'a, Message> {
-    let is_kept = app.prefs.captures.keep_files;
-    let (title, done, leave) = match after {
-        After::Close | After::Stay => (
-            "question_close",
-            if is_kept {
-                "question_copy_save_close"
-            } else {
-                "question_copy_close"
-            },
-            "question_close_anyway",
-        ),
-        After::Open(_) | After::Show(_) => (
-            "question_replace",
-            if is_kept {
-                "question_copy_and_save"
-            } else {
-                "question_copy"
-            },
-            "question_replace_anyway",
-        ),
-    };
-    let answers = row![
-        button(
-            look,
-            t(done),
-            Weight::Main,
-            Message::Finish(Way::Done, after.clone()),
-        ),
-        button(
-            look,
-            t(leave),
-            Weight::Other,
-            Message::Discard(after.clone())
-        ),
-        button(look, t("question_back"), Weight::Other, Message::CloseSheet),
-    ]
-    .spacing(look.px(8.0))
-    .wrap()
-    .vertical_spacing(look.px(8.0));
-    let content = column![
-        bold(look, t(title), 16.0, look.glass_ink),
-        words(look, t("question_detail"), 13.0, look.glass_muted),
-        space().height(look.px(8.0)),
-        answers,
-    ]
-    .spacing(look.px(8.0));
-    // The panel keeps the clicks on it: only one beside it closes it.
-    over_everything(kept(
-        panel(look, content)
-            .padding(look.px(24.0))
-            .max_width(look.px(560.0).min(places.window.width - 32.0)),
-    ))
 }
 
 fn kept<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
@@ -149,6 +99,7 @@ pub fn keys_of_the_editor() -> [Keys; 5] {
             title: "help_end",
             lines: vec![
                 (t("key_enter").to_string(), "help_done"),
+                (t("key_alt_enter").to_string(), "help_as_photo"),
                 (command("key_c"), "help_copy"),
                 (shifted("key_c"), "help_copy_file"),
                 (command("key_s"), "help_save"),
@@ -176,6 +127,8 @@ pub fn keys_of_the_editor() -> [Keys; 5] {
             lines: vec![
                 (command("key_o"), "home_open"),
                 (command("key_v"), "home_paste"),
+                (t("key_g").to_string(), "photos_all"),
+                (t("key_p_on_photo").to_string(), "photo_keep"),
                 (command("key_comma"), "settings_title"),
                 (t("key_tab").to_string(), "help_tab"),
                 ("F1".to_string(), "help_keys"),
@@ -185,8 +138,9 @@ pub fn keys_of_the_editor() -> [Keys; 5] {
 }
 
 fn keys_of_the_first_screen(can_capture: bool) -> Keys {
-    let capture = can_capture.then(|| ("R".to_string(), "home_capture"));
+    let capture = can_capture.then(|| (command("key_n"), "home_capture"));
     let others = vec![
+        (t("key_g").to_string(), "photos_all"),
         (command("key_o"), "home_open"),
         (command("key_v"), "home_paste"),
         (command("key_comma"), "settings_title"),
@@ -198,6 +152,47 @@ fn keys_of_the_first_screen(can_capture: bool) -> Keys {
         title: "help_program",
         lines: capture.into_iter().chain(others).collect(),
     }
+}
+
+/// Finding photos, choosing them, and what can be done with them.
+pub fn keys_of_the_table() -> [Keys; 3] {
+    [
+        Keys {
+            title: "help_find",
+            lines: vec![
+                (t("key_arrows").to_string(), "help_table_arrows"),
+                (t("key_pages").to_string(), "help_table_pages"),
+                (t("key_ends").to_string(), "help_table_ends"),
+                (t("key_type").to_string(), "help_table_type"),
+                (command("key_f"), "help_table_search"),
+            ],
+        },
+        Keys {
+            title: "help_choose",
+            lines: vec![
+                (t("key_space").to_string(), "help_table_space"),
+                (
+                    format!("{}, {}", command("key_click"), shift_and("key_click")),
+                    "help_table_more",
+                ),
+                (shift_and("key_arrows"), "help_table_extend"),
+                (command("key_a"), "help_select_all"),
+                (t("key_escape").to_string(), "help_table_escape"),
+            ],
+        },
+        Keys {
+            title: "help_photos",
+            lines: vec![
+                (t("key_enter").to_string(), "help_table_open"),
+                (t("key_c").to_string(), "help_table_copy"),
+                (shifted("key_c"), "help_table_copy_files"),
+                (t("key_p").to_string(), "photo_keep"),
+                (t("key_delete").to_string(), "photo_bin"),
+                (command("key_z"), "help_table_back"),
+                (command("key_n"), "home_capture"),
+            ],
+        },
+    ]
 }
 
 /// What to take, how to adjust it, and the other ways to take something.
@@ -284,6 +279,14 @@ fn help<'a>(app: &App, look: &Look, places: &Places) -> Element<'a, Message> {
         (row(columns).spacing(look.px(24.0)).into(), width)
     };
     let (lists, width): (Element<'a, Message>, f32) = match &app.stage {
+        _ if app.is_at_table() => {
+            let [find, choose, act] = keys_of_the_table();
+            if is_wide {
+                in_columns(vec![vec![find], vec![choose], vec![act]])
+            } else {
+                (groups(vec![find, choose, act]).into(), 500.0)
+            }
+        }
         Stage::Home { .. } => {
             let keys = keys_of_the_first_screen(app.cannot_capture.is_none());
             (group(keys), 460.0)
@@ -364,6 +367,11 @@ fn menu<'a>(desk: &Desk, at: Point, look: &Look, places: &Places) -> Element<'a,
             .map(|(name, key, action)| (name, key, act(true, action))),
         );
     }
+    lines.push((
+        "photos_all",
+        t("key_g").to_string(),
+        Some(Message::Act(Action::Album)),
+    ));
     lines.push((
         "help_title",
         "F1".to_string(),

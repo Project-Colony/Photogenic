@@ -67,15 +67,28 @@ fn parts<'a>(what: &Copy<'a>) -> Vec<(&'static str, std::borrow::Cow<'a, [u8]>)>
     match what {
         Copy::Picture(png) => vec![(PNG, (*png).into())],
         Copy::Text(text) => vec![(TEXT, text.as_bytes().into())],
-        Copy::File { path, png } => {
-            let address = address(path);
-            vec![
+        Copy::Files { paths, png } => {
+            let addresses: Vec<_> = paths.iter().map(|path| address(path)).collect();
+            let list: String = addresses.iter().map(|line| format!("{line}\r\n")).collect();
+            let lines: Vec<_> = paths
+                .iter()
+                .map(|path| path.as_os_str().as_bytes())
+                .collect();
+            let picture = png.map(|png| (PNG, png.into()));
+            [
                 // First: it also answers for the older names of a text.
-                (TEXT, path.as_os_str().as_bytes().to_vec().into()),
-                (FILES, format!("{address}\r\n").into_bytes().into()),
-                (GNOME_FILES, format!("copy\n{address}").into_bytes().into()),
-                (PNG, (*png).into()),
+                (TEXT, lines.join(&b'\n').into()),
+                (FILES, list.into_bytes().into()),
+                (
+                    GNOME_FILES,
+                    format!("copy\n{}", addresses.join("\n"))
+                        .into_bytes()
+                        .into(),
+                ),
             ]
+            .into_iter()
+            .chain(picture)
+            .collect()
         }
     }
 }
@@ -402,8 +415,11 @@ mod tests {
 
     #[test]
     fn a_copied_file_is_a_list_a_path_and_a_picture() {
-        let path = Path::new("/home/ada/Images/été 100%.png");
-        let file = Copy::File { path, png: b"png" };
+        let paths = [PathBuf::from("/home/ada/Images/été 100%.png")];
+        let file = Copy::Files {
+            paths: &paths,
+            png: Some(b"png"),
+        };
         let address = "file:///home/ada/Images/%C3%A9t%C3%A9%20100%25.png";
         let written: Vec<_> = parts(&file)
             .into_iter()
@@ -418,9 +434,27 @@ mod tests {
                 (PNG, "png".to_string()),
             ]
         );
-        assert_eq!(single_file(&written[1].1).as_deref(), Some(path));
+        assert_eq!(single_file(&written[1].1).as_ref(), Some(&paths[0]));
         // A program that prefers text must not get a path out of a picture.
         assert_eq!(parts(&Copy::Picture(b"png")).len(), 1);
+
+        let paths = ["/a b.png", "/c.png"].map(PathBuf::from);
+        let files = Copy::Files {
+            paths: &paths,
+            png: None,
+        };
+        let written: Vec<_> = parts(&files)
+            .into_iter()
+            .map(|(_, part)| String::from_utf8(part.into_owned()).unwrap())
+            .collect();
+        assert_eq!(
+            written,
+            [
+                "/a b.png\n/c.png",
+                "file:///a%20b.png\r\nfile:///c.png\r\n",
+                "copy\nfile:///a%20b.png\nfile:///c.png",
+            ]
+        );
     }
 
     /// Runs [`paste_here`] on a desktop of its own, in another process: the

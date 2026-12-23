@@ -5,7 +5,7 @@ use crate::capture_lock;
 use crate::engine::geometry::Frame;
 use crate::engine::render::aim::{self, Glass};
 use crate::i18n::t;
-use crate::layer::{Corners, Layers, Marks, Seen, Spec, Sticker, Touch};
+use crate::layer::{Corners, Layers, Marks, Place, Seen, Spec, Sticker, Touch};
 use crate::screens::places::Places;
 use crate::ui::Look;
 use iced::Size;
@@ -33,6 +33,7 @@ pub fn wait(delay: Duration) -> Countdown {
     let (sender, seen) = mpsc::channel();
     let spec = Spec {
         screen: None,
+        place: Place::Screen,
         ground: None,
         marks: Marks::default(),
         // Known with the size of the screen.

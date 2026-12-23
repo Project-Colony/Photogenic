@@ -6,7 +6,9 @@
 //! `PHOTOGENIC_RENDERER=wgpu` draws them with the graphics card.
 
 mod drawing;
+mod table;
 
+use super::opening::Shown;
 use super::tests::{Bench, frozen, prefs, with_globals};
 use super::*;
 use crate::engine::capture::Capture;
@@ -480,7 +482,7 @@ fn states(studio: &Studio) {
     studio.save(bench, "28b-as-high-as-it-goes");
 
     let mut app = studio.app(DESIGN);
-    let tall = After::Show(white_page(700, 6000));
+    let tall = After::Show(Shown::plain((*white_page(700, 6000)).clone()));
     drop(app.go(tall));
     let bench = studio.bench(app);
     studio.save(bench, "29-tall-picture");

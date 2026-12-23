@@ -45,21 +45,27 @@ impl OpenError {
 }
 
 pub fn file(path: &Path) -> Result<RgbaImage, OpenError> {
+    file_up_to(path, MAX_PIXELS).map(|(picture, _)| picture)
+}
+
+/// The same with the bytes of the file.
+pub fn with_bytes(path: &Path) -> Result<(RgbaImage, Vec<u8>), OpenError> {
     file_up_to(path, MAX_PIXELS)
 }
 
 /// The same for the photos of the pile, which nobody asked to open: a file
 /// that would take a lot of memory is refused.
 pub fn small_file(path: &Path) -> Result<RgbaImage, OpenError> {
-    file_up_to(path, 40_000_000)
+    file_up_to(path, 40_000_000).map(|(picture, _)| picture)
 }
 
-fn file_up_to(path: &Path, max_pixels: u64) -> Result<RgbaImage, OpenError> {
+fn file_up_to(path: &Path, max_pixels: u64) -> Result<(RgbaImage, Vec<u8>), OpenError> {
     let file = File::open(path).map_err(unreadable)?;
     if file.metadata().is_ok_and(|details| details.is_dir()) {
         return Err(OpenError::NotAPicture);
     }
-    decode_up_to(&read(file)?, max_pixels)
+    let bytes = read(file)?;
+    Ok((decode_up_to(&bytes, max_pixels)?, bytes))
 }
 
 /// The picture that another program sends: `grim - | photogenic -`.

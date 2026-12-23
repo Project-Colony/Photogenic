@@ -34,6 +34,9 @@ pub enum Cli {
     /// Photogenic started by itself to keep a copy, see `engine::clipboard`.
     #[cfg(target_os = "linux")]
     KeepCopy,
+    /// The same to show photos on the screen, see `on_screen`.
+    #[cfg(target_os = "linux")]
+    KeepOnScreen,
     Version,
     Help,
     /// The sentence that says what cannot be used.
@@ -109,6 +112,8 @@ pub fn parse(args: impl Iterator<Item = OsString>) -> Cli {
         ["-"] => Cli::StandardInput,
         #[cfg(target_os = "linux")]
         [crate::engine::clipboard::KEEPER] => Cli::KeepCopy,
+        #[cfg(target_os = "linux")]
+        [crate::on_screen::SHOWER] => Cli::KeepOnScreen,
         // A file whose name starts with a dash: "photogenic -- -a.png".
         ["--", _] => Cli::File(PathBuf::from(&given[1])),
         [word, ..] if let Some(what) = what(word) => {

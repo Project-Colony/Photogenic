@@ -120,6 +120,7 @@ pub fn wanted(request: &Request, captures: &Captures, origin: &Origin) -> Option
         pipe: *to == Place::Pipe,
         // A script reads the answer, a key has nobody else to tell.
         announce: *copy,
+        ..Wanted::default()
     })
 }
 

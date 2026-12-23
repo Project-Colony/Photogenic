@@ -146,6 +146,22 @@ pub fn take(with_pointer: bool) -> Result<Capture, CaptureError> {
     })
 }
 
+/// The name of every screen and where it is on the desktop, in points. The one in
+/// use comes first.
+#[cfg(target_os = "linux")]
+pub fn screens() -> Vec<(String, Rectangle)> {
+    let mut screens = wayland::screens();
+    let desktop = hyprland::desktop();
+    let focused = match &desktop {
+        Some(desktop) => desktop.focused_screen().map(str::to_string),
+        None => focus::screen(),
+    };
+    if let Some(focused) = focused {
+        screens.sort_by_key(|(name, _)| *name != focused);
+    }
+    screens
+}
+
 /// The picture of one window without what covers it, as it is now and not when
 /// the screens were captured. What can be seen through it stays transparent.
 #[cfg(target_os = "linux")]

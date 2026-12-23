@@ -5,6 +5,7 @@ use super::*;
 use crate::engine::document::object::{Colour, Thickness};
 use crate::engine::document::variants::Variants;
 use crate::engine::editor::{Editor, Pointer, Tool};
+use crate::engine::negative::{SHADES, from_bytes, seal, to_bytes};
 use crate::engine::render::{Canvas, flatten, text};
 use image::Rgba;
 
@@ -107,7 +108,7 @@ fn pixels(canvas: &Canvas) -> Vec<&[u8]> {
 #[test]
 fn whatever_is_done_nothing_leaks_and_everything_comes_back() {
     text::load_fonts();
-    let mut masks = 0;
+    let (mut masks, mut changeable) = (0, 0);
     for seed in 1..=15 {
         let mut dice = Dice(seed * 0x9E37_79B9);
         let scale = dice.one_of(&[1.0, 1.25, 2.0]);
@@ -147,7 +148,17 @@ fn whatever_is_done_nothing_leaks_and_everything_comes_back() {
             }
         }
         other.picture = Arc::new(picture);
-        assert!(flatten(document) == flatten(&other), "session {seed}");
+        let finished = flatten(document);
+        assert!(finished == flatten(&other), "session {seed}");
+
+        let stored = [document, &other].map(|document| to_bytes(&seal(document)).unwrap());
+        assert!(stored[0] == stored[1], "session {seed}: the negative tells");
+        let again = from_bytes(&stored[0], true).unwrap();
+        let shades = flatten(&again).into_raw().into_iter();
+        let shades = shades.zip(finished.as_raw());
+        let most = shades.map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+        assert!(most <= SHADES, "session {seed}: {most} shades");
+        changeable += usize::from(!again.objects().is_empty());
 
         let last = document.state.clone();
         let mut steps = 0;
@@ -165,4 +176,8 @@ fn whatever_is_done_nothing_leaks_and_everything_comes_back() {
         assert!(editor.document().state == last, "session {seed}");
     }
     assert!(masks > 15, "too few masks to prove anything: {masks}");
+    assert!(
+        changeable >= 8,
+        "photos with something to change: {changeable}"
+    );
 }

@@ -38,6 +38,11 @@ pub fn t_with(key: &str, vars: &[(&str, &str)]) -> String {
     fill(t(key), vars)
 }
 
+/// The same in `locale`.
+pub fn t_with_in(locale: Locale, key: &str, vars: &[(&str, &str)]) -> String {
+    fill(t_in(locale, key), vars)
+}
+
 /// Replaces each `{name}` in `template` with its value from `vars`, in one
 /// pass, so a value that itself contains braces (a folder named `{count}`) is
 /// never substituted again. An unknown placeholder is left as it is.

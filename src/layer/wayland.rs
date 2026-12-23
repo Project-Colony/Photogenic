@@ -5,7 +5,7 @@
 mod sheet;
 
 use super::paint::Marks;
-use super::{Seen, Spec, Touch};
+use super::{Part, Place, Seen, Spec, Touch};
 use iced::Point;
 use iced::time::Instant;
 use sheet::{Sheet, shared};
@@ -51,12 +51,19 @@ const PATIENCE: Duration = Duration::from_millis(250);
 /// The codes of the kernel, which Wayland uses.
 const LEFT_BUTTON: u32 = 0x110;
 const RIGHT_BUTTON: u32 = 0x111;
+const MIDDLE_BUTTON: u32 = 0x112;
 const ESCAPE: u32 = 1;
+/// What a notch of the wheel is worth, on every desktop seen so far.
+const NOTCH: f64 = 15.0;
+/// The callback that wakes the thread that hears, once there is nothing left to
+/// hear. No sheet has this index.
+const OVER: usize = usize::MAX;
 
 /// What the thread that draws has to do.
 enum Order {
     Show(usize, Marks),
     Touch(usize, Touch),
+    Put(usize, Part),
     Lift(usize),
     LiftAll(Sender<()>),
     Configured(usize, u32, (u32, u32)),
@@ -90,6 +97,7 @@ impl Layers {
         let (globals, mut events) = registry_queue_init::<Handler>(&connection)?;
         let queue = events.handle();
         let (orders, received) = mpsc::channel();
+        let is_part = matches!(&specs[..], [spec, ..] if spec.place != Place::Screen);
         let mut handler = Handler {
             outputs: Vec::new(),
             orders: orders.clone(),
@@ -97,6 +105,8 @@ impl Layers {
             under: 0,
             shapes: globals.bind(&queue, 1..=1, ()).ok(),
             pointer: None,
+            is_part,
+            is_over: false,
         };
         let desk = Desk {
             compositor: globals.bind(&queue, 4..=6, ())?,
@@ -140,6 +150,11 @@ impl Layers {
         let _ = self.orders.send(Order::Touch(sheet, touch));
     }
 
+    /// Moves a sheet that covers a part of a screen.
+    pub fn put(&self, sheet: usize, part: Part) {
+        let _ = self.orders.send(Order::Put(sheet, part));
+    }
+
     /// Takes a sheet away. The others stay.
     pub fn lift(&self, sheet: usize) {
         let _ = self.orders.send(Order::Lift(sheet));
@@ -161,9 +176,15 @@ impl Drop for Layers {
     }
 }
 
-/// Reads what the desktop says until the connection ends with the program.
+/// Reads what the desktop says until the last sheet is gone.
 fn listen(mut events: EventQueue<Handler>, mut handler: Handler) {
-    while events.blocking_dispatch(&mut handler).is_ok() {}
+    while !handler.is_over {
+        if events.blocking_dispatch(&mut handler).is_err() {
+            // The desktop has ended.
+            (handler.tell)(Seen::Closed);
+            return;
+        }
+    }
 }
 
 /// What the desktop gives to make surfaces.
@@ -190,12 +211,22 @@ impl Desk {
         let layer = self.shell.get_layer_surface(
             &surface,
             output.map(|output| &output.output),
-            Layer::Overlay,
+            match spec.place {
+                Place::Screen => Layer::Overlay,
+                Place::Part(_) => Layer::Top,
+            },
             NAMESPACE.to_string(),
             queue,
             index,
         );
-        layer.set_anchor(Anchor::Top | Anchor::Bottom | Anchor::Left | Anchor::Right);
+        let corner = Anchor::Top | Anchor::Left;
+        match spec.place {
+            Place::Screen => layer.set_anchor(corner | Anchor::Bottom | Anchor::Right),
+            Place::Part(part) => {
+                layer.set_anchor(corner);
+                put(&layer, part);
+            }
+        }
         // Over the bars of the desktop, which are in the picture too.
         layer.set_exclusive_zone(-1);
         if spec.takes_keys {
@@ -216,6 +247,11 @@ impl Desk {
         sheet.surface.commit();
         sheet
     }
+}
+
+fn put(layer: &ZwlrLayerSurfaceV1, part: Part) {
+    layer.set_size(part.width, part.height);
+    layer.set_margin(part.y, 0, 0, part.x);
 }
 
 /// Draws the sheets, on a thread of its own: a whole screen takes a few
@@ -261,6 +297,8 @@ impl Artist {
                 // Until the desktop has read it, a capture could still show
                 // the last sheet.
                 let _ = self.connection.roundtrip();
+                self.connection.display().sync(&self.queue, OVER);
+                let _ = self.connection.flush();
                 return;
             }
         }
@@ -273,6 +311,7 @@ impl Artist {
             Order::Touch(index, touch) => {
                 self.sheets[index].touch(&self.compositor, &self.queue, touch);
             }
+            Order::Put(index, part) => self.sheets[index].put(part),
             Order::Lift(index) => self.sheets[index].lift(blank, &self.queue),
             Order::LiftAll(sender) => {
                 leaving.push(sender);
@@ -309,6 +348,9 @@ pub struct Handler {
     under: usize,
     shapes: Option<WpCursorShapeManagerV1>,
     pointer: Option<WpCursorShapeDeviceV1>,
+    /// The sheet covers a part of a screen, and can be moved.
+    is_part: bool,
+    is_over: bool,
 }
 
 fn outputs(globals: &GlobalList, queue: &QueueHandle<Handler>, handler: &mut Handler) {
@@ -379,7 +421,10 @@ impl Dispatch<ZwlrLayerSurfaceV1, usize> for Handler {
                 (handler.tell)(sized);
                 Order::Configured(*index, serial, (width, height))
             }
-            zwlr_layer_surface_v1::Event::Closed => Order::Closed(*index),
+            zwlr_layer_surface_v1::Event::Closed => {
+                (handler.tell)(Seen::Closed);
+                Order::Closed(*index)
+            }
             _ => return,
         };
         let _ = handler.orders.send(order);
@@ -396,7 +441,14 @@ impl Dispatch<WlCallback, usize> for Handler {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
+        if *index == OVER {
+            handler.is_over = true;
+            return;
+        }
         let _ = handler.orders.send(Order::Drawn(*index));
+        if handler.is_part {
+            (handler.tell)(Seen::Drawn);
+        }
     }
 }
 
@@ -462,7 +514,11 @@ impl Dispatch<WlPointer, ()> for Handler {
                     handler.under = *index;
                 }
                 if let Some(pointer) = &handler.pointer {
-                    pointer.set_shape(serial, Shape::Crosshair);
+                    let shape = match handler.is_part {
+                        true => Shape::Grab,
+                        false => Shape::Crosshair,
+                    };
+                    pointer.set_shape(serial, shape);
                 }
                 Seen::Moved(handler.under, place(surface_x, surface_y))
             }
@@ -479,8 +535,15 @@ impl Dispatch<WlPointer, ()> for Handler {
                 (LEFT_BUTTON, ButtonState::Pressed) => Seen::Pressed,
                 (LEFT_BUTTON, ButtonState::Released) => Seen::Released(Instant::now()),
                 (RIGHT_BUTTON, ButtonState::Pressed) => Seen::Asked,
+                (MIDDLE_BUTTON, ButtonState::Pressed) => Seen::PressedMiddle,
                 _ => return,
             },
+            wl_pointer::Event::Leave { .. } => Seen::Left,
+            wl_pointer::Event::Axis {
+                axis: WEnum::Value(wl_pointer::Axis::VerticalScroll),
+                value,
+                ..
+            } => Seen::Turned((-value / NOTCH) as f32),
             _ => return,
         };
         (handler.tell)(seen);

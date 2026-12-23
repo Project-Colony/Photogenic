@@ -68,8 +68,8 @@ pub enum Action {
     NextScreen,
     Browse,
     Paste,
-    /// R: a capture from the first screen, the last frame during a choice.
-    Capture,
+    /// R: the last frame, during a choice.
+    Again,
     /// W: the lit window alone. With Shift, it stays transparent.
     Alone(bool),
     /// D: the same choice a little later.
@@ -77,6 +77,20 @@ pub enum Action {
     /// C: the colour under the pointer.
     CopyColour,
     CopyFile,
+    /// P: the photo stays on the screen.
+    Keep,
+    /// G: the table of all the photos, or back to the picture.
+    Album,
+    /// Ctrl+F, on the table.
+    Search,
+    /// Home and End, on the table.
+    End(bool),
+    /// Nothing is chosen on the table any more.
+    LetGo,
+    /// Ctrl+N: a new capture.
+    New,
+    /// Alt+Enter: done, in a white frame.
+    AsPhoto,
     Hide,
     Help,
     Preferences,
@@ -92,7 +106,8 @@ pub fn action(press: &Press, is_typing: bool) -> Option<Action> {
         return with_command(press, shift);
     }
     if press.modifiers.alt() || press.modifiers.logo() {
-        return None;
+        let is_photo = press.key == Key::Named(Named::Enter) && !press.is_repeated;
+        return (is_photo && press.modifiers == Modifiers::ALT).then_some(Action::AsPhoto);
     }
     if let Key::Named(named) = press.key {
         let step = if shift { 10.0 } else { 1.0 };
@@ -113,6 +128,8 @@ pub fn action(press: &Press, is_typing: bool) -> Option<Action> {
             Named::PageDown if shift => Action::Thicker(false),
             Named::PageUp => Action::Reorder(true),
             Named::PageDown => Action::Reorder(false),
+            Named::Home => Action::End(false),
+            Named::End => Action::End(true),
             _ => return None,
         };
         // A key held down only moves things. It never ends the work.
@@ -138,7 +155,9 @@ pub fn action(press: &Press, is_typing: bool) -> Option<Action> {
         Key::Character(letter) => match letter.to_lowercase().as_str() {
             "h" => Some(Action::Hide),
             "m" => Some(Action::NextScreen),
-            "r" => Some(Action::Capture),
+            "g" => Some(Action::Album),
+            "p" => Some(Action::Keep),
+            "r" => Some(Action::Again),
             "w" => Some(Action::Alone(shift)),
             "d" => Some(Action::Later),
             "c" => Some(Action::CopyColour),
@@ -182,12 +201,28 @@ fn with_command(press: &Press, shift: bool) -> Option<Action> {
         'c' => Some(Action::Copy),
         's' if shift => Some(Action::SaveAs),
         's' => Some(Action::Save),
+        'f' => Some(Action::Search),
+        'n' => Some(Action::New),
         'o' => Some(Action::Browse),
         'v' => Some(Action::Paste),
         'w' | 'q' => Some(Action::Close),
         ',' => Some(Action::Preferences),
         _ => None,
     }
+}
+
+/// The letter or the digit that starts a search, in small letters.
+pub fn typed(press: &Press) -> Option<String> {
+    if let Some(digit) = typed_digit(press) {
+        return Some(digit.to_string());
+    }
+    let modifiers = press.modifiers;
+    let Key::Character(letter) = &press.key else {
+        return None;
+    };
+    let is_letter = letter.chars().all(char::is_alphanumeric);
+    let is_free = !modifiers.command() && !modifiers.alt() && !modifiers.logo();
+    (is_letter && is_free && !press.is_repeated).then(|| letter.to_lowercase())
 }
 
 /// The digit that a key has, whatever it writes: a French keyboard writes

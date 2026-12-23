@@ -4,6 +4,7 @@ mod app;
 mod capture_lock;
 mod cli;
 mod countdown;
+mod dates;
 mod engine;
 #[cfg(all(test, target_os = "linux"))]
 #[path = "../tests/fake_desktop/mod.rs"]
@@ -16,6 +17,7 @@ mod i18n;
 mod layer;
 mod logging;
 mod notification;
+mod on_screen;
 mod preferences;
 mod programs;
 mod quick;
@@ -96,11 +98,11 @@ fn main() -> ExitCode {
         }
         #[cfg(target_os = "linux")]
         Cli::KeepCopy => {
-            // The one who asked has read the reason on standard output.
-            return match engine::clipboard::keep(std::io::stdin(), std::io::stdout()) {
-                Ok(()) => ExitCode::SUCCESS,
-                Err(_) => ExitCode::FAILURE,
-            };
+            return status(engine::clipboard::keep(std::io::stdin(), std::io::stdout()));
+        }
+        #[cfg(target_os = "linux")]
+        Cli::KeepOnScreen => {
+            return status(on_screen::run(std::io::stdin(), std::io::stdout()));
         }
         Cli::Version => return report::print(VERSION_LINE),
         Cli::Help => return report::print(&format!("{VERSION_LINE}\n\n{}", usage())),
@@ -114,6 +116,15 @@ fn main() -> ExitCode {
     match open_window(start, Session::default()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(ended) => ended.answer(false),
+    }
+}
+
+/// For a process that has already given its reason to the one who asked.
+#[cfg(target_os = "linux")]
+fn status(ended: std::io::Result<()>) -> ExitCode {
+    match ended {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(_) => ExitCode::FAILURE,
     }
 }
 

@@ -1,8 +1,8 @@
 //! One surface over a screen, with the two buffers that it shows in turn.
 
 use super::Handler;
-use crate::layer::Touch;
 use crate::layer::paint::{Marks, changed, paint};
+use crate::layer::{Part, Touch};
 use image::RgbaImage;
 use std::fs::File;
 use std::io;
@@ -52,6 +52,8 @@ pub struct Sheet {
     buffers: Vec<Buffer>,
     wanted: Marks,
     shown: Option<Marks>,
+    /// Where it has to go, once the desktop has drawn it where it is.
+    next: Option<Part>,
     /// The desktop has not drawn the last picture yet.
     is_waiting: bool,
     life: Life,
@@ -79,6 +81,7 @@ impl Sheet {
             buffers: Vec::new(),
             wanted: marks,
             shown: None,
+            next: None,
             is_waiting: false,
             life: Life::Shown,
         }
@@ -124,6 +127,10 @@ impl Sheet {
 
     pub fn show(&mut self, marks: Marks) {
         self.wanted = marks;
+    }
+
+    pub fn put(&mut self, part: Part) {
+        self.next = Some(part);
     }
 
     pub fn is_gone(&self) -> bool {
@@ -189,8 +196,17 @@ impl Sheet {
             Some(marks) => changed(marks, &self.wanted, height),
             None => 0..height,
         };
+        let next = self.next.take();
+        if let Some(part) = next {
+            super::put(&self.layer, part);
+        }
         let damaged = since(&self.shown);
         if damaged.is_empty() {
+            if next.is_some() {
+                self.surface.frame(queue, self.index);
+                self.surface.commit();
+                self.is_waiting = true;
+            }
             return Ok(());
         }
         while self.buffers.len() < 2 {
@@ -198,6 +214,7 @@ impl Sheet {
             self.buffers.push(buffer);
         }
         let Some(buffer) = self.buffers.iter_mut().find(|buffer| buffer.is_free) else {
+            // Its new place, if any, comes with the picture.
             return Ok(());
         };
         let rows = since(&buffer.painted);

@@ -8,7 +8,7 @@
 
 use crate::app::choosing::Choosing;
 use crate::engine::capture::Capture;
-use crate::layer::{Corners, Layers, Marks, Seen, Spec, Touch};
+use crate::layer::{Corners, Layers, Marks, Place, Seen, Spec, Touch};
 use crate::screens::places::Places;
 use crate::ui::Look;
 use iced::futures::channel::mpsc::{UnboundedReceiver, unbounded};
@@ -59,6 +59,7 @@ impl Veil {
         let specs = capture.screens.iter().zip(&marks);
         let specs = specs.map(|(screen, marks)| Spec {
             screen: Some(screen.name.clone()),
+            place: Place::Screen,
             ground: Some(screen.picture.clone()),
             marks: marks.clone(),
             touch: Touch::Everything,

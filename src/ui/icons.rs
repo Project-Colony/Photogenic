@@ -24,6 +24,12 @@ pub enum Icon {
     Folder,
     Clipboard,
     Cross,
+    Search,
+    Help,
+    Open,
+    Copy,
+    Pin,
+    Bin,
 }
 
 const LINE: f32 = 2.4;
@@ -105,6 +111,84 @@ pub fn draw(frame: &mut Frame, look: &Look, icon: Icon, middle: Point, unit: f32
                     ],
                     &[(-3.5, 0.0), (3.5, 0.0)],
                     &[(-3.5, 5.0), (3.5, 5.0)],
+                ],
+            ),
+            Icon::Search => {
+                lines(3.0, &[&[(3.6, 3.6), (9.0, 9.0)]]);
+                let lens = Path::circle(Point::new(-2.0 * unit, -2.0 * unit), 7.0 * unit);
+                frame.stroke(&lens, line(color, LINE * unit));
+            }
+            Icon::Help => {
+                frame.fill_text(Text {
+                    content: "?".to_string(),
+                    position: Point::ORIGIN,
+                    color,
+                    size: (24.0 * unit).into(),
+                    font: look.typo.bold,
+                    align_x: alignment::Horizontal::Center.into(),
+                    align_y: alignment::Vertical::Center,
+                    ..Text::default()
+                });
+            }
+            // A pencil: the picture goes back to the editor.
+            Icon::Open => lines(
+                LINE,
+                &[
+                    &[
+                        (-9.0, 9.0),
+                        (-7.5, 3.0),
+                        (4.5, -9.0),
+                        (9.0, -4.5),
+                        (-3.0, 7.5),
+                        (-9.0, 9.0),
+                        (-7.5, 3.0),
+                    ],
+                    &[(1.5, -6.0), (6.0, -1.5)],
+                ],
+            ),
+            Icon::Copy => lines(
+                LINE,
+                &[
+                    &[
+                        (-4.0, -4.0),
+                        (9.0, -4.0),
+                        (9.0, 9.0),
+                        (-4.0, 9.0),
+                        (-4.0, -4.0),
+                        (9.0, -4.0),
+                    ],
+                    &[
+                        (-8.0, 4.0),
+                        (-9.0, 4.0),
+                        (-9.0, -9.0),
+                        (4.0, -9.0),
+                        (4.0, -8.0),
+                    ],
+                ],
+            ),
+            Icon::Pin => lines(
+                LINE,
+                &[
+                    &[(-5.0, -9.0), (5.0, -9.0)],
+                    &[
+                        (-3.5, -9.0),
+                        (-3.5, -2.0),
+                        (-7.0, 2.0),
+                        (7.0, 2.0),
+                        (3.5, -2.0),
+                        (3.5, -9.0),
+                    ],
+                    &[(0.0, 2.0), (0.0, 10.0)],
+                ],
+            ),
+            Icon::Bin => lines(
+                LINE,
+                &[
+                    &[(-9.0, -6.0), (9.0, -6.0)],
+                    &[(-3.5, -6.0), (-3.5, -9.5), (3.5, -9.5), (3.5, -6.0)],
+                    &[(-7.0, -6.0), (-6.0, 9.5), (6.0, 9.5), (7.0, -6.0)],
+                    &[(-2.2, -1.5), (-1.8, 5.0)],
+                    &[(2.2, -1.5), (1.8, 5.0)],
                 ],
             ),
             Icon::Less => lines(LINE, &[&[(-6.0, 0.0), (6.0, 0.0)]]),

@@ -36,8 +36,14 @@ pub fn view<'a>(
         labelled(look, disc.into(), label, &key, side)
     };
     let shutter = round(look, look.px(96.0), None)
-        .on_press_maybe(can_capture.then_some(Message::Act(Action::Capture)));
-    let shutter = labelled(look, shutter.into(), t("home_capture"), "R", side);
+        .on_press_maybe(can_capture.then_some(Message::Act(Action::New)));
+    let shutter = labelled(
+        look,
+        shutter.into(),
+        t("home_capture"),
+        &command("key_n"),
+        side,
+    );
     let ways = row![
         way(
             Icon::Folder,
@@ -74,7 +80,7 @@ pub fn view<'a>(
         content = content.push(container(sentence).max_width(look.px(620.0).min(room.width)));
     }
     content = content.push(ways);
-    if is_welcoming(app) {
+    if app.is_welcoming() {
         // As long as there is room for the lines.
         content = content.push(if room.height > look.px(400.0) && !is_narrow {
             welcome(app, look, room.width)
@@ -91,12 +97,6 @@ pub fn view<'a>(
         .padding(room.around)
         .center_y(Length::Fill)
         .into()
-}
-
-/// The first time, on a desktop that can be captured.
-fn is_welcoming(app: &App) -> bool {
-    let has_problem = matches!(&app.stage, Stage::Home { problem: Some(_) });
-    !app.prefs.welcomed && app.cannot_capture.is_none() && !has_problem
 }
 
 /// What the photos leave to the rest of this screen: the left side when the
@@ -162,7 +162,7 @@ impl Room {
     /// Whether the photos can spread at the bottom of the window without
     /// covering the three buttons, or what is said with them.
     pub fn has_free_row(&self, app: &App) -> bool {
-        let says_more = is_welcoming(app)
+        let says_more = app.is_welcoming()
             || app.cannot_capture.is_some()
             || matches!(&app.stage, Stage::Home { problem: Some(_) });
         // The largest button, its name and its key, around the middle.

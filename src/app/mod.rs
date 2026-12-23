@@ -2,19 +2,27 @@
 //! `src/screens/`.
 
 mod acting;
+pub mod album;
+pub mod as_photo;
 pub mod choosing;
 pub mod desk;
 mod dialogs;
 mod keys;
-mod photos;
+pub mod leftover;
+mod opening;
+pub mod photos;
 #[cfg(test)]
 mod pictures;
+mod pinning;
+mod recovery;
 #[cfg(test)]
 pub mod tests;
 
 use crate::capture_lock::CaptureLock;
 use crate::cli::Request;
+use crate::engine::album::Album;
 use crate::engine::background;
+use crate::engine::bin::{BinError, Binned};
 use crate::engine::capture::{self, CaptureError};
 use crate::engine::clipboard::{self, CopyError, PasteError};
 use crate::engine::document::Document;
@@ -23,14 +31,19 @@ use crate::engine::document::variants::{Variant, Variants};
 use crate::engine::editor::Tool;
 use crate::engine::finish::Finished;
 use crate::engine::last_frame;
+use crate::engine::negative::Drawer;
 use crate::engine::open::{self, OpenError};
+use crate::engine::photos::Photo as File;
 use crate::engine::span::{Origin, Taken};
+use crate::engine::unfinished;
 use crate::i18n::{self, t, t_with};
 use crate::layer::Seen;
+use crate::on_screen;
 use crate::preferences::{self, Captures, Language, Prefs};
 use crate::report::{Done, Outcome};
 use crate::screens::places::Places;
 use crate::shortcuts::{self, Desktop};
+use crate::ui::contact::Pick;
 use crate::ui::look::Look;
 use crate::ui::motion::Glide;
 use crate::ui::viewfinder::Pointed;
@@ -40,6 +53,7 @@ use choosing::Choosing;
 use colony_ui::preferences::Change;
 use colony_ui::theme::{active_palette, effective_accent};
 use desk::{Desk, Table, Tone};
+use iced::advanced::image::Handle;
 use iced::futures::channel::mpsc::UnboundedReceiver;
 use iced::keyboard::key::Named;
 use iced::keyboard::{Key, Modifiers};
@@ -51,6 +65,7 @@ use image::RgbaImage;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::SystemTime;
 
 /// The field over the picture.
 pub const FIELD: &str = "text";
@@ -149,6 +164,29 @@ pub struct App {
     drawn: Option<Instant>,
     /// The file that was saved, and what was on the picture then.
     saved: Option<(Arc<Document>, PathBuf)>,
+    /// All the files and copies made of this picture, and the file it was
+    /// opened from.
+    earlier: Vec<leftover::Earlier>,
+    /// The user knows that one of them shows what a mask hides now.
+    has_answered: bool,
+    /// The ones that go to the bin with the end of the work.
+    to_bin: Vec<PathBuf>,
+
+    pub table_of_photos: album::Table,
+    /// The picture comes from the table: Escape goes back to it.
+    came_from_table: bool,
+    /// What went to the bin from here, the last photos at the end.
+    binned: Vec<Vec<Binned>>,
+    /// What can still be changed in finished photos. `None` in the tests, and on
+    /// a system without a folder for it.
+    pub drawer: Option<Drawer>,
+    /// How many photos that is, and their bytes, for Preferences.
+    pub drawer_size: Option<(usize, u64)>,
+    /// Where the work in progress is written. `None` keeps it nowhere.
+    pub session_folder: Option<PathBuf>,
+    recovery: recovery::Recovery,
+    /// The white frame that is about to be sent.
+    pub framed: Option<as_photo::Framed>,
 }
 
 /// What the window gets from the program that opens it.
@@ -246,6 +284,12 @@ pub enum Sheet {
     Menu(Point),
     /// There is work that is neither copied nor saved.
     Question(After),
+    /// An earlier photo shows what a mask hides now.
+    Leftover(Arc<leftover::Leftover>),
+    /// These photos are about to go to the bin.
+    Bin(Arc<[PathBuf]>),
+    /// The picture in a white frame, with a line to type.
+    Photo,
 }
 
 #[derive(Clone)]
@@ -253,7 +297,7 @@ pub enum After {
     Stay,
     Close,
     Open(PathBuf),
-    Show(Arc<RgbaImage>),
+    Show(Arc<opening::Shown>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -273,6 +317,11 @@ pub enum Way {
     CopyFile,
     Save,
     SaveAs(PathBuf),
+    /// As [`Way::Done`], and in a white frame with this line: that one is what
+    /// is copied.
+    Photo(String),
+    /// Everything is already kept. Only the earlier files go.
+    Tidy,
 }
 
 #[derive(Clone)]
@@ -316,7 +365,8 @@ pub enum Message {
     OpenPhoto(PathBuf),
     Browsed(Option<PathBuf>),
     SaveAs(Option<PathBuf>),
-    Opened(usize, Option<Result<Arc<RgbaImage>, OpenError>>),
+    Opened(usize, Option<Result<Arc<opening::Shown>, String>>),
+    Piped(usize, Option<Result<Arc<RgbaImage>, OpenError>>),
     Pasted(usize, Option<Result<Arc<RgbaImage>, PasteError>>),
     Photos(Option<Vec<photos::Photo>>, bool),
     /// The picture of a window alone, and whether it stays transparent.
@@ -326,6 +376,35 @@ pub enum Message {
         f32,
         bool,
     ),
+    /// What becomes of an earlier photo: to the bin, or not.
+    AnswerLeftover(bool),
+    /// The line under the white frame.
+    TypeCaption(String),
+    /// The white frame is drawn, without its line.
+    Framed(Option<Handle>),
+
+    OpenTable,
+    TableRead(Option<Arc<Album>>),
+    /// What the folders look like from outside.
+    Glanced(usize, Vec<Option<SystemTime>>),
+    /// How far, and the height that can be seen.
+    TableScrolled(f32, f32),
+    Developed(File, f32, Option<Handle>),
+    Pick(usize, Pick),
+    LetGo,
+    TypeSearch(String),
+    PhotosCopied(Result<(), String>, String),
+    PutInBin,
+    Binned(Vec<Result<Binned, BinError>>),
+    PutBack(Vec<Result<PathBuf, BinError>>),
+    /// With its middle there in the window.
+    KeepOnScreen(PathBuf, Option<Point>),
+    Kept(on_screen::Answer),
+
+    /// The hand has been still for a moment.
+    KeepWork,
+    WorkKept(Arc<Document>, bool),
+
     /// Something without a picture was copied, or not.
     Copied(Option<Result<(), CopyError>>, String),
 
@@ -340,6 +419,10 @@ pub enum Message {
     Edges(bool),
     PickFolder,
     FolderPicked(Option<PathBuf>),
+    AddFolder,
+    FolderAdded(Option<PathBuf>),
+    EraseNegatives,
+    DrawerSize(Option<(usize, u64)>),
     ShowFolder,
     CopyShortcuts(String),
     Welcomed,
@@ -374,6 +457,8 @@ impl App {
         app.prefs_path = prefs_path;
         app.id = Some(id);
         app.last_frame = last_frame::file_path();
+        app.drawer = Drawer::usual();
+        app.session_folder = unfinished::folder();
         app.request = session.request;
         app.lock = session.lock;
         app.outcome = session.outcome;
@@ -384,11 +469,12 @@ impl App {
             tracing::warn!("cannot read the preferences: {error}");
             app.warn(t("preferences_load_failed").to_string())
         });
-        let begun = app.begin(start);
-        app.is_full &= session.over.is_none();
-        if matches!(app.stage, Stage::Home { .. }) {
+        if matches!(start, Start::Home | Start::Failed(_)) {
             app.cannot_capture = capture::why_not();
         }
+        let begun = app.begin(start);
+        app.is_full &= session.over.is_none();
+        app.tidy_drawer();
         let photos = app.load_photos(false);
         let settled = app.settle(true);
         trace::mark("the window is asked for");
@@ -455,18 +541,46 @@ impl App {
             modifiers: Modifiers::empty(),
             drawn: None,
             saved: None,
+            earlier: Vec::new(),
+            has_answered: false,
+            to_bin: Vec::new(),
+            table_of_photos: album::Table::default(),
+            came_from_table: false,
+            binned: Vec::new(),
+            drawer: None,
+            drawer_size: None,
+            session_folder: None,
+            recovery: recovery::Recovery::default(),
+            framed: None,
+        }
+    }
+
+    /// The first time, on a desktop that can be captured.
+    pub fn is_welcoming(&self) -> bool {
+        let has_problem = matches!(&self.stage, Stage::Home { problem: Some(_) });
+        !self.prefs.welcomed && self.cannot_capture.is_none() && !has_problem
+    }
+
+    /// What is too old goes, away from the window.
+    fn tidy_drawer(&self) {
+        if let Some(drawer) = self.drawer.clone() {
+            std::thread::spawn(move || drawer.tidy(SystemTime::now()));
         }
     }
 
     fn begin(&mut self, start: Start) -> Task<Message> {
         match start {
+            // The first time, how to start comes before the photos.
+            Start::Home if self.prefs.captures.show_last && !self.is_welcoming() => {
+                self.open_table()
+            }
             Start::Home => Task::none(),
             Start::File(path) => self.open(path),
             Start::StandardInput => {
                 let number = self.expect_a_picture();
                 Task::perform(
                     background::run(|| open::standard_input().map(Arc::new)),
-                    move |answer| Message::Opened(number, answer),
+                    move |answer| Message::Piped(number, answer),
                 )
             }
             // This one opens an ordinary window.
@@ -512,8 +626,12 @@ impl App {
         self.stage = Stage::Editing(Box::new(desk));
         // Nothing left to choose: the capture keys work again.
         self.lock = None;
+        self.end_work();
         self.origin = Origin::default();
         self.saved = None;
+        self.earlier.clear();
+        self.has_answered = false;
+        self.table_of_photos.is_open = false;
         self.done = Done::default();
         (self.cross, self.sheet) = (None, None);
         self.motion.flight.jump(0.0);
@@ -548,6 +666,18 @@ impl App {
                 let is_typing = self
                     .desk()
                     .is_some_and(|desk| desk.editor.typing().is_some());
+                if self.is_at_table()
+                    && self.sheet.is_none()
+                    && let Some(letters) = keys::typed(&press)
+                {
+                    // On a chosen photo, these two do something.
+                    let is_for_a_photo = ["c", "p"].contains(&&*letters)
+                        && self.table_of_photos.search.is_none()
+                        && !self.table_of_photos.picked().is_empty();
+                    if !is_for_a_photo {
+                        return self.start_search(&letters);
+                    }
+                }
                 self.steps = if press.is_repeated { self.steps + 1 } else { 0 };
                 if let Some(action) = keys::action(&press, is_typing) {
                     return self.act(action);
@@ -633,12 +763,16 @@ impl App {
                 }
             }
             Message::LeaveField => {
+                if matches!(self.sheet, Some(Sheet::Photo)) {
+                    self.sheet = None;
+                }
+                self.table_of_photos.search = None;
                 if let Stage::Choosing(choosing) = &mut self.stage {
                     choosing.field = None;
                 }
             }
 
-            Message::Finish(way, after) => return self.finish(way, after),
+            Message::Finish(way, after) => return self.end(way, after),
             Message::Finished(document, finished) => return self.finished(&document, finished),
             Message::Discard(after) => {
                 self.sheet = None;
@@ -665,13 +799,53 @@ impl App {
                 return Task::batch([back, saved]);
             }
             Message::Opened(number, answer) => {
+                let answer = answer.unwrap_or_else(|| Err(OpenError::Damaged.message()));
+                return self.arrived(number, answer);
+            }
+            Message::Piped(number, answer) => {
                 let answer = answer.unwrap_or(Err(OpenError::Damaged));
-                return self.arrived(number, answer.map_err(|problem| problem.message()));
+                return self.arrived(number, plain(answer, |problem| problem.message()));
             }
             Message::Pasted(number, answer) => {
                 let answer = answer.unwrap_or(Err(PasteError::Open(OpenError::Damaged)));
-                return self.arrived(number, answer.map_err(|problem| problem.message()));
+                return self.arrived(number, plain(answer, |problem| problem.message()));
             }
+            Message::AnswerLeftover(to_bin) => {
+                if let Some(Sheet::Leftover(leftover)) = self.sheet.clone() {
+                    return self.answer_leftover(&leftover, to_bin);
+                }
+            }
+            Message::TypeCaption(words) => self.type_caption(words),
+            Message::Framed(frame) => self.frame_drawn(frame),
+
+            Message::OpenTable => return self.open_table(),
+            Message::TableRead(album) => return self.table_read(album),
+            Message::Glanced(number, stamps) => return self.glanced(number, &stamps),
+            Message::TableScrolled(scroll, sight) => {
+                let table = &mut self.table_of_photos;
+                (table.scroll, table.sight) = (scroll, sight);
+            }
+            Message::Developed(photo, unit, handle) => self.developed(photo, unit, handle),
+            Message::Pick(photo, pick) => return self.pick(photo, pick),
+            Message::LetGo => return self.act(Action::LetGo),
+            Message::TypeSearch(text) => return self.type_search(text),
+            Message::PhotosCopied(answer, said) => {
+                return match answer {
+                    Ok(()) => self.say(said),
+                    Err(problem) => self.warn(problem),
+                };
+            }
+            Message::PutInBin => {
+                if let Some(Sheet::Bin(paths)) = self.sheet.clone() {
+                    return self.put_in_bin(paths);
+                }
+            }
+            Message::Binned(moved) => return self.are_binned(moved),
+            Message::PutBack(back) => return self.are_back(back),
+            Message::KeepOnScreen(path, at) => return self.keep_on_screen(path, at),
+            Message::Kept(answer) => return self.is_kept(answer),
+            Message::KeepWork => return self.keep_work(),
+            Message::WorkKept(written, is_there) => self.work_kept(written, is_there),
             Message::Photos(photos, is_new) => {
                 if let Some(photos) = photos {
                     self.photos = photos;
@@ -701,8 +875,10 @@ impl App {
                     None => Some(Page::open(0)),
                 };
                 if self.page.is_none() {
-                    return self.load_photos(false);
+                    // The folders can be other ones.
+                    return Task::batch([self.load_photos(false), self.read_table()]);
                 }
+                return self.measure_drawer();
             }
             Message::ShowKeys => {
                 self.sheet = None;
@@ -752,6 +928,20 @@ impl App {
                     self.change_preferences(|prefs| prefs.captures.folder = Some(folder.clone()));
                 return Task::batch([back, saved]);
             }
+            Message::AddFolder => return self.add_folder(),
+            Message::FolderAdded(folder) => {
+                let back = self.after_dialog();
+                let known = self.prefs.captures.folders();
+                let Some(folder) = folder.filter(|folder| !known.contains(folder)) else {
+                    return back;
+                };
+                let saved = self.change_preferences(|prefs| {
+                    prefs.captures.others.push(folder.clone());
+                });
+                return Task::batch([back, saved]);
+            }
+            Message::EraseNegatives => return self.erase_negatives(),
+            Message::DrawerSize(size) => self.drawer_size = size,
             Message::ShowFolder => return self.show_folder(),
             Message::CopyShortcuts(lines) => {
                 self.has_copied_lines = true;
@@ -924,10 +1114,14 @@ impl App {
         self.inks = self.read_inks(&look, &places);
 
         let greeted = self.greet();
-        if wants_keyboard {
-            return Task::batch([greeted, operation::focus(FIELD)]);
-        }
-        greeted
+        let photos = self.settle_table(&look);
+        let work = self.settle_work();
+        let focus = if wants_keyboard {
+            operation::focus(FIELD)
+        } else {
+            Task::none()
+        };
+        Task::batch([greeted, photos, work, focus])
     }
 
     /// The bar goes to the top while it would hide the lower edge of the crop,
@@ -1150,14 +1344,6 @@ impl App {
         )
     }
 
-    fn open(&mut self, path: PathBuf) -> Task<Message> {
-        let number = self.expect_a_picture();
-        Task::perform(
-            background::run(move || open::file(&path).map(Arc::new)),
-            move |answer| Message::Opened(number, answer),
-        )
-    }
-
     fn expect_a_picture(&mut self) -> usize {
         self.openings += 1;
         self.opening = Some(Opening {
@@ -1168,7 +1354,11 @@ impl App {
     }
 
     /// The picture `number` is there, or the reason why it is not.
-    fn arrived(&mut self, number: usize, picture: Result<Arc<RgbaImage>, String>) -> Task<Message> {
+    fn arrived(
+        &mut self,
+        number: usize,
+        picture: Result<Arc<opening::Shown>, String>,
+    ) -> Task<Message> {
         let is_awaited = |opening: &mut Opening| opening.number == number;
         let Some(opening) = self.opening.take_if(is_awaited) else {
             return Task::none();
@@ -1180,7 +1370,11 @@ impl App {
         self.motion.flight.go(0.0, self.now);
         let picture = match picture {
             Ok(picture) => picture,
-            Err(problem) => return self.warn(problem),
+            Err(problem) => {
+                // It can be gone: the photos are not what they were.
+                let photos = [self.read_table(), self.load_photos(false)];
+                return Task::batch([self.warn(problem)].into_iter().chain(photos));
+            }
         };
         // It took some time, in which the user could draw.
         let is_given_up = self
@@ -1252,6 +1446,15 @@ impl App {
             _ => self.view(),
         }
     }
+}
+
+/// A picture without a file, or the sentence for `problem`.
+fn plain<E>(
+    answer: Result<Arc<RgbaImage>, E>,
+    sentence: impl Fn(E) -> String,
+) -> Result<Arc<opening::Shown>, String> {
+    let picture = answer.map_err(sentence)?;
+    Ok(opening::Shown::plain(Arc::unwrap_or_clone(picture)))
 }
 
 impl Inks {

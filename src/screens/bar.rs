@@ -563,6 +563,11 @@ pub fn endings<'a>(look: &Look, places: &Places) -> Element<'a, Message> {
         ("ending_copy_file", shifted("key_c"), Action::CopyFile),
         ("ending_save", command("key_s"), Action::Save),
         ("ending_save_as", shifted("key_s"), Action::SaveAs),
+        (
+            "ending_photo",
+            t("key_alt_enter").to_string(),
+            Action::AsPhoto,
+        ),
     ]
     .map(|(name, key, action)| {
         let width = look.px(330.0).min(places.window.width - 40.0);

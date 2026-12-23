@@ -1,9 +1,12 @@
 //! The last step: the picture is copied, saved, or sent to another program.
 
+use super::bin::{self, BinError, Binned};
 use super::clipboard::{self, Announcement, CopyError};
+use super::render::card;
 use super::save;
 use crate::i18n::{t, t_with};
 use crate::trouble;
+use iced::Font;
 use image::RgbaImage;
 use jiff::ZonedDateTime;
 use std::io::{self, Write};
@@ -18,6 +21,18 @@ pub struct Wanted {
     pub pipe: bool,
     /// Whether a notification says that it is done.
     pub announce: bool,
+    /// Also as a photo, in a white frame with this line under it. The copy is
+    /// this one, and it is saved beside the other file.
+    pub photo: Option<Caption>,
+    /// Earlier files of the same picture that go to the bin once the rest is
+    /// done.
+    pub bin: Vec<PathBuf>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Caption {
+    pub words: String,
+    pub font: Font,
 }
 
 /// What the clipboard gets.
@@ -52,6 +67,9 @@ pub struct Finished {
     /// The file that was written, which can have a number after its name.
     pub saved: Option<Result<PathBuf, SaveError>>,
     pub piped: Option<Result<(), io::ErrorKind>>,
+    /// The same picture in its white frame.
+    pub photo: Option<Result<PathBuf, SaveError>>,
+    pub binned: Vec<Result<Binned, BinError>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -86,15 +104,19 @@ impl Finished {
             Some(Err(error)) => Some(error.message()),
             _ => None,
         };
-        let save = match &self.saved {
-            Some(Err(error)) => Some(error.message()),
-            _ => None,
-        };
+        let saves = [&self.saved, &self.photo].into_iter().flatten();
+        let saves = saves.filter_map(|saved| saved.as_ref().err().map(SaveError::message));
+        let bin = self.binned.iter();
+        let bin = bin.filter_map(|binned| binned.as_ref().err().map(BinError::message));
         let pipe = match &self.piped {
             Some(Err(kind)) => Some(t_with("pipe_failed", &[("reason", trouble::plain(*kind))])),
             _ => None,
         };
-        copy.into_iter().chain(save).chain(pipe).collect()
+        copy.into_iter()
+            .chain(saves)
+            .chain(pipe)
+            .chain(bin)
+            .collect()
     }
 
     pub fn file(&self) -> Option<&Path> {
@@ -130,6 +152,18 @@ pub fn finish(picture: &RgbaImage, wanted: Wanted) -> Finished {
         }
     };
 
+    let photo = wanted.photo.as_ref().map(|caption| {
+        let unit = card::unit_for(picture.dimensions());
+        save::png(&card::card(picture, &caption.words, caption.font, unit))
+    });
+    let photo = match photo.transpose() {
+        Ok(photo) => photo,
+        Err(error) => {
+            let kind = trouble::noted("the photo does not become a PNG", &error);
+            return failed(&wanted, kind);
+        }
+    };
+
     let mut finished = Finished::default();
     let mut kept = None;
     let mut copy = |what: &clipboard::Copy| {
@@ -138,20 +172,32 @@ pub fn finish(picture: &RgbaImage, wanted: Wanted) -> Finished {
     };
     // The copy first: a slow disk must not hold it.
     if wanted.copy == Some(Copied::Picture) {
-        finished.copied = Some(copy(&clipboard::Copy::Picture(&png)));
+        let shown = photo.as_ref().unwrap_or(&png);
+        finished.copied = Some(copy(&clipboard::Copy::Picture(shown)));
     }
     finished.saved = wanted
         .save
         .map(|destination| save_to(destination, &png, &time));
     // Here the file has to exist first.
     if let (Some(Copied::File), Some(Ok(path))) = (wanted.copy, &finished.saved) {
-        finished.copied = Some(copy(&clipboard::Copy::File { path, png: &png }));
+        let files = clipboard::Copy::Files {
+            paths: std::slice::from_ref(path),
+            png: Some(&png),
+        };
+        finished.copied = Some(copy(&files));
+    }
+    if let (Some(photo), Some(Ok(path))) = (&photo, &finished.saved) {
+        let path = as_photo(path);
+        finished.photo = Some(written(&path, save::write_new(&path, photo), false));
     }
     if wanted.pipe {
         let mut output = io::stdout().lock();
         let sent = output.write_all(&png).and_then(|()| output.flush());
         finished.piped =
             Some(sent.map_err(|error| trouble::noted("nobody reads the picture", &error)));
+    }
+    if finished.problems().is_empty() {
+        finished.binned = wanted.bin.iter().map(|file| bin::put_in(file)).collect();
     }
     if let Some(kept) = kept.filter(|_| wanted.announce && finished.problems().is_empty()) {
         let file = finished.file();
@@ -180,6 +226,7 @@ fn failed(wanted: &Wanted, kind: io::ErrorKind) -> Finished {
             })
         }),
         piped: wanted.pipe.then_some(Err(kind)),
+        ..Finished::default()
     }
 }
 
@@ -205,14 +252,26 @@ fn save_to(
         }
         Destination::Saved(path) => return Ok(path),
     };
-    written.map_err(|error| {
-        let kind = trouble::noted(&format!("cannot save {}", path.display()), &error);
-        SaveError {
-            path,
-            kind,
-            is_exact,
-        }
+    self::written(&path, written, is_exact)
+}
+
+fn written(
+    path: &Path,
+    written: io::Result<PathBuf>,
+    is_exact: bool,
+) -> Result<PathBuf, SaveError> {
+    written.map_err(|error| SaveError {
+        path: path.to_path_buf(),
+        kind: trouble::noted(&format!("cannot save {}", path.display()), &error),
+        is_exact,
     })
+}
+
+/// "capture.png" has its photo in "capture-photo.png".
+fn as_photo(path: &Path) -> PathBuf {
+    let mut name = path.file_stem().unwrap_or_default().to_owned();
+    name.push("-photo.png");
+    path.with_file_name(name)
 }
 
 #[cfg(test)]
@@ -278,5 +337,44 @@ mod tests {
         let problems = finished.problems();
         assert_eq!(problems.len(), 1);
         assert!(problems[0].contains(&blocked.display().to_string()));
+    }
+    #[test]
+    fn a_photo_is_saved_beside_the_picture_that_it_shows() {
+        let folder = Folder::new("finish-photo");
+        let picture = RgbaImage::from_pixel(300, 180, image::Rgba([1, 2, 3, 255]));
+        let wanted = Wanted {
+            photo: Some(Caption {
+                words: "14:07".to_string(),
+                font: crate::engine::render::text::annotation_font(),
+            }),
+            ..saving(Destination::File(folder.0.join("a.png")))
+        };
+        let finished = finish(&picture, wanted);
+        assert_eq!(finished.problems(), Vec::<String>::new());
+        assert_eq!(open::file(finished.file().unwrap()).unwrap(), picture);
+        let photo = finished.photo.unwrap().unwrap();
+        assert_eq!(photo, folder.0.join("a-photo.png"));
+        let photo = open::file(&photo).unwrap();
+        assert!(photo.width() > 300 && photo.height() > 180 + 40);
+    }
+
+    /// The bin of the tests is the one of a home folder of their own.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_earlier_file_goes_to_the_bin_only_once_the_new_one_is_there() {
+        let folder = Folder::new("finish-bin");
+        let picture = RgbaImage::new(5, 4);
+        let first = folder.0.join("first.png");
+        std::fs::write(&first, "a secret").unwrap();
+        let wanted = |to: PathBuf| Wanted {
+            bin: vec![first.clone()],
+            ..saving(Destination::Exactly(to))
+        };
+        let failed = finish(&picture, wanted(folder.0.join("missing").join("a.png")));
+        assert!(!failed.problems().is_empty() && first.exists());
+
+        let done = finish(&picture, wanted(folder.0.join("a.png")));
+        assert!(done.problems().is_empty() && !first.exists());
+        assert_eq!(done.binned.len(), 1);
     }
 }

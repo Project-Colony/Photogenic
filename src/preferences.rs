@@ -51,6 +51,9 @@ pub struct Captures {
     /// Where they are saved. `None` is `Pictures/Photogenic`.
     #[serde(deserialize_with = "lenient")]
     pub folder: Option<PathBuf>,
+    /// The other folders whose pictures are on the table. They are only read.
+    #[serde(deserialize_with = "lenient")]
+    pub others: Vec<PathBuf>,
     /// "Done" also saves a file.
     #[serde(deserialize_with = "on_unless_off")]
     pub keep_files: bool,
@@ -63,16 +66,21 @@ pub struct Captures {
     /// The name of the program that was captured is in the name of the file.
     #[serde(deserialize_with = "lenient")]
     pub name_program: bool,
+    /// What was drawn on a photo is kept apart, to change it later.
+    #[serde(deserialize_with = "on_unless_off")]
+    pub keep_negatives: bool,
 }
 
 impl Default for Captures {
     fn default() -> Self {
         Self {
             folder: None,
+            others: Vec::new(),
             keep_files: true,
             with_pointer: false,
             show_last: true,
             name_program: false,
+            keep_negatives: true,
         }
     }
 }
@@ -80,6 +88,14 @@ impl Default for Captures {
 impl Captures {
     pub fn folder(&self) -> Option<PathBuf> {
         self.folder.clone().or_else(save::default_folder)
+    }
+
+    /// The folders whose pictures are on the table.
+    pub fn folders(&self) -> Vec<PathBuf> {
+        self.folder()
+            .into_iter()
+            .chain(self.others.clone())
+            .collect()
     }
 }
 
@@ -242,7 +258,9 @@ pub mod tests {
             language: Language::Fr,
             captures: Captures {
                 folder: Some(PathBuf::from("/mnt/Captures")),
+                others: vec![PathBuf::from("/mnt/Screenshots")],
                 with_pointer: true,
+                keep_negatives: false,
                 ..Captures::default()
             },
             tool: Tool::Mask,
@@ -320,8 +338,10 @@ pub mod tests {
             keep_files: true,
             with_pointer: true,
             show_last: false,
-            // A file of 0.1.0 does not have it.
+            // A file of 0.1.0 does not have these.
+            others: Vec::new(),
             name_program: false,
+            keep_negatives: true,
         };
         assert_eq!(prefs.captures, captures);
     }

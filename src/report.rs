@@ -168,7 +168,7 @@ mod tests {
         let finished = Finished {
             copied: Some(Ok(())),
             saved: Some(Ok("/tmp/a \"b\".png".into())),
-            piped: None,
+            ..Finished::default()
         };
         let origin = Origin {
             screens: vec![("DP-1".to_string(), Frame::new(0, 0, 100, 50))],
@@ -192,6 +192,7 @@ mod tests {
                 copied: copied.then_some(Ok(())),
                 saved: saved.map(|path| Ok(path.into())),
                 piped: piped.then_some(Ok(())),
+                ..Finished::default()
             });
             done
         };

@@ -134,6 +134,22 @@ pub fn take(
     Ok(shots)
 }
 
+/// The name and the place of every screen, as the desktop lists them.
+pub fn screens() -> Vec<(String, Rectangle)> {
+    let answer = within(LIMIT, || {
+        let connection = WayshotConnection::new()?;
+        let outputs = connection.get_all_outputs().iter();
+        let screens = outputs.map(|output| {
+            let area = output.logical_region.inner;
+            let corner = Point::new(area.position.x as f32, area.position.y as f32);
+            let size = Size::new(area.size.width as f32, area.size.height as f32);
+            (output.name.clone(), Rectangle::new(corner, size))
+        });
+        Ok(screens.collect())
+    });
+    answer.and_then(Result::ok).unwrap_or_default()
+}
+
 /// What prevents every capture on this desktop. Asks for the shape of a
 /// picture of the first screen, which is not made.
 pub fn why_not() -> Option<CaptureError> {

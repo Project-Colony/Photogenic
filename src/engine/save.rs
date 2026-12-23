@@ -98,16 +98,18 @@ pub fn write_new(path: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
 }
 
 fn create_new(path: &Path) -> io::Result<(PathBuf, File)> {
-    let mut candidate = path.to_path_buf();
-    for number in 2.. {
+    for candidate in beside(path) {
         match File::create_new(&candidate) {
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                candidate = numbered(path, number);
-            }
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
             result => return result.map(|file| (candidate, file)),
         }
     }
-    unreachable!("the range has no end")
+    unreachable!("the names have no end")
+}
+
+/// `path`, then the names next to it for when it is taken.
+pub fn beside(path: &Path) -> impl Iterator<Item = PathBuf> {
+    std::iter::once(path.to_path_buf()).chain((2..).map(|number| numbered(path, number)))
 }
 
 /// `capture.png` becomes `capture-2.png`.

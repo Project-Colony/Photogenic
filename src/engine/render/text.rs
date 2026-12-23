@@ -8,6 +8,7 @@ use crate::engine::document::object::{Colour, Text, Thickness};
 use colony_ui::fonts;
 use cosmic_text::{Attrs, Buffer, FontSystem, Metrics, Shaping, SwashCache, SwashContent, Wrap};
 use iced::advanced::graphics::text::{self as engine, cosmic_text};
+use iced::font::Weight;
 use iced::{Font, Point, Rectangle, Size, Vector};
 use std::sync::PoisonError;
 
@@ -16,13 +17,29 @@ pub const LINE_HEIGHT: f32 = 1.25;
 /// The size of a badge's digit, as a share of its radius.
 const DIGIT_SIZE: f32 = 1.1;
 
-/// The font of a new text. OpenDyslexic has a single weight: asked for a bold,
-/// the text engine would take another font.
+/// The font of a new text.
 pub fn annotation_font() -> Font {
-    if fonts::is_dyslexia_font() {
-        fonts::ui_font()
+    font(fonts::is_dyslexia_font())
+}
+
+/// One of the two fonts of the annotations. OpenDyslexic has a single weight:
+/// asked for a bold, the text engine would take another font.
+pub fn font(is_dyslexia: bool) -> Font {
+    if is_dyslexia {
+        Font::with_name(fonts::DYSLEXIA_FAMILY)
     } else {
-        fonts::ui_font_bold()
+        Font {
+            weight: Weight::Bold,
+            ..Font::with_name(fonts::APP_FAMILY)
+        }
+    }
+}
+
+/// The one of the caption under a photo.
+pub fn caption_font(is_dyslexia: bool) -> Font {
+    Font {
+        weight: Weight::Normal,
+        ..font(is_dyslexia)
     }
 }
 
@@ -248,8 +265,8 @@ fn rasterise(buffer: &Buffer, fonts: &mut FontSystem, at: Point, colour: Colour)
     glyphs
 }
 
-/// Loads the fonts that the window loads at launch.
-#[cfg(test)]
+/// Loads the fonts that the window loads at launch, for what has no window.
+#[cfg(any(test, target_os = "linux"))]
 pub fn load_fonts() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {

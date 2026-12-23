@@ -305,7 +305,5 @@ pub struct Typing {
     pub caret: Rectangle,
 }
 
-/// The size of the photos of the pile, in their own pixels.
-pub const PHOTO_SCALE: u32 = 3;
 /// What the photos need around them, in points of the design.
 pub const PHOTO_MARGIN: f32 = card::MARGIN as f32;

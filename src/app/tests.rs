@@ -1,6 +1,8 @@
 //! The whole window without a display: events go in, tasks run to their end,
 //! and pictures can be taken.
 
+mod photos;
+
 use super::keys::Action;
 use super::*;
 use crate::cli::{Ending, Place, Request, USUAL_DELAY, What};
@@ -827,7 +829,7 @@ fn a_file_that_fails_brings_the_picture_back_and_says_what_worked() {
         let finished = Finished {
             copied: Some(Ok(())),
             saved: Some(Err(error)),
-            piped: None,
+            ..Finished::default()
         };
         bench.update(Message::Finished(Arc::new(snapshot), Some(finished)));
         assert!(!bench.has_ended && bench.app.leaving.is_none());
@@ -979,7 +981,7 @@ fn a_right_click_opens_a_menu_that_undoes_deletes_and_closes() {
         assert!(bench.objects().is_empty(), "redone");
         bench.command("z");
         ask(&mut bench);
-        line(&mut bench, 7);
+        line(&mut bench, 8);
         assert!(asks_about_work(&bench));
     });
 }
@@ -1878,7 +1880,9 @@ fn the_wheel_changes_a_number_and_leaves_a_long_page_alone() {
         assert_eq!(number(&bench), 3);
 
         let mut app = App::new(prefs(&folder));
-        drop(app.go(After::Show(blank(700, 6000))));
+        drop(app.go(After::Show(opening::Shown::plain(
+            (*blank(700, 6000)).clone(),
+        ))));
         let mut bench = Bench::new(app);
         bench.tool(Tool::Number);
         bench.click(580.0, 300.0);

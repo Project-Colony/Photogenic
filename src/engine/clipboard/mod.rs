@@ -9,7 +9,7 @@ mod system;
 
 use super::open::OpenError;
 use crate::i18n::t;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 #[cfg(target_os = "linux")]
 pub use system::{KEEPER, keep};
@@ -19,15 +19,15 @@ pub use system::{copy, paste};
 pub enum Copy<'a> {
     /// A PNG, and nothing else: a program that prefers text must not find any.
     Picture(&'a [u8]),
-    /// The same with the file that holds it: a folder takes the file, a
-    /// terminal its path, a chat the picture.
-    File {
-        path: &'a Path,
+    /// Files: a folder takes them, a terminal their paths. With the picture when
+    /// there is only one, for a chat.
+    Files {
+        paths: &'a [PathBuf],
         #[cfg_attr(
             not(target_os = "linux"),
-            expect(dead_code, reason = "Windows and macOS copy the file alone")
+            expect(dead_code, reason = "Windows and macOS copy the files alone")
         )]
-        png: &'a [u8],
+        png: Option<&'a [u8]>,
     },
     Text(&'a str),
 }

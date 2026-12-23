@@ -2,6 +2,7 @@
 //! end the work.
 
 use super::keys::Action;
+use super::leftover::Earlier;
 use super::{After, App, FIELD, Message, Sheet, Stage, Way, desk::Desk, dialogs};
 use crate::cli::{Request, USUAL_DELAY, What};
 use crate::engine::background;
@@ -10,9 +11,10 @@ use crate::engine::clipboard::{self, Copy};
 use crate::engine::document::Document;
 use crate::engine::document::object::Thickness;
 use crate::engine::editor::{Pointer, Tool};
-use crate::engine::finish::{Copied, Destination, Finished, Wanted, finish};
+use crate::engine::finish::{Caption, Copied, Destination, Finished, Wanted, finish};
 use crate::engine::geometry::{Grip, distance_to_segment};
 use crate::engine::last_frame::LastFrame;
+use crate::engine::negative::Drawer;
 use crate::engine::render::{aim, flatten};
 use crate::engine::span::{Origin, Taken};
 use crate::engine::view::Zoom;
@@ -86,10 +88,14 @@ impl App {
             }
             _ => {}
         }
+        if self.table_of_photos.is_open {
+            return self.act_on_table(action);
+        }
         match &mut self.stage {
             Stage::Home { .. } => match action {
                 Action::Escape => self.close(),
-                Action::Capture | Action::Accept => self.capture(),
+                Action::Album => self.open_table(),
+                Action::New | Action::Accept => self.capture(),
                 Action::Help => self.receive(Message::Sheet(Sheet::Help)),
                 _ => Task::none(),
             },
@@ -116,13 +122,23 @@ impl App {
             }
             (Sheet::Question(after), Action::Accept) => {
                 self.sheet = None;
-                self.finish(Way::Done, after.clone())
+                self.end(Way::Done, after.clone())
             }
-            (Sheet::Question(_), Action::Escape) => {
+            (Sheet::Leftover(leftover), Action::Accept) => {
+                self.answer_leftover(leftover, !leftover.files.is_empty())
+            }
+            (Sheet::Bin(paths), Action::Accept) => self.put_in_bin(paths.clone()),
+            (Sheet::Photo, Action::Accept | Action::AsPhoto) => self.send_as_photo(),
+            (
+                Sheet::Question(_) | Sheet::Leftover(_) | Sheet::Bin(_) | Sheet::Photo,
+                Action::Escape,
+            ) => {
                 self.sheet = None;
                 Task::none()
             }
-            (Sheet::Question(_), _) => Task::none(),
+            (Sheet::Question(_) | Sheet::Leftover(_) | Sheet::Bin(_) | Sheet::Photo, _) => {
+                Task::none()
+            }
             // The other sheets only show something: the key still does its job.
             (_, Action::Escape | Action::Help) => {
                 self.sheet = None;
@@ -155,7 +171,7 @@ impl App {
                 choosing.next_screen(has_sheets, window, scale_factor);
                 None
             }
-            Action::Capture => return self.choose_again(),
+            Action::Again => return self.choose_again(),
             Action::Alone(is_transparent) => return self.take_alone(is_transparent),
             Action::Later => return self.choose_later(),
             Action::CopyColour => return self.copy_colour(),
@@ -310,7 +326,7 @@ impl App {
     }
 
     /// Whether the capture ends without the editor.
-    fn is_straight(&self) -> bool {
+    pub(super) fn is_straight(&self) -> bool {
         !self.has_failed && self.request.as_ref().is_some_and(Request::is_straight)
     }
 
@@ -327,8 +343,10 @@ impl App {
                     self.prefs.tool = desk.editor.tool();
                     return Task::none();
                 }
-                return self.finish(Way::Done, After::Close);
+                return self.end(Way::Done, After::Close);
             }
+            Action::AsPhoto => return self.open_frame(),
+            Action::Album => return self.open_table(),
             Action::Copy => return self.finish(Way::Copy, After::Stay),
             Action::CopyFile => return self.finish(Way::CopyFile, After::Stay),
             Action::Save => return self.finish(Way::Save, After::Stay),
@@ -338,6 +356,11 @@ impl App {
                     return Task::none();
                 }
                 if self.cross.take().is_none() {
+                    let is_untouched = !desk.editor.document().has_unkept_work();
+                    if self.came_from_table && is_untouched {
+                        self.stage = Stage::Home { problem: None };
+                        return self.open_table();
+                    }
                     return self.close();
                 }
             }
@@ -528,7 +551,7 @@ impl App {
             }
             Seen::Released(_) => self.press_on_choice(false),
             Seen::Asked | Seen::Escape => self.act_on_choice(Action::Escape),
-            Seen::Sized(..) => Task::none(),
+            _ => Task::none(),
         }
     }
 
@@ -730,6 +753,9 @@ impl App {
             self.sheet = Some(Sheet::Question(after));
             return Task::none();
         }
+        if !matches!(after, After::Stay) && self.asks_about_the_first(None, &after) {
+            return Task::none();
+        }
         self.go(after)
     }
 
@@ -744,16 +770,34 @@ impl App {
                     self.wait_for(After::Close);
                     return Task::none();
                 }
+                self.end_work();
+                // Nothing is written of it any more while the window closes.
+                self.session_folder = None;
                 iced::exit()
             }
             After::Open(path) => self.open(path),
-            After::Show(picture) => {
+            After::Show(shown) => {
                 self.page = None;
-                self.show(Document::new(picture, 1.0));
+                self.came_from_table = self.table_of_photos.is_open;
+                self.show(shown.document.snapshot());
                 if let Some(desk) = self.desk_mut() {
                     desk.table.view.start_from_the_top();
                 }
-                Task::none()
+                if shown.work.is_some() {
+                    // Kept until the new window has written it again.
+                    self.recovery.source.clone_from(&shown.work);
+                    return self.load_photos(false);
+                }
+                if let Some(file) = &shown.file {
+                    self.earlier.push(Earlier {
+                        file: Some(file.clone()),
+                        document: Arc::new(shown.document.snapshot()),
+                    });
+                }
+                match shown.note {
+                    Some(note) => self.warn(note.to_string()),
+                    None => Task::none(),
+                }
             }
         }
     }
@@ -794,9 +838,22 @@ impl App {
         if !matches!(after, After::Stay) {
             self.wait_for(after);
         }
+        let to_bin = std::mem::take(&mut self.to_bin);
+        let wanted = Wanted {
+            bin: to_bin,
+            ..wanted
+        };
+        let drawer = self.drawer.clone();
+        let keeps = self.prefs.captures.keep_negatives;
         let work = {
             let document = document.clone();
-            move || finish(&flatten(&document), wanted)
+            move || {
+                let finished = finish(&flatten(&document), wanted);
+                if let Some(drawer) = drawer {
+                    keep_negatives(&drawer, &document, &finished, keeps);
+                }
+                finished
+            }
         };
         Task::perform(background::run(work), move |finished| {
             Message::Finished(document.clone(), finished)
@@ -815,12 +872,19 @@ impl App {
         }
         let usual = || quick::usual(captures, &self.origin);
         let copy = match way {
-            Way::Done | Way::Copy => Some(Copied::Picture),
+            Way::Done | Way::Copy | Way::Photo(_) => Some(Copied::Picture),
             Way::CopyFile => Some(Copied::File),
-            Way::Save | Way::SaveAs(_) => None,
+            Way::Save | Way::SaveAs(_) | Way::Tidy => None,
+        };
+        let photo = match &way {
+            Way::Photo(words) => Some(Caption {
+                words: words.clone(),
+                font: colony_ui::ui_font(),
+            }),
+            _ => None,
         };
         let save = match way {
-            Way::Done if captures.keep_files => Some(usual()?),
+            Way::Done | Way::Photo(_) if captures.keep_files => Some(usual()?),
             Way::Save => Some(usual()?),
             // A second file of the same picture would only be in the way.
             Way::CopyFile => Some(match &self.saved {
@@ -830,11 +894,12 @@ impl App {
                 _ => usual()?,
             }),
             Way::SaveAs(path) => Some(Destination::File(path)),
-            Way::Done | Way::Copy => None,
+            Way::Done | Way::Copy | Way::Photo(_) | Way::Tidy => None,
         };
         Some(Wanted {
             copy,
             save,
+            photo,
             ..Wanted::default()
         })
     }
@@ -870,6 +935,14 @@ impl App {
             if let Some(path) = &self.last_frame {
                 quick::remember(path, &self.origin, visible);
             }
+        }
+        let files = file.as_ref().map(|file| Some(file.clone()));
+        let copies = copied.then_some(None);
+        for file in files.into_iter().chain(copies) {
+            self.earlier.push(Earlier {
+                file,
+                document: document.clone(),
+            });
         }
         if let Some(file) = &file {
             self.saved = Some((document.clone(), file.clone()));
@@ -913,7 +986,7 @@ impl App {
 
     /// A new capture. This window would be on it, so another Photogenic takes
     /// it once this one is gone.
-    fn capture(&mut self) -> Task<Message> {
+    pub(super) fn capture(&mut self) -> Task<Message> {
         if self.cannot_capture.is_some() {
             return Task::none();
         }
@@ -948,6 +1021,25 @@ impl App {
         self.with_dialog(dialogs::folder().map(Message::FolderPicked))
     }
 
+    pub(super) fn add_folder(&self) -> Task<Message> {
+        self.with_dialog(dialogs::folder().map(Message::FolderAdded))
+    }
+
+    /// How much room the changeable photos take, for Preferences.
+    pub(super) fn measure_drawer(&self) -> Task<Message> {
+        let Some(drawer) = self.drawer.clone() else {
+            return Task::none();
+        };
+        Task::perform(background::run(move || drawer.size()), Message::DrawerSize)
+    }
+
+    pub(super) fn erase_negatives(&mut self) -> Task<Message> {
+        if let Some(drawer) = &self.drawer {
+            drawer.erase_all();
+        }
+        self.measure_drawer()
+    }
+
     fn browse(&self) -> Task<Message> {
         self.with_dialog(dialogs::picture().map(Message::Browsed))
     }
@@ -973,6 +1065,19 @@ impl App {
             return self.warn(t_with("folder_not_shown", &[("path", &path)]));
         }
         Task::none()
+    }
+}
+
+/// Keeps what can still be changed in a photo that was just saved, and nothing
+/// of the ones that went to the bin with their secret.
+fn keep_negatives(drawer: &Drawer, document: &Document, finished: &Finished, keeps: bool) {
+    if let Some(file) = finished.file().filter(|_| keeps)
+        && let Err(error) = drawer.keep(file, document)
+    {
+        tracing::warn!("this photo cannot be changed later: {error}");
+    }
+    for binned in finished.binned.iter().flatten() {
+        drawer.forget(&binned.photo);
     }
 }
 

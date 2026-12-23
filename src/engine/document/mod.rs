@@ -73,6 +73,25 @@ impl Document {
         }
     }
 
+    /// The same with these objects already on it, as they were stored.
+    /// `is_kept` when a file has them too: closing loses nothing.
+    pub(in crate::engine) fn with_objects(
+        picture: Arc<RgbaImage>,
+        scale: f32,
+        objects: Vec<Object>,
+        is_kept: bool,
+    ) -> Self {
+        let mut document = Self::new(picture, scale);
+        let last = objects.iter().map(|object| object.id).max();
+        document.next_id = last.map_or(1, |last| last + 1);
+        document.state.objects = objects;
+        document.follow_badges();
+        if is_kept {
+            document.kept = document.state.clone();
+        }
+        document
+    }
+
     /// Starts with this part only, the region or the window that was chosen.
     /// The rest can still be brought back with the crop tool.
     pub fn cropped_to(mut self, frame: Frame) -> Self {
@@ -243,8 +262,29 @@ impl Document {
         Self {
             state: self.state.clone(),
             has_edges: self.has_edges,
+            next_id: self.next_id,
+            kept: self.kept.clone(),
             ..Self::new(self.picture.clone(), self.scale)
         }
+    }
+
+    /// Whether a mask hides something that can still be seen in `other`, an
+    /// earlier [`Self::snapshot`] of the same picture.
+    pub fn hides_more_than(&self, other: &Self) -> bool {
+        let masks = |document: &Self| -> Vec<Frame> {
+            let whole = document.frame();
+            let objects = document.objects().iter();
+            let masks = objects.filter_map(|object| match &object.shape {
+                Shape::Mask(mask) => Some(mask.frame(whole)),
+                _ => None,
+            });
+            masks.collect()
+        };
+        let covered = masks(other);
+        masks(self).into_iter().any(|mask| {
+            let seen = mask.intersection(other.visible());
+            !seen.is_empty() && !covered.iter().any(|mask| mask.holds(seen))
+        })
     }
 
     /// To call once a copy or a save of `finished`, a [`Self::snapshot`], has

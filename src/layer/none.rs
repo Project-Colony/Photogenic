@@ -1,7 +1,7 @@
 //! Windows and macOS: nothing is captured, so nothing has to be laid over the
 //! screens.
 
-use super::{Marks, Seen, Spec, Touch};
+use super::{Marks, Part, Seen, Spec, Touch};
 
 pub enum Layers {}
 
@@ -15,6 +15,10 @@ impl Layers {
     }
 
     pub fn touch(&self, _sheet: usize, _touch: Touch) {
+        match *self {}
+    }
+
+    pub fn put(&self, _sheet: usize, _part: Part) {
         match *self {}
     }
 

@@ -24,12 +24,31 @@ pub use system::Layers;
 pub struct Spec {
     /// The name of the screen. `None` is the one in use.
     pub screen: Option<String>,
+    pub place: Place,
     /// The picture of this screen, or nothing.
     pub ground: Option<Arc<RgbaImage>>,
     pub marks: Marks,
     pub touch: Touch,
     /// Whether it gets the keys, until the user goes elsewhere.
     pub takes_keys: bool,
+}
+
+/// What a sheet covers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    /// The whole screen, over everything.
+    Screen,
+    /// A part of it, over the windows and under one that has the whole screen.
+    Part(Part),
+}
+
+/// In points, from the corner of the screen. It can go over its edge.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Part {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
 }
 
 /// What the pointer can touch of a sheet.
@@ -50,5 +69,16 @@ pub enum Seen {
     Released(Instant),
     /// Pressed with the other button.
     Asked,
+    /// Pressed with the one in the middle.
+    PressedMiddle,
+    /// The wheel, in lines. Up is more than 0.
+    Turned(f32),
+    /// The pointer is no longer on a sheet.
+    Left,
+    /// The desktop has drawn a sheet that covers a part of a screen, where it was
+    /// last put.
+    Drawn,
+    /// The desktop has closed a sheet: its screen is gone.
+    Closed,
     Escape,
 }
