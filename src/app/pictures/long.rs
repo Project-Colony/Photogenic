@@ -258,7 +258,7 @@ fn scrolling(studio: &Studio) {
         ..beside.clone()
     };
     let page_wide = Strip::new((*landscape_on(1920, 920)).clone());
-    save(&wide, 0, Some(&page_wide), Word::Start, "120f-scroll-above");
+    save(&wide, 0, Some(&page_wide), Word::Gap, "120f-scroll-above");
     let whole = Plan {
         region: Frame::new(0, 0, 1920, 1080),
         ..beside.clone()

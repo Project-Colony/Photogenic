@@ -11,7 +11,8 @@ use tiny_skia::Pixmap;
 
 /// The width of a card that stands, and its height at most, in points.
 pub const CARD: Size = Size::new(212.0, 460.0);
-/// The size of one that lies above or below the region.
+/// The size of one that lies above or below the region. It is wider for a long
+/// sentence, where there is room.
 pub const BAR: Size = Size::new(560.0, 52.0);
 /// A card with less than this has no room for the strip.
 const LEAST: f32 = 190.0;
@@ -164,10 +165,14 @@ impl Guide<'_> {
     fn lying(&self, room: Size, glass: &Glass) -> Drawn {
         let px = |points: f32| points * glass.scale;
         let room = room * (glass.pixels / glass.scale);
-        let (width, height) = (px(BAR.width.min(room.width)), px(BAR.height));
-        let mut sheet = sheet(width.ceil(), height.ceil(), height / 2.0, glass);
         let size = px(LETTERS).round();
         let length = |words: &str, font| text::line(words, font, size, Point::ORIGIN, glass.ink).1;
+        let buttons = length(self.done, glass.bold) + length(self.cancel, glass.bold);
+        let around = px(SIDE + 6.0 + GAP + 2.0 * 26.0 + 6.0 + 9.0) + 2.0;
+        let wanted = length(self.sentence, glass.font) + buttons + around;
+        let width = wanted.max(px(BAR.width)).min(px(room.width));
+        let height = px(BAR.height);
+        let mut sheet = sheet(width.ceil(), height.ceil(), height / 2.0, glass);
         let button = |right: f32, words: &str| {
             let width = length(words, glass.bold) + px(26.0);
             let corner = Point::new(right - width, (height - px(BUTTON)) / 2.0);
