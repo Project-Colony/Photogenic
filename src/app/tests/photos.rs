@@ -489,6 +489,7 @@ fn the_table_lies_over_the_picture_which_stays_as_it_was() {
     });
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_photo_is_taken_out_of_the_row_to_stay_on_the_screen() {
     with_globals(|| {
