@@ -52,8 +52,13 @@ pub enum Action {
     Step(Vector),
     /// Presses and releases the pointer of the keyboard.
     Space,
+    /// The same tool again opens its variants, then goes to the next one.
     Tool(Tool),
     Thicker(bool),
+    SelectAll,
+    Duplicate,
+    /// Page Up: above the next object. Page Down: below the one before.
+    Reorder(bool),
     /// Tab: the next control, or the one before.
     Focus(bool),
     Fit,
@@ -106,12 +111,18 @@ pub fn action(press: &Press, is_typing: bool) -> Option<Action> {
             Named::ArrowDown => Action::Step(Vector::new(0.0, step)),
             Named::PageUp if shift => Action::Thicker(true),
             Named::PageDown if shift => Action::Thicker(false),
+            Named::PageUp => Action::Reorder(true),
+            Named::PageDown => Action::Reorder(false),
             _ => return None,
         };
         // A key held down only moves things. It never ends the work.
         let can_repeat = matches!(
             action,
-            Action::Step(_) | Action::Focus(_) | Action::Delete | Action::Thicker(_)
+            Action::Step(_)
+                | Action::Focus(_)
+                | Action::Delete
+                | Action::Thicker(_)
+                | Action::Reorder(_)
         );
         return (can_repeat || !press.is_repeated).then_some(action);
     }
@@ -165,6 +176,8 @@ fn with_command(press: &Press, shift: bool) -> Option<Action> {
         return repeats;
     }
     match latin? {
+        'a' => Some(Action::SelectAll),
+        'd' => Some(Action::Duplicate),
         'c' if shift => Some(Action::CopyFile),
         'c' => Some(Action::Copy),
         's' if shift => Some(Action::SaveAs),
@@ -265,6 +278,7 @@ mod tests {
             press(Key::Named(Named::Enter), Code::Enter, none),
             press(Key::Named(Named::ArrowLeft), Code::ArrowLeft, none),
             press(Key::Named(Named::Delete), Code::Delete, none),
+            press(Key::Named(Named::PageUp), Code::PageUp, none),
         ] {
             assert_eq!(action(&key, true), None, "{key:?}");
             assert!(action(&key, false).is_some(), "{key:?}");

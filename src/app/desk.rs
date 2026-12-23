@@ -1,16 +1,19 @@
 //! A picture on the table: the editor, how the window shows it, and the field
 //! for the text being typed.
 
-use crate::engine::document::object::{Object, Shape};
-use crate::engine::document::{Document, object::Ink};
+use crate::engine::document::Document;
+use crate::engine::document::object::{ObjectId, Shape};
 use crate::engine::editor::{Editor, Handle, Pointer, Tool, Under};
 use crate::engine::geometry::{Frame, Grip};
 use crate::engine::render::text::{self, LINE_HEIGHT};
 use crate::engine::render::{Canvas, card};
 use crate::engine::view::View;
+use crate::preferences::Prefs;
+use crate::ui::viewfinder::Knob;
 use iced::advanced::image;
 use iced::keyboard::Modifiers;
 use iced::mouse::Interaction;
+use iced::widget::text::Wrapping;
 use iced::widget::text_editor::{self, Action, Motion};
 use iced::{Color, Font, Point, Rectangle, Size, Vector};
 
@@ -100,9 +103,10 @@ pub struct Desk {
 }
 
 impl Desk {
-    pub fn new(document: Document, tool: Tool, ink: Ink, table: Table) -> Self {
+    pub fn new(mut document: Document, prefs: &Prefs, table: Table) -> Self {
+        document.set_edges(prefs.edges);
         let mut desk = Self {
-            editor: Editor::new(document, tool, ink),
+            editor: Editor::new(document, prefs.tool, prefs.ink, prefs.variants),
             table,
             field: None,
             held: None,
@@ -130,7 +134,7 @@ impl Desk {
         if is_typing == self.field.is_some() {
             return false;
         }
-        self.field = self.editor.typing().map(|text| {
+        self.field = self.editor.typing().map(|(_, text)| {
             let mut field = text_editor::Content::with_text(&text.content);
             field.perform(Action::Move(Motion::DocumentEnd));
             field
@@ -196,59 +200,83 @@ impl Desk {
         }
     }
 
-    /// A line around the selected object when it has no handles.
-    pub fn outline(&self) -> Option<Rectangle> {
-        let object = self.editor.selected()?;
-        match object.shape {
-            Shape::Text(_) | Shape::Number(_) => {
-                let bounds = self.bounds(object);
-                let is_new = bounds.width < 4.0;
-                (!is_new).then(|| bounds.expand(5.0))
-            }
-            _ => None,
+    /// A line around each selected object that nothing else shows as such, or
+    /// the frame that selects.
+    pub fn outlines(&self) -> Vec<Rectangle> {
+        let view = &self.table.view;
+        if let Some(area) = self.editor.selecting() {
+            return vec![self.to_window(area)];
         }
+        let is_alone = self.editor.selected().is_some();
+        self.editor
+            .selection()
+            .filter(|object| !is_alone || matches!(object.shape, Shape::Text(_) | Shape::Number(_)))
+            .map(|object| object.bounds(self.editor.document().scale()))
+            // A text without a letter has nothing to go around.
+            .filter(|bounds| bounds.width > view.distance_in_picture(4.0))
+            .map(|bounds| self.to_window(bounds).expand(AROUND_OBJECT))
+            .collect()
     }
 
-    fn bounds(&self, object: &Object) -> Rectangle {
+    /// The handles of the selected object.
+    pub fn knobs(&self) -> Vec<Knob> {
+        let is_text = matches!(
+            self.editor.selected().map(|object| &object.shape),
+            Some(Shape::Text(_))
+        );
+        let handles = self.editor.handles().into_iter();
+        handles
+            .map(|(handle, at)| {
+                let at = self.table.view.to_window(at);
+                // The ones of a text are on the line around it.
+                let aside = match handle {
+                    Handle::Side(Grip::Left) if is_text => -AROUND_OBJECT,
+                    Handle::Side(Grip::Right) if is_text => AROUND_OBJECT,
+                    _ => 0.0,
+                };
+                Knob::Round(at + Vector::new(aside, 0.0))
+            })
+            .collect()
+    }
+
+    fn to_window(&self, area: Rectangle) -> Rectangle {
         let view = &self.table.view;
-        let bounds = object.bounds(self.editor.document().scale());
         let ratio = 1.0 / view.distance_in_picture(1.0);
-        Rectangle::new(view.to_window(bounds.position()), bounds.size() * ratio)
+        Rectangle::new(view.to_window(area.position()), area.size() * ratio)
+    }
+
+    /// The object that takes the wheel at a place of the window: a badge for its
+    /// number, a call-out for its size.
+    pub fn amount_at(&self, at: Point) -> Option<ObjectId> {
+        let is_free = self.table.view.shown() == self.area();
+        self.editor
+            .amount_at(self.pointer(at, Modifiers::empty()), is_free)
     }
 
     /// Where the field and its caret go, over the letters of the picture.
     pub fn typing(&self) -> Option<Typing> {
-        let (text, field) = (self.editor.typing()?, self.field.as_ref()?);
-        let object = self.editor.selected()?;
-        let document = self.editor.document();
-        let view = &self.table.view;
-        let ratio = 1.0 / view.distance_in_picture(1.0);
-        let size = object.ink.thickness.text_size(document.scale()) * ratio;
-        let bounds = self.bounds(object);
+        let ((object, text), field) = (self.editor.typing()?, self.field.as_ref()?);
+        let scale = self.editor.document().scale();
+        let thickness = object.ink.thickness;
+        let ratio = 1.0 / self.table.view.distance_in_picture(1.0);
+        let size = thickness.text_size(scale) * ratio;
+        let lines = text::measure(text, thickness, scale) * ratio;
+        let at = self.table.view.to_window(text.at);
 
         let cursor = field.cursor().position;
-        let line = field.line(cursor.line);
-        let before = line
-            .as_ref()
-            .and_then(|line| line.text.get(..cursor.column))
-            .unwrap_or_default();
-        let mut start = text.clone();
-        before.clone_into(&mut start.content);
-        let along = if before.is_empty() {
-            0.0
-        } else {
-            text::measure(&start, object.ink.thickness, document.scale()).width * ratio
-        };
-        let height = size * LINE_HEIGHT;
-        let caret = Rectangle::new(
-            bounds.position() + Vector::new(along, cursor.line as f32 * height),
-            Size::new(2.0, height),
-        );
-        Some(Typing {
-            at: bounds.position(),
+        let caret = text::caret(text, thickness, scale, (cursor.line, cursor.column)) * ratio;
+        let caret = Rectangle::new(at + caret, Size::new(2.0, size * LINE_HEIGHT));
+        let (width, wrapping) = match text.width {
+            // A hair more: the same letters have to fit once they are smaller.
+            Some(_) => (lines.width + size * 0.02, Wrapping::WordOrGlyph),
             // Room for the next letter, so that the line does not move.
-            width: bounds.width + size * 2.0,
-            height: bounds.height,
+            None => (lines.width + size * 2.0, Wrapping::None),
+        };
+        Some(Typing {
+            at,
+            width,
+            wrapping,
+            height: lines.height,
             size,
             font: text.font,
             caret,
@@ -256,9 +284,13 @@ impl Desk {
     }
 }
 
+/// From an object to the line around it, in points of the window.
+const AROUND_OBJECT: f32 = 5.0;
+
 pub struct Typing {
     pub at: Point,
     pub width: f32,
+    pub wrapping: Wrapping,
     pub height: f32,
     pub size: f32,
     pub font: Font,

@@ -30,6 +30,16 @@ const CONTRAST: f32 = 16.0;
 const NOTHING_AROUND: [f32; 3] = [128.0; 3];
 
 impl Mosaic {
+    /// The whole of `mask` in one colour.
+    pub fn block(mask: &Mask, picture: &RgbaImage, colour: Colour) -> Self {
+        Self {
+            frame: mask.frame(Frame::new(0, 0, picture.width(), picture.height())),
+            columns: 1,
+            rows: 1,
+            tints: vec![colour],
+        }
+    }
+
     /// The squares of `mask`. `hidden` has the frame of every mask, this one
     /// included, and `visible` what the crop leaves of the picture.
     pub fn new(
@@ -165,6 +175,7 @@ impl Chance {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::document::object::Cover;
     use crate::engine::geometry::between;
     use iced::Point;
     use image::Rgba;
@@ -172,6 +183,7 @@ mod tests {
     fn mosaic(picture: &RgbaImage, area: (f32, f32, f32, f32), visible: Frame) -> Mosaic {
         let mask = Mask {
             area: between(Point::new(area.0, area.1), Point::new(area.2, area.3)),
+            cover: Cover::Squares,
             seed: 7,
         };
         let whole = Frame::new(0, 0, picture.width(), picture.height());

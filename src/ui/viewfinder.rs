@@ -89,8 +89,8 @@ pub struct Viewfinder<'a, Message> {
     pub lit: Option<Rectangle>,
     /// How dark, from 0 to 1.
     pub shade: f32,
-    /// A thin line around a part of the picture.
-    pub outline: Option<Rectangle>,
+    /// A thin line around some parts of the picture.
+    pub outlines: Vec<Rectangle>,
     /// Lines at the thirds of the lit part.
     pub thirds: bool,
     pub knobs: Vec<Knob>,
@@ -115,6 +115,9 @@ struct State {
     panning: bool,
     last_click: Option<click::Click>,
 }
+
+/// What a touchpad sends for one line, in pixels: about what a browser counts.
+pub const LINE_OF_PIXELS: f32 = 40.0;
 
 const HALO: Color = Color {
     r: 0.0,
@@ -212,8 +215,7 @@ impl<Message> Widget<Message, Theme, Renderer> for Viewfinder<'_, Message> {
                 };
                 let lines = match *delta {
                     ScrollDelta::Lines { x, y } => Vector::new(x, y),
-                    // About what a browser counts for one line.
-                    ScrollDelta::Pixels { x, y } => Vector::new(x / 40.0, y / 40.0),
+                    ScrollDelta::Pixels { x, y } => Vector::new(x, y) * (1.0 / LINE_OF_PIXELS),
                 };
                 tell(Pointed::Scrolled(at, lines, state.modifiers));
                 shell.capture_event();
@@ -297,7 +299,7 @@ impl<Message> Viewfinder<'_, Message> {
             });
             frame.stroke(&line, stroke(Color::WHITE.scale_alpha(0.35), 1.0));
         }
-        if let Some(area) = self.outline {
+        for area in &self.outlines {
             refresh(frame, area.expand(3.0));
             let line = Path::rectangle(area.position(), area.size());
             frame.stroke(&line, stroke(HALO, 3.5));

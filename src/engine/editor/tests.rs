@@ -1,4 +1,6 @@
 use super::*;
+use crate::engine::document::area::Area;
+use crate::engine::geometry::between;
 use crate::engine::render::{flatten, text};
 use image::RgbaImage;
 use std::sync::Arc;
@@ -6,7 +8,8 @@ use std::sync::Arc;
 fn editor(tool: Tool) -> Editor {
     text::load_fonts();
     let picture = Arc::new(RgbaImage::new(800, 600));
-    Editor::new(Document::new(picture, 1.0), tool, Ink::default())
+    let document = Document::new(picture, 1.0);
+    Editor::new(document, tool, Ink::default(), Variants::default())
 }
 
 fn at(x: f32, y: f32) -> Pointer {
@@ -29,6 +32,10 @@ fn stroke(editor: &mut Editor, from: (f32, f32), to: (f32, f32)) {
         ));
     }
     editor.release();
+}
+
+fn outline(area: iced::Rectangle) -> Shape {
+    Shape::Area(Area::new(area, Kind::Outline))
 }
 
 fn shapes(editor: &Editor) -> Vec<&Shape> {
@@ -59,7 +66,7 @@ fn undo_and_redo_give_back_the_same_picture_for_every_tool() {
                 editor.finish_text();
             }
             Tool::Crop => {
-                editor.selected = None;
+                editor.selection.clear();
                 stroke(&mut editor, (20.0, 20.0), (700.0, 500.0));
             }
             _ => stroke(&mut editor, (40.0, y), (400.0, y + 30.0)),
@@ -120,16 +127,13 @@ fn an_object_moves_changes_shape_and_goes() {
     );
     stroke(&mut editor, (300.0, 200.0), (350.0, 260.0));
     let area = between(Point::new(100.0, 100.0), Point::new(350.0, 260.0));
-    assert_eq!(shapes(&editor), [&Shape::Rectangle(area)]);
+    assert_eq!(shapes(&editor), [&outline(area)]);
 
     editor.set_tool(Tool::Move);
     assert_eq!(editor.under(at(160.0, 100.0)), Under::Movable);
     assert_eq!(editor.under(at(160.0, 150.0)), Under::Nothing);
     stroke(&mut editor, (160.0, 100.0), (170.0, 90.0));
-    assert_eq!(
-        shapes(&editor),
-        [&Shape::Rectangle(area + Vector::new(10.0, -10.0))]
-    );
+    assert_eq!(shapes(&editor), [&outline(area + Vector::new(10.0, -10.0))]);
 
     for _ in 0..5 {
         editor.nudge(Vector::new(1.0, 0.0));
@@ -137,7 +141,7 @@ fn an_object_moves_changes_shape_and_goes() {
     editor.undo();
     assert_eq!(
         shapes(&editor),
-        [&Shape::Rectangle(area + Vector::new(10.0, -10.0))],
+        [&outline(area + Vector::new(10.0, -10.0))],
         "five presses on a key are one step"
     );
 
@@ -191,7 +195,7 @@ fn shift_and_alt_shape_a_rectangle() {
     });
     editor.release();
     let square = between(Point::new(140.0, 140.0), Point::new(260.0, 260.0));
-    assert_eq!(shapes(&editor), [&Shape::Rectangle(square)]);
+    assert_eq!(shapes(&editor), [&outline(square)]);
 }
 
 #[test]
@@ -199,7 +203,8 @@ fn a_text_is_typed_corrected_and_disappears_when_empty() {
     let mut editor = editor(Tool::Text);
     editor.press(at(100.0, 100.0));
     editor.release();
-    assert_eq!(editor.typing().unwrap().content, "");
+    let typed = |editor: &Editor| editor.typing().unwrap().1.content.clone();
+    assert_eq!(typed(&editor), "");
     editor.type_text("Voil");
     editor.type_text("Voilà");
     editor.press(at(500.0, 500.0));
@@ -211,7 +216,7 @@ fn a_text_is_typed_corrected_and_disappears_when_empty() {
     assert_eq!(editor.under(at(110.0, 100.0)), Under::Text);
     editor.set_tool(Tool::Move);
     editor.double_click(at(110.0, 100.0));
-    assert_eq!(editor.typing().unwrap().content, "Voilà");
+    assert_eq!(typed(&editor), "Voilà");
     editor.type_text("  \n");
     editor.finish_text();
     assert!(shapes(&editor).is_empty());
@@ -345,5 +350,5 @@ fn badges_are_placed_with_one_click_each() {
         .map(|object| editor.document().number(object.id))
         .collect();
     assert_eq!(numbers, [1, 2, 3]);
-    assert_eq!(editor.document().next_number(), 4);
+    assert_eq!(editor.next_number(), (Count::Digits, 4));
 }

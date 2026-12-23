@@ -277,6 +277,13 @@ impl Bench {
     }
 }
 
+fn area_of(object: &Object) -> Rectangle {
+    match &object.shape {
+        Shape::Area(area) => area.area,
+        other => panic!("{other:?}"),
+    }
+}
+
 /// Preferences that write in `folder` only.
 pub fn prefs(folder: &Folder) -> Prefs {
     Prefs {
@@ -428,9 +435,7 @@ fn a_stroke_goes_on_under_the_bar_which_steps_aside() {
         assert_eq!(bench.app.motion.bar.target(), 0.15);
         bench.button(mouse::Button::Left, false);
         assert_eq!(bench.app.motion.bar.target(), 1.0);
-        let Shape::Rectangle(area) = bench.objects()[0].shape else {
-            panic!("a rectangle");
-        };
+        let area = area_of(&bench.objects()[0]);
         assert_eq!(area.size(), Size::new(180.0, 184.0));
     });
 }
@@ -523,16 +528,12 @@ fn drawing_works_without_a_mouse() {
         }
         bench.hold(Modifiers::empty());
         bench.named(Named::Space);
-        let Shape::Rectangle(area) = bench.objects()[0].shape else {
-            panic!("a rectangle");
-        };
+        let area = area_of(&bench.objects()[0]);
         assert_eq!(area.size(), Size::new(40.0, 40.0));
 
         // It is selected now, so the same keys move it.
         bench.named(Named::ArrowDown);
-        let Shape::Rectangle(moved) = bench.objects()[0].shape else {
-            panic!("a rectangle");
-        };
+        let moved = area_of(&bench.objects()[0]);
         assert_eq!(moved.y, area.y + 1.0);
         bench.named(Named::Delete);
         assert!(bench.objects().is_empty());
@@ -952,18 +953,22 @@ fn a_right_click_opens_a_menu_that_undoes_deletes_and_closes() {
         bench.named(Named::Escape);
         let ask = |bench: &mut Bench| {
             // On the arrow.
-            bench.point_at(460.0, 280.0);
+            bench.point_at(300.0, 200.0);
             bench.button(mouse::Button::Right, true);
             bench.button(mouse::Button::Right, false);
             assert!(matches!(bench.app.sheet, Some(Sheet::Menu(_))));
         };
         // The lines are under the pointer, one after the other.
         let line = |bench: &mut Bench, index: u8| {
-            bench.click(540.0, 306.0 + 35.0 * f32::from(index));
+            bench.click(540.0, 226.0 + 35.0 * f32::from(index));
             assert!(!matches!(bench.app.sheet, Some(Sheet::Menu(_))));
         };
         ask(&mut bench);
         line(&mut bench, 2);
+        assert_eq!(bench.objects().len(), 2, "duplicated");
+        bench.command("z");
+        ask(&mut bench);
+        line(&mut bench, 5);
         assert!(bench.objects().is_empty(), "deleted");
         ask(&mut bench);
         line(&mut bench, 0);
@@ -973,7 +978,7 @@ fn a_right_click_opens_a_menu_that_undoes_deletes_and_closes() {
         assert!(bench.objects().is_empty(), "redone");
         bench.command("z");
         ask(&mut bench);
-        line(&mut bench, 4);
+        line(&mut bench, 7);
         assert!(asks_about_work(&bench));
     });
 }
@@ -1092,9 +1097,7 @@ fn a_drag_that_starts_on_a_photo_draws_on_the_picture() {
         let mut bench = with_photos(&folder, app);
         bench.tool(Tool::Rectangle);
         bench.drag(&[(1040.0, 440.0), (1000.0, 400.0), (800.0, 250.0)]);
-        let Shape::Rectangle(area) = bench.objects()[0].shape else {
-            panic!("a rectangle");
-        };
+        let area = area_of(&bench.objects()[0]);
         assert_eq!(area.size(), Size::new(240.0, 190.0));
         assert!(bench.app.opening.is_none());
         bench.named(Named::Escape);

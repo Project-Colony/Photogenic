@@ -20,7 +20,7 @@ use crate::i18n::{t, t_with};
 use crate::layer::Seen;
 use crate::quick;
 use crate::report::Ended;
-use crate::screens::{self, places::Places};
+use crate::screens;
 use crate::trouble;
 use crate::ui::viewfinder::Pointed;
 use crate::ui::{Look, focus};
@@ -100,6 +100,20 @@ impl App {
 
     fn act_on_sheet(&mut self, sheet: &Sheet, action: Action) -> Task<Message> {
         match (sheet, action) {
+            (Sheet::Variants, Action::Tool(tool)) if self.is_tool_in_use(tool) => {
+                self.step_variant(true);
+                Task::none()
+            }
+            (Sheet::Variants, Action::Step(way)) if way.x != 0.0 => {
+                self.step_variant(way.x > 0.0);
+                Task::none()
+            }
+            (Sheet::Variants, Action::Step(way)) => self.receive(Message::Amount(way.y < 0.0)),
+            // Chosen: the work itself goes on.
+            (Sheet::Variants, Action::Accept) => {
+                self.sheet = None;
+                Task::none()
+            }
             (Sheet::Question(after), Action::Accept) => {
                 self.sheet = None;
                 self.finish(Way::Done, after.clone())
@@ -331,7 +345,8 @@ impl App {
             Action::Redo => desk.editor.redo(),
             Action::Delete => desk.editor.delete_selected(),
             Action::Step(direction) => {
-                if desk.editor.selected().is_some() && !desk.editor.is_busy() {
+                let has_selection = desk.editor.selection().next().is_some();
+                if has_selection && !desk.editor.is_busy() {
                     desk.editor.nudge(by);
                 } else {
                     let limits = desk.area().to_rectangle();
@@ -355,9 +370,19 @@ impl App {
                 None => self.cross = Some(desk.area().to_rectangle().center()),
             },
             Action::Tool(tool) => {
+                if desk.editor.tool() == tool && !tool.variants().is_empty() {
+                    self.sheet = Some(Sheet::Variants);
+                    return Task::none();
+                }
                 desk.editor.set_tool(tool);
                 self.prefs.tool = tool;
             }
+            Action::SelectAll => {
+                desk.editor.select_all();
+                self.prefs.tool = desk.editor.tool();
+            }
+            Action::Duplicate => desk.editor.duplicate(),
+            Action::Reorder(forward) => desk.editor.reorder(forward),
             Action::Thicker(thicker) => self.thicker(thicker),
             Action::Fit => desk.table.view.set_zoom(Zoom::Fit),
             Action::RealSize => {
@@ -375,6 +400,35 @@ impl App {
             _ => {}
         }
         Task::none()
+    }
+
+    pub(super) fn is_tool_in_use(&self, tool: Tool) -> bool {
+        self.desk().is_some_and(|desk| desk.editor.tool() == tool)
+    }
+
+    fn step_variant(&mut self, forward: bool) {
+        if let Some(desk) = self.desk_mut() {
+            desk.editor.step_variant(forward);
+            self.keep_variants();
+        }
+    }
+
+    /// The next capture starts with the same variants.
+    pub(super) fn keep_variants(&mut self) {
+        if let Some(variants) = self.desk().map(|desk| desk.editor.variants()) {
+            self.prefs.variants = variants;
+        }
+    }
+
+    /// Adds what the wheel has turned, in lines. Once it makes a notch, whether
+    /// it went up.
+    pub(super) fn notch(&mut self, lines: f32) -> Option<bool> {
+        if self.turned * lines < 0.0 {
+            self.turned = 0.0;
+        }
+        self.turned += lines;
+        let is_whole = self.turned.abs() >= 0.999;
+        is_whole.then(|| std::mem::take(&mut self.turned) > 0.0)
     }
 
     pub(super) fn set_thickness(&mut self, thickness: Thickness) {
@@ -414,7 +468,14 @@ impl App {
         // A press beside a sheet closes it, and nothing more.
         match (&self.sheet, pointed) {
             (None, _) => {}
-            (Some(Sheet::Menu(_) | Sheet::Colours | Sheet::Endings), Pointed::Asked(_)) => {}
+            (
+                Some(Sheet::Menu(_) | Sheet::Colours | Sheet::Endings | Sheet::Variants),
+                Pointed::Asked(_),
+            ) => {}
+            // A variant is chosen to be drawn: the press already does it.
+            (Some(Sheet::Variants), Pointed::Pressed(..) | Pointed::PressedTwice(..)) => {
+                self.sheet = None;
+            }
             (Some(_), Pointed::Pressed(..) | Pointed::PressedTwice(..)) => {
                 self.sheet = None;
                 return Task::none();
@@ -576,6 +637,13 @@ impl App {
             }
             Pointed::Panned(by) => desk.table.view.pan(by),
             Pointed::Scrolled(at, lines, modifiers) => {
+                let is_plain = !modifiers.command() && !modifiers.shift() && lines.y != 0.0;
+                if is_plain && self.turn_amount(at, lines.y) {
+                    return;
+                }
+                let Some(desk) = self.desk_mut() else {
+                    return;
+                };
                 let view = &mut desk.table.view;
                 if modifiers.command() {
                     view.zoom_by(NOTCH.powf(lines.y), at);
@@ -588,9 +656,22 @@ impl App {
         }
     }
 
+    /// The wheel over a badge or a call-out. False when it is for the picture.
+    fn turn_amount(&mut self, at: Point, lines: f32) -> bool {
+        let Some(id) = self.desk().and_then(|desk| desk.amount_at(at)) else {
+            return false;
+        };
+        if let Some(more) = self.notch(lines)
+            && let Some(desk) = self.desk_mut()
+        {
+            desk.editor.step_amount_of(id, more);
+        }
+        true
+    }
+
     /// The bar and the rest give way to a stroke, and come back after it.
     fn step_aside(&mut self, stroke: Option<Point>) {
-        let places = Places::new(self.window, &Look::current(self.window));
+        let places = self.places(&Look::current(self.window));
         let is_near = |area: Rectangle| stroke.is_some_and(|at| area.expand(TOO_NEAR).contains(at));
         let shown = |is_near| if is_near { 0.15 } else { 1.0 };
         let letters = 150.0 * places.unit;
@@ -608,7 +689,7 @@ impl App {
         if desk.editor.tool() == Tool::Crop || desk.editor.typing().is_some() {
             return None;
         }
-        let places = Places::new(self.window, &Look::current(self.window));
+        let places = self.places(&Look::current(self.window));
         let corners = screens::corners(self, &places);
         [
             Grip::TopLeft,

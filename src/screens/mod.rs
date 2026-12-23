@@ -30,7 +30,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
     if app.page.is_some() {
         return preferences::view(app, &look);
     }
-    let places = Places::new(app.window, &look);
+    let places = app.places(&look);
     let is_bare = app.is_bare;
     let is_settled = app.leaving.is_none() && !is_bare;
 
@@ -86,7 +86,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         let bottom = match &app.stage {
             Stage::Home { .. } => 26.0 * places.unit,
             Stage::Choosing(choosing) => panels::row_of_a_notice(notice, choosing, &look, &places),
-            Stage::Editing(_) => places.window.height - places.bar.y + 14.0 * places.unit,
+            Stage::Editing(_) => places.above_bar(if places.bar_on_top { 26.0 } else { 14.0 }),
         };
         layers = layers.push(panels::notice(notice, bottom, &look, &places));
     }
@@ -106,7 +106,7 @@ fn shows(app: &App, notice: &Notice) -> bool {
     let is_clear = match app.sheet {
         None => true,
         // These open where the message lies.
-        Some(Sheet::Colours | Sheet::Endings | Sheet::Menu(_)) => false,
+        Some(Sheet::Colours | Sheet::Variants | Sheet::Endings | Sheet::Menu(_)) => false,
         Some(Sheet::Help | Sheet::Question(_)) => notice.is_problem,
     };
     is_clear && !is_drawing && !app.is_bare
@@ -147,7 +147,7 @@ fn nothing<'a>(window: Rectangle) -> Viewfinder<'a, Message> {
         clip: window,
         lit: None,
         shade: 0.0,
-        outline: None,
+        outlines: Vec::new(),
         thirds: false,
         knobs: Vec::new(),
         corners: None,
@@ -215,12 +215,8 @@ fn viewfinder<'a>(app: &'a App, look: &Look, places: &Places) -> Viewfinder<'a, 
             } else {
                 finder.clip = visible.intersection(&window).unwrap_or(window);
                 if !app.is_bare {
-                    finder.outline = desk.outline();
-                    finder.knobs = editor
-                        .handles()
-                        .into_iter()
-                        .map(|(_, at)| Knob::Round(view.to_window(at)))
-                        .collect();
+                    finder.outlines = desk.outlines();
+                    finder.knobs = desk.knobs();
                 }
                 finder.caret = desk.typing().map(|typing| typing.caret);
             }
@@ -290,7 +286,7 @@ fn take_away(
     finder.enlarged = false;
     finder.lit = None;
     finder.knobs.clear();
-    finder.outline = None;
+    finder.outlines.clear();
     finder.cross = None;
     finder.interaction = Box::new(|_| Interaction::Progress);
 }
@@ -310,7 +306,7 @@ fn field<'a>(app: &'a App, look: &Look) -> Option<Element<'a, Message>> {
         ))
         .padding(0)
         .width(typing.width)
-        .wrapping(text::Wrapping::None)
+        .wrapping(typing.wrapping)
         .key_binding(|press| {
             use iced::keyboard::{Key, key::Named};
             use text_editor::{Binding, Status};

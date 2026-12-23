@@ -239,6 +239,14 @@ fn captures<'a>(app: &App, look: &Look) -> Element<'a, Message> {
         ),
     ]
     .map(|(title, detail, is_on, message)| switch(look, t(title), t(detail), is_on, message));
+    let edges = app.prefs.edges;
+    let edges = switch(
+        look,
+        t("drawing_edges"),
+        t("drawing_edges_desc"),
+        edges,
+        Message::Edges(!edges),
+    );
 
     widgets::category_heading(
         &look.typo,
@@ -251,6 +259,9 @@ fn captures<'a>(app: &App, look: &Look) -> Element<'a, Message> {
     .push(folder_actions.wrap())
     .push(space().height(10))
     .push(column(toggles).spacing(4))
+    .push(space().height(10))
+    .push(glass::bold(look, t("help_draw"), 13.0, look.heading))
+    .push(edges)
     .into()
 }
 

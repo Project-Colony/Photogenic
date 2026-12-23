@@ -6,9 +6,9 @@
 
 use crate::engine::document::object::{Colour, Text, Thickness};
 use colony_ui::fonts;
-use cosmic_text::{Attrs, Buffer, FontSystem, Metrics, Shaping, SwashCache, SwashContent};
+use cosmic_text::{Attrs, Buffer, FontSystem, Metrics, Shaping, SwashCache, SwashContent, Wrap};
 use iced::advanced::graphics::text::{self as engine, cosmic_text};
-use iced::{Font, Point, Rectangle, Size};
+use iced::{Font, Point, Rectangle, Size, Vector};
 use std::sync::PoisonError;
 
 /// From one line to the next, as a multiple of the letter size.
@@ -52,10 +52,10 @@ impl Glyph {
         )
     }
 
-    /// The letter with `by` pixels more on every side. `None` for an emoji,
-    /// which has its own outline.
-    pub fn wider(&self, by: f32) -> Option<Self> {
-        let GlyphInk::Plain { cover, colour } = &self.ink else {
+    /// The letter with `by` pixels more on every side, in another colour.
+    /// `None` for an emoji, which has its own outline.
+    pub fn wider(&self, by: f32, colour: Colour) -> Option<Self> {
+        let GlyphInk::Plain { cover, .. } = &self.ink else {
             return None;
         };
         let margin = by.ceil() as u32;
@@ -87,44 +87,63 @@ impl Glyph {
             height,
             ink: GlyphInk::Plain {
                 cover: wider,
-                colour: *colour,
+                colour,
             },
         })
     }
 }
 
-/// The space that `text` takes in the picture.
+/// The space that the lines of `text` take in the picture.
 pub fn measure(text: &Text, thickness: Thickness, scale: f32) -> Size {
-    with_layout(
-        &text.content,
-        text.font,
-        thickness.text_size(scale),
-        |buffer, _| engine::measure(buffer).0,
-    )
+    let letters = with_layout_of(text, thickness, scale, |buffer, _| {
+        engine::measure(buffer).0
+    });
+    Size::new(text.width.unwrap_or(letters.width), letters.height)
+}
+
+/// Where the caret goes in `text`, before the byte `column` of the line `line`
+/// of its content: from the corner of the text to the top of the caret.
+pub fn caret(
+    text: &Text,
+    thickness: Thickness,
+    scale: f32,
+    (line, column): (usize, usize),
+) -> Vector {
+    with_layout_of(text, thickness, scale, |buffer, _| {
+        // A line that was cut has several runs: the last one that starts
+        // before the caret.
+        let start =
+            |run: &cosmic_text::LayoutRun| run.glyphs.first().map_or(0, |glyph| glyph.start);
+        let run = buffer
+            .layout_runs()
+            .filter(|run| run.line_i == line && start(run) <= column)
+            .last();
+        run.map_or(Vector::ZERO, |run| {
+            let after = run.glyphs.iter().find(|glyph| glyph.start >= column);
+            let end = run.glyphs.last().map_or(0.0, |glyph| glyph.x + glyph.w);
+            Vector::new(after.map_or(end, |glyph| glyph.x), run.line_top)
+        })
+    })
 }
 
 pub fn glyphs(text: &Text, thickness: Thickness, scale: f32, colour: Colour) -> Vec<Glyph> {
-    with_layout(
-        &text.content,
-        text.font,
-        thickness.text_size(scale),
-        // On whole pixels, so that a text is as sharp wherever it is.
-        |buffer, fonts| rasterise(buffer, fonts, text.at, colour),
-    )
+    // On whole pixels, so that a text is as sharp wherever it is.
+    with_layout_of(text, thickness, scale, |buffer, fonts| {
+        rasterise(buffer, fonts, text.at, colour)
+    })
 }
 
-/// The number of a badge, in the middle of its circle.
-pub fn digits(number: usize, centre: Point, radius: f32, colour: Colour) -> Vec<Glyph> {
-    let digits = number.to_string();
-    let shrink = [1.0, 0.8, 0.6][digits.len().clamp(1, 3) - 1];
+/// The number or the letter of a badge, in the middle of its circle.
+pub fn digits(label: &str, centre: Point, radius: f32, colour: Colour) -> Vec<Glyph> {
+    let shrink = [1.0, 0.8, 0.6][label.len().clamp(1, 3) - 1];
     let size = radius * DIGIT_SIZE * shrink;
-    centred(&digits, fonts::ui_font_bold(), size, centre, colour)
+    centred(label, fonts::ui_font_bold(), size, centre, colour)
 }
 
 /// A line of text around `centre`, by what is seen: the space a font leaves
 /// above and below its digits is not even.
 pub fn centred(line: &str, font: Font, size: f32, centre: Point, colour: Colour) -> Vec<Glyph> {
-    let mut glyphs = with_layout(line, font, size, |buffer, fonts| {
+    let mut glyphs = with_layout(line, font, size, None, |buffer, fonts| {
         rasterise(buffer, fonts, Point::ORIGIN, colour)
     });
     let left = glyphs.iter().map(|glyph| glyph.x).min().unwrap_or(0);
@@ -149,16 +168,27 @@ pub fn centred(line: &str, font: Font, size: f32, centre: Point, colour: Colour)
 
 /// One line that starts at `at`, the top left of its space, and its width.
 pub fn line(line: &str, font: Font, size: f32, at: Point, colour: Colour) -> (Vec<Glyph>, f32) {
-    with_layout(line, font, size, |buffer, fonts| {
+    with_layout(line, font, size, None, |buffer, fonts| {
         let width = engine::measure(buffer).0.width;
         (rasterise(buffer, fonts, at, colour), width)
     })
+}
+
+fn with_layout_of<T>(
+    text: &Text,
+    thickness: Thickness,
+    scale: f32,
+    read: impl FnOnce(&Buffer, &mut FontSystem) -> T,
+) -> T {
+    let size = thickness.text_size(scale);
+    with_layout(&text.content, text.font, size, text.width, read)
 }
 
 fn with_layout<T>(
     content: &str,
     font: Font,
     size: f32,
+    width: Option<f32>,
     read: impl FnOnce(&Buffer, &mut FontSystem) -> T,
 ) -> T {
     let mut fonts = engine::font_system()
@@ -167,7 +197,8 @@ fn with_layout<T>(
     let fonts = fonts.raw();
     let attributes: Attrs = engine::to_attributes(font);
     let mut buffer = Buffer::new(fonts, Metrics::relative(size, LINE_HEIGHT));
-    buffer.set_size(fonts, None, None);
+    buffer.set_wrap(fonts, Wrap::WordOrGlyph);
+    buffer.set_size(fonts, width, None);
     buffer.set_text(fonts, content, &attributes, Shaping::Advanced, None);
     buffer.shape_until_scroll(fonts, false);
     read(&buffer, fonts)
@@ -218,6 +249,7 @@ pub fn load_fonts() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::document::object::Dress;
 
     fn text(content: &str) -> Text {
         load_fonts();
@@ -225,6 +257,8 @@ mod tests {
             at: Point::new(10.4, 20.0),
             content: content.to_string(),
             font: annotation_font(),
+            dress: Dress::Plain,
+            width: None,
         }
     }
 
@@ -258,23 +292,54 @@ mod tests {
     }
 
     #[test]
+    fn a_text_is_cut_between_words_at_its_width() {
+        let letter = size("a").width;
+        let cut = Text {
+            width: Some(letter * 8.4),
+            ..text("one three five\nsix")
+        };
+        let size = measure(&cut, Thickness::Medium, 1.0);
+        assert_eq!(size.width, letter * 8.4, "the width that was asked for");
+        assert_eq!(size.height, 28.0 * LINE_HEIGHT * 4.0);
+
+        let line = 28.0 * LINE_HEIGHT;
+        let caret = |line, column| caret(&cut, Thickness::Medium, 1.0, (line, column));
+        let near = |a: Vector, x: f32, y: f32| (a.x - x).abs() < 0.1 && (a.y - y).abs() < 0.1;
+        assert!(near(caret(0, 0), 0.0, 0.0));
+        assert!(near(caret(0, 2), letter * 2.0, 0.0));
+        assert!(near(caret(0, 6), letter * 2.0, line), "{:?}", caret(0, 6));
+        assert!(near(caret(0, 14), letter * 4.0, line * 2.0));
+        assert!(near(caret(1, 3), letter * 3.0, line * 3.0));
+        // A word longer than the width is cut too, and an empty text works.
+        let long = Text {
+            width: Some(letter * 4.4),
+            ..text("abcdefghij")
+        };
+        assert_eq!(measure(&long, Thickness::Medium, 1.0).height, line * 3.0);
+        assert_eq!(
+            super::caret(&text(""), Thickness::Medium, 1.0, (0, 0)),
+            Vector::ZERO
+        );
+    }
+
+    #[test]
     fn any_number_fits_in_its_badge_and_in_its_middle() {
         load_fonts();
-        for number in [1, 7, 10, 42, 100, 999] {
+        for label in ["1", "7", "10", "42", "100", "999", "a", "g", "W", "WW"] {
             for thickness in Thickness::ALL {
                 let radius = thickness.badge_radius(1.0);
                 let centre = Point::new(100.0, 100.0);
-                let glyphs = digits(number, centre, radius, Colour::WHITE);
+                let glyphs = digits(label, centre, radius, Colour::WHITE);
                 let left = glyphs.iter().map(|glyph| glyph.x).min().unwrap();
                 let right = glyphs
                     .iter()
                     .map(|glyph| glyph.x + glyph.width as i32)
                     .max()
                     .unwrap();
-                assert!((left + right - 200).abs() <= 1, "{number} {thickness:?}");
+                assert!((left + right - 200).abs() <= 1, "{label} {thickness:?}");
                 assert!(
                     ((right - left) as f32) < radius * 1.7,
-                    "{number} is {} wide in {radius}",
+                    "{label} is {} wide in {radius}",
                     right - left
                 );
             }

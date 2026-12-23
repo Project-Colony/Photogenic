@@ -3,6 +3,7 @@
 
 use crate::NAME;
 use crate::engine::document::object::Ink;
+use crate::engine::document::variants::Variants;
 use crate::engine::editor::Tool;
 use crate::engine::save;
 use crate::i18n::{self, Locale};
@@ -29,6 +30,12 @@ pub struct Prefs {
     pub tool: Tool,
     #[serde(default, deserialize_with = "lenient")]
     pub ink: Ink,
+    /// The last variant of each tool.
+    #[serde(default, deserialize_with = "lenient")]
+    pub variants: Variants,
+    /// A shape gets a thin edge where its colour would be lost.
+    #[serde(default = "on", deserialize_with = "on_unless_off")]
+    pub edges: bool,
     /// The card of the first launch was closed.
     #[serde(default, deserialize_with = "lenient")]
     pub welcomed: bool,
@@ -89,6 +96,8 @@ impl Default for Prefs {
             captures: Captures::default(),
             tool: Tool::default(),
             ink: Ink::default(),
+            variants: Variants::default(),
+            edges: true,
             welcomed: false,
             knows_menu: false,
         }
@@ -152,6 +161,10 @@ fn on_unless_off<'de, D: Deserializer<'de>>(deserializer: D) -> Result<bool, D::
     Ok(value != serde_json::Value::Bool(false))
 }
 
+fn on() -> bool {
+    true
+}
+
 /// `<config>/Colony/<Program>/preferences/preferences.json`, found without
 /// creating anything. `None` on a system with no configuration folder.
 pub fn file_path() -> Option<PathBuf> {
@@ -197,6 +210,9 @@ pub fn save(path: &Path, prefs: &Prefs) -> io::Result<()> {
 #[cfg(test)]
 pub mod tests {
     use super::*;
+    use crate::engine::document::area::Kind;
+    use crate::engine::document::badge::Count;
+    use crate::engine::document::object::Dress;
     use crate::logging;
     use colony_ui::{FontSize, TextSize};
 
@@ -230,6 +246,12 @@ pub mod tests {
                 ..Captures::default()
             },
             tool: Tool::Mask,
+            variants: Variants {
+                area: Kind::CallOut,
+                number: Count::Fixed,
+                ..Variants::default()
+            },
+            edges: false,
             welcomed: true,
             ..Prefs::default()
         };
@@ -276,7 +298,7 @@ pub mod tests {
         fs::write(
             &path,
             r#"{"language": 42, "selected_theme": "nord", "font_size": "huge", "unknown": true,
-                "tool": "laser", "ink": {"colour": "pink"},
+                "tool": "laser", "ink": {"colour": "pink"}, "variants": {"text": "pill"},
                 "captures": {"with_pointer": true, "folder": "/mnt/Captures", "keep_files": "no",
                              "show_last": false}}"#,
         )
@@ -289,6 +311,10 @@ pub mod tests {
         assert_eq!(prefs.standard.font_size, FontSize::Default);
         assert_eq!(prefs.tool, Tool::Arrow);
         assert_eq!(prefs.ink, Ink::default());
+        // A file of 0.1.0 does not have these.
+        assert_eq!(prefs.variants.text, Dress::Pill);
+        assert_eq!(prefs.variants.area, Kind::Outline);
+        assert!(prefs.edges);
         let captures = Captures {
             folder: Some(PathBuf::from("/mnt/Captures")),
             keep_files: true,

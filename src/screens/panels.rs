@@ -27,6 +27,7 @@ pub fn sheet<'a>(
 ) -> Element<'a, Message> {
     match (sheet, app.desk()) {
         (Sheet::Colours, Some(desk)) => bar::colours(desk.editor.ink(), look, places),
+        (Sheet::Variants, Some(desk)) => bar::variants(&desk.editor, look, places),
         (Sheet::Endings, Some(_)) => bar::endings(look, places),
         (Sheet::Question(after), _) => question(app, after, look, places),
         (Sheet::Help, _) => help(app, look, places),
@@ -113,20 +114,34 @@ pub struct Keys {
     pub lines: Vec<(String, &'static str)>,
 }
 
-pub fn keys_of_the_editor() -> [Keys; 4] {
+pub fn keys_of_the_editor() -> [Keys; 5] {
     [
         Keys {
             title: "help_draw",
             lines: vec![
                 ("1 - 7".to_string(), "help_tools"),
+                (t("key_same").to_string(), "help_variants"),
                 (t("key_shift").to_string(), "help_shift"),
+                (t("key_alt").to_string(), "help_alt"),
+                (t("key_double_click").to_string(), "help_double_click"),
+                (t("key_badge").to_string(), "help_badge"),
+                (t("key_wheel_over").to_string(), "help_wheel"),
                 (t("key_thickness").to_string(), "help_thickness"),
-                (t("key_arrows").to_string(), "help_arrows"),
-                (t("key_space").to_string(), "help_space"),
-                (t("key_delete").to_string(), "help_delete"),
                 (command("key_z"), "help_undo"),
                 (shifted("key_z"), "help_redo"),
                 (t("key_right_click").to_string(), "help_menu"),
+            ],
+        },
+        Keys {
+            title: "help_select",
+            lines: vec![
+                (shift_and("key_click"), "help_select_more"),
+                (command("key_a"), "help_select_all"),
+                (command("key_d"), "help_duplicate"),
+                (t("key_order").to_string(), "help_order"),
+                (t("key_arrows").to_string(), "help_arrows"),
+                (t("key_space").to_string(), "help_space"),
+                (t("key_delete").to_string(), "help_delete"),
             ],
         },
         Keys {
@@ -282,8 +297,8 @@ fn help<'a>(app: &App, look: &Look, places: &Places) -> Element<'a, Message> {
             }
         }
         Stage::Editing(_) if is_wide => {
-            let [draw, end, view, program] = keys_of_the_editor();
-            in_two(vec![draw, end], vec![view, program])
+            let [draw, select, end, view, program] = keys_of_the_editor();
+            in_two(vec![draw, select], vec![end, view, program])
         }
         Stage::Editing(_) => (groups(keys_of_the_editor().into()).into(), 460.0),
     };
@@ -323,9 +338,24 @@ fn menu<'a>(desk: &Desk, at: Point, look: &Look, places: &Places) -> Element<'a,
             act(document.can_redo(), Action::Redo),
         ),
     ];
-    if desk.editor.selected().is_some() {
-        let delete = Some(Message::Act(Action::Delete));
-        lines.push(("menu_delete", t("key_delete").to_string(), delete));
+    if desk.editor.selection().next().is_some() {
+        lines.extend(
+            [
+                ("menu_duplicate", command("key_d"), Action::Duplicate),
+                (
+                    "menu_forward",
+                    t("key_page_up").to_string(),
+                    Action::Reorder(true),
+                ),
+                (
+                    "menu_back",
+                    t("key_page_down").to_string(),
+                    Action::Reorder(false),
+                ),
+                ("menu_delete", t("key_delete").to_string(), Action::Delete),
+            ]
+            .map(|(name, key, action)| (name, key, act(true, action))),
+        );
     }
     lines.push((
         "help_title",
@@ -339,7 +369,7 @@ fn menu<'a>(desk: &Desk, at: Point, look: &Look, places: &Places) -> Element<'a,
     ));
 
     let margin = look.px(8.0);
-    let width = look.px(250.0).min(places.window.width - 40.0);
+    let width = look.px(290.0).min(places.window.width - 40.0);
     // The height of a line is the one of its words and of the space around.
     let height = lines.len() as f32 * (look.sz(13.0) * 1.3 + look.px(18.0));
     let size = Size::new(width + 2.0 * margin, height + 2.0 * margin);
@@ -365,7 +395,8 @@ pub fn how_to_end_a_text<'a>(desk: &Desk, look: &Look, places: &Places) -> Eleme
     let label = panel(look, words).padding(Padding::from([look.px(6.0), look.px(12.0)]));
     let height = look.sz(12.0) * 1.3 + look.px(12.0);
     let below = typing.at.y + typing.height + look.px(10.0);
-    let y = if below + height < places.bar.y {
+    let end = places.window.height - places.above_bar(0.0);
+    let y = if below + height < end {
         below
     } else {
         (typing.at.y - height - look.px(10.0)).max(4.0)
@@ -525,7 +556,7 @@ pub fn size_of_crop<'a>(desk: &Desk, look: &Look, places: &Places) -> Element<'a
     let margin = 10.0;
     // Under the right corner of the frame, or inside it when that would be
     // under the bar.
-    let end = places.bar.y - margin;
+    let end = places.window.height - places.above_bar(0.0) - margin;
     let below = lit.y + lit.height + margin;
     let right = lit.x + lit.width - width;
     let (x, y) = if below + height <= end {

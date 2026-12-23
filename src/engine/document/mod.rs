@@ -1,18 +1,26 @@
 //! The picture being annotated: the capture, which never changes, the objects
 //! on it, the crop, and every state it went through.
 
+pub mod area;
 pub mod arrow;
+pub mod badge;
 pub mod object;
+pub mod variants;
 
 use super::geometry::Frame;
-use iced::Point;
+use arrow::{Arrow, Tie};
+use badge::{Badge, Count};
+use iced::{Point, Vector};
 use image::RgbaImage;
 use object::{Ink, Object, ObjectId, Shape};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 pub struct Document {
     picture: Arc<RgbaImage>,
     scale: f32,
+    /// A shape gets a thin edge where its colour would be lost.
+    has_edges: bool,
     state: State,
     /// The states before each step. Whole states and no limit: a list of
     /// objects is small, and dropping the oldest step could drop a mask.
@@ -21,11 +29,23 @@ pub struct Document {
     /// The state before the step in progress.
     before: Option<State>,
     /// What the last step repeats, see [`Document::commit_run`].
-    run: Option<ObjectId>,
+    run: Option<Run>,
     next_id: ObjectId,
     /// The last state that was copied or saved.
     kept: State,
 }
+
+/// Small changes of the same kind to the same objects are one step.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum Run {
+    /// With the arrow keys.
+    Move(Vec<ObjectId>),
+    /// With the wheel, the number of a badge or the size of a copy.
+    Amount(ObjectId),
+}
+
+/// Between a badge and the arrow that starts from it, in points.
+const BESIDE_BADGE: f32 = 6.0;
 
 #[derive(Debug, Clone, Default, PartialEq)]
 struct State {
@@ -41,6 +61,7 @@ impl Document {
         Self {
             picture,
             scale,
+            has_edges: true,
             state: State::default(),
             past: Vec::new(),
             future: Vec::new(),
@@ -74,6 +95,15 @@ impl Document {
         self.scale
     }
 
+    pub fn has_edges(&self) -> bool {
+        self.has_edges
+    }
+
+    /// Not a step: it is a preference, and applies to the whole picture.
+    pub fn set_edges(&mut self, has_edges: bool) {
+        self.has_edges = has_edges;
+    }
+
     pub fn crop(&self) -> Option<Frame> {
         self.state.crop
     }
@@ -91,19 +121,71 @@ impl Document {
         self.state.objects.iter().find(|object| object.id == id)
     }
 
-    /// What a badge shows. The badges are counted in the order they were
-    /// placed, so removing one closes the gap and undo opens it again.
-    pub fn number(&self, id: ObjectId) -> usize {
+    /// The badges of a series in the order they were placed, each with its
+    /// number. The order of drawing does not count: a badge brought forward
+    /// keeps its number. Removing one closes the gap, and undo opens it again.
+    fn numbers(&self, series: u32) -> Vec<(ObjectId, usize)> {
+        let mut badges: Vec<_> = self
+            .badges()
+            .filter(|(_, badge)| badge.series == series)
+            .collect();
+        badges.sort_unstable_by_key(|(id, _)| *id);
+        let mut last = 0;
+        badges
+            .into_iter()
+            .map(|(id, badge)| {
+                last = badge.set.unwrap_or(last + 1);
+                (id, last)
+            })
+            .collect()
+    }
+
+    fn badges(&self) -> impl Iterator<Item = (ObjectId, Badge)> {
         self.state
             .objects
             .iter()
-            .filter(|object| object.id <= id && matches!(object.shape, Shape::Number(_)))
-            .count()
+            .filter_map(|object| match object.shape {
+                Shape::Number(badge) => Some((object.id, badge)),
+                _ => None,
+            })
     }
 
-    /// What the next badge will show.
-    pub fn next_number(&self) -> usize {
-        self.number(ObjectId::MAX) + 1
+    pub fn badge(&self, id: ObjectId) -> Option<Badge> {
+        self.badges()
+            .find(|(badge, _)| *badge == id)
+            .map(|(_, badge)| badge)
+    }
+
+    /// What a badge shows. 0 for something else.
+    pub fn number(&self, id: ObjectId) -> usize {
+        self.badge(id)
+            .and_then(|badge| {
+                let mut numbers = self.numbers(badge.series).into_iter();
+                numbers.find(|(badge, _)| *badge == id)
+            })
+            .map_or(0, |(_, number)| number)
+    }
+
+    /// What the next badge of a series will show.
+    pub fn next_number(&self, series: u32) -> usize {
+        self.numbers(series)
+            .last()
+            .map_or(1, |(_, number)| number + 1)
+    }
+
+    /// The badge that was placed last, in any series.
+    pub fn last_badge(&self) -> Option<Badge> {
+        self.badges()
+            .max_by_key(|(id, _)| *id)
+            .map(|(_, badge)| badge)
+    }
+
+    /// A series that has no badge yet.
+    pub fn new_series(&self) -> u32 {
+        self.badges()
+            .map(|(_, badge)| badge.series + 1)
+            .max()
+            .unwrap_or(0)
     }
 
     /// The highest object at `point`, give or take `reach`.
@@ -158,6 +240,7 @@ impl Document {
     pub fn snapshot(&self) -> Self {
         Self {
             state: self.state.clone(),
+            has_edges: self.has_edges,
             ..Self::new(self.picture.clone(), self.scale)
         }
     }
@@ -194,13 +277,14 @@ impl Document {
     }
 
     /// Closes the step, and joins it to the one before if both repeat the same
-    /// small move of `id`. Ten presses on an arrow key are one step.
-    pub(super) fn commit_run(&mut self, id: ObjectId) {
-        if self.run == Some(id) {
+    /// small change. Ten presses on an arrow key are one step.
+    pub(super) fn commit_run(&mut self, run: Run) {
+        let has_changed = self.before.as_ref() != Some(&self.state);
+        if self.run.as_ref() == Some(&run) {
             self.before = None;
         } else {
             self.commit();
-            self.run = Some(id);
+            self.run = has_changed.then_some(run);
         }
     }
 
@@ -215,15 +299,181 @@ impl Document {
         let id = self.next_id;
         self.next_id += 1;
         self.state.objects.push(Object { id, shape, ink });
+        self.follow_badges();
         id
     }
 
-    pub(super) fn object_mut(&mut self, id: ObjectId) -> Option<&mut Object> {
-        self.state.objects.iter_mut().find(|object| object.id == id)
+    pub(super) fn change(&mut self, id: ObjectId, change: impl FnOnce(&mut Object)) {
+        if let Some(object) = self.state.objects.iter_mut().find(|object| object.id == id) {
+            change(object);
+            self.follow_badges();
+        }
     }
 
     pub(super) fn remove(&mut self, id: ObjectId) {
+        if let Some(Badge {
+            series,
+            set: Some(number),
+            ..
+        }) = self.badge(id)
+        {
+            // The one after it takes its place, and the number it was given.
+            let numbers = self.numbers(series);
+            let next = numbers.iter().skip_while(|(badge, _)| *badge != id).nth(1);
+            if let Some((next, _)) = next {
+                self.change_badge(*next, |badge| {
+                    badge.set.get_or_insert(number);
+                });
+            }
+        }
         self.state.objects.retain(|object| object.id != id);
+        self.follow_badges();
+    }
+
+    /// Copies these objects above the others, moved by `by`. A copy of a badge
+    /// is the next one of its series.
+    pub(super) fn duplicate(&mut self, ids: &[ObjectId], by: Vector) -> Vec<ObjectId> {
+        let copied: Vec<_> = self
+            .state
+            .objects
+            .iter()
+            .filter(|object| ids.contains(&object.id))
+            .map(|object| object.moved(by))
+            .collect();
+        // A copied arrow follows the copy of its badge, or no badge at all.
+        let new_ids: BTreeMap<_, _> = copied
+            .iter()
+            .map(|object| object.id)
+            .zip(self.next_id..)
+            .collect();
+        self.next_id += copied.len() as ObjectId;
+        for mut object in copied {
+            object.id = new_ids[&object.id];
+            match &mut object.shape {
+                Shape::Arrow(arrow) => {
+                    if let Some(tie) = &mut arrow.tie {
+                        // An unknown badge lets go of its arrow below.
+                        tie.badge = new_ids.get(&tie.badge).copied().unwrap_or_default();
+                    }
+                }
+                Shape::Number(badge) => {
+                    badge.set =
+                        (badge.count == Count::Fixed).then(|| self.next_number(badge.series));
+                }
+                _ => {}
+            }
+            self.state.objects.push(object);
+        }
+        self.follow_badges();
+        new_ids.into_values().collect()
+    }
+
+    /// Draws these objects after the next one that they touch, or before the
+    /// one below: a step that shows nothing would look like a key that does
+    /// not work.
+    pub(super) fn reorder(&mut self, ids: &[ObjectId], forward: bool) {
+        let scale = self.scale;
+        let objects = &mut self.state.objects;
+        if !forward {
+            objects.reverse();
+        }
+        for place in (0..objects.len()).rev() {
+            if !ids.contains(&objects[place].id) {
+                continue;
+            }
+            let bounds = objects[place].bounds(scale);
+            let next = objects
+                .iter()
+                .enumerate()
+                .skip(place + 1)
+                .find(|(_, other)| {
+                    !ids.contains(&other.id) && other.bounds(scale).intersects(&bounds)
+                });
+            if let Some((next, _)) = next {
+                objects[place..=next].rotate_left(1);
+            }
+        }
+        if !forward {
+            objects.reverse();
+        }
+    }
+
+    /// Gives a badge its number. The ones after it go on from there.
+    pub(super) fn set_number(&mut self, id: ObjectId, number: usize) {
+        self.change_badge(id, |badge| badge.set = None);
+        if self.number(id) != number
+            || self
+                .badge(id)
+                .is_some_and(|badge| badge.count == Count::Fixed)
+        {
+            self.change_badge(id, |badge| badge.set = Some(number));
+        }
+    }
+
+    /// Counts and writes a whole series in another way.
+    pub(super) fn set_count(&mut self, series: u32, count: Count) {
+        for (rank, (id, number)) in self.numbers(series).into_iter().enumerate() {
+            self.change_badge(id, |badge| {
+                badge.set = match count {
+                    Count::Fixed => Some(number),
+                    // Each kept its own: they follow each other again, from
+                    // where the series starts.
+                    _ if badge.count == Count::Fixed => {
+                        Some(number).filter(|number| rank == 0 && *number != 1)
+                    }
+                    _ => badge.set,
+                };
+                badge.count = count;
+            });
+        }
+    }
+
+    fn change_badge(&mut self, id: ObjectId, change: impl FnOnce(&mut Badge)) {
+        self.change(id, |object| {
+            if let Shape::Number(badge) = &mut object.shape {
+                change(badge);
+            }
+        });
+    }
+
+    /// Puts the start of each tied arrow back in the middle of its badge. An
+    /// arrow whose badge is gone stays as it was seen.
+    fn follow_badges(&mut self) {
+        let radius = |object: &Object| object.ink.thickness.badge_radius(self.scale);
+        let badges: Vec<_> = self
+            .state
+            .objects
+            .iter()
+            .filter_map(|object| match object.shape {
+                Shape::Number(badge) => Some((object.id, badge.at, radius(object))),
+                _ => None,
+            })
+            .collect();
+        for object in &mut self.state.objects {
+            let Shape::Arrow(arrow) = &mut object.shape else {
+                continue;
+            };
+            let Some(tie) = arrow.tie else {
+                continue;
+            };
+            let stroke = object.ink.thickness.stroke(self.scale);
+            *arrow = match badges.iter().find(|(badge, ..)| *badge == tie.badge) {
+                Some((_, at, radius)) => {
+                    let mut arrow = if arrow.from == *at {
+                        *arrow
+                    } else {
+                        arrow.with_ends(*at, arrow.to)
+                    };
+                    let reach = radius + stroke / 2.0 + BESIDE_BADGE * self.scale;
+                    arrow.tie = Some(Tie { reach, ..tie });
+                    arrow
+                }
+                None => Arrow {
+                    tie: None,
+                    ..arrow.shown()
+                },
+            };
+        }
     }
 
     /// Keeps only `crop`, or the whole picture again.
@@ -234,6 +484,7 @@ impl Document {
 
 #[cfg(test)]
 mod tests {
+    use super::area::{Area, Kind};
     use super::*;
     use crate::engine::geometry::between;
 
@@ -247,12 +498,30 @@ mod tests {
         document.commit();
     }
 
+    fn badge(at: (f32, f32), series: u32) -> Shape {
+        Shape::Number(Badge {
+            at: Point::new(at.0, at.1),
+            series,
+            count: Count::Digits,
+            set: None,
+        })
+    }
+
     fn number(document: &mut Document) -> ObjectId {
+        number_in(document, 0)
+    }
+
+    fn number_in(document: &mut Document, series: u32) -> ObjectId {
         let mut id = 0;
         step(document, |document| {
-            id = document.add(Shape::Number(Point::new(50.0, 50.0)), Ink::default());
+            id = document.add(badge((50.0, 50.0), series), Ink::default());
         });
         id
+    }
+
+    fn numbers(document: &Document, series: u32) -> Vec<usize> {
+        let numbers = document.numbers(series).into_iter();
+        numbers.map(|(_, number)| number).collect()
     }
 
     #[test]
@@ -298,22 +567,144 @@ mod tests {
     fn badges_close_the_gap_and_undo_opens_it_again() {
         let mut document = document();
         let ids: Vec<_> = (0..4).map(|_| number(&mut document)).collect();
-        let numbers = |document: &Document| -> Vec<_> {
-            ids.iter()
-                .filter(|id| document.object(**id).is_some())
-                .map(|id| document.number(*id))
-                .collect()
-        };
-        assert_eq!(numbers(&document), [1, 2, 3, 4]);
+        assert_eq!(numbers(&document, 0), [1, 2, 3, 4]);
 
         step(&mut document, |document| document.remove(ids[1]));
-        assert_eq!(numbers(&document), [1, 2, 3]);
-        assert_eq!(document.next_number(), 4);
+        assert_eq!(numbers(&document, 0), [1, 2, 3]);
+        assert_eq!(document.number(ids[3]), 3);
+        assert_eq!(document.next_number(0), 4);
 
         document.undo();
-        assert_eq!(numbers(&document), [1, 2, 3, 4]);
+        assert_eq!(numbers(&document, 0), [1, 2, 3, 4]);
         document.undo();
-        assert_eq!(document.next_number(), 4);
+        assert_eq!(document.next_number(0), 4);
+        document.redo();
+        document.redo();
+        assert_eq!(numbers(&document, 0), [1, 2, 3]);
+    }
+
+    #[test]
+    fn two_series_count_apart() {
+        let mut document = document();
+        let first = number(&mut document);
+        assert_eq!(document.new_series(), 1);
+        for series in [1, 0, 1] {
+            number_in(&mut document, series);
+        }
+        assert_eq!(numbers(&document, 0), [1, 2]);
+        assert_eq!(numbers(&document, 1), [1, 2]);
+        step(&mut document, |document| document.remove(first));
+        assert_eq!(numbers(&document, 0), [1]);
+        assert_eq!(numbers(&document, 1), [1, 2]);
+        document.undo();
+        assert_eq!(numbers(&document, 0), [1, 2]);
+        assert_eq!(document.new_series(), 2);
+    }
+
+    #[test]
+    fn a_number_set_by_hand_carries_the_ones_after_it() {
+        let mut document = document();
+        let ids: Vec<_> = (0..4).map(|_| number(&mut document)).collect();
+        document.set_number(ids[1], 5);
+        assert_eq!(numbers(&document, 0), [1, 5, 6, 7]);
+        // The one that takes its place takes its number too.
+        step(&mut document, |document| document.remove(ids[1]));
+        assert_eq!(numbers(&document, 0), [1, 5, 6]);
+        // Back to its natural number, it follows the others again.
+        document.set_number(ids[2], 2);
+        assert_eq!(document.badge(ids[2]).unwrap().set, None);
+    }
+
+    #[test]
+    fn fixed_numbers_leave_a_gap_until_they_follow_each_other_again() {
+        let mut document = document();
+        let ids: Vec<_> = (0..4).map(|_| number(&mut document)).collect();
+        document.set_number(ids[0], 3);
+        document.set_count(0, Count::Fixed);
+        step(&mut document, |document| document.remove(ids[1]));
+        assert_eq!(numbers(&document, 0), [3, 5, 6]);
+        document.set_number(ids[2], 9);
+        assert_eq!(numbers(&document, 0), [3, 9, 6]);
+        document.set_count(0, Count::Capital);
+        assert_eq!(numbers(&document, 0), [3, 4, 5]);
+    }
+
+    fn tied(document: &mut Document, badge: ObjectId, to: (f32, f32)) -> ObjectId {
+        let start = document.badge(badge).unwrap().at;
+        let arrow = Arrow {
+            tie: Some(Tie { badge, reach: 0.0 }),
+            ..Arrow::straight(start, Point::new(to.0, to.1))
+        };
+        document.add(Shape::Arrow(arrow), Ink::default())
+    }
+
+    fn arrow(document: &Document, id: ObjectId) -> Arrow {
+        match document.object(id).unwrap().shape {
+            Shape::Arrow(arrow) => arrow,
+            ref other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_arrow_follows_its_badge_and_outlives_it() {
+        let mut document = document();
+        let first = document.add(badge((50.0, 50.0), 0), Ink::default());
+        let id = tied(&mut document, first, (250.0, 50.0));
+        // Radius 20, half a line of 6, and the gap.
+        assert!((arrow(&document, id).shown().from.x - 79.0).abs() < 0.1);
+
+        document.change(first, |object| {
+            *object = object.moved(Vector::new(0.0, 100.0))
+        });
+        let moved = arrow(&document, id);
+        assert_eq!(
+            (moved.from, moved.to),
+            (Point::new(50.0, 150.0), Point::new(250.0, 50.0))
+        );
+
+        let seen = moved.shown();
+        document.remove(first);
+        let left = arrow(&document, id);
+        assert_eq!((left.from, left.tie), (seen.from, None));
+    }
+
+    #[test]
+    fn a_copy_of_a_badge_is_the_next_one_and_keeps_its_own_arrow() {
+        let mut document = document();
+        let first = document.add(badge((50.0, 50.0), 0), Ink::default());
+        let line = tied(&mut document, first, (250.0, 50.0));
+        let by = Vector::new(16.0, 16.0);
+        let copies = document.duplicate(&[first, line], by);
+        assert_eq!(document.number(copies[0]), 2);
+        assert_eq!(arrow(&document, copies[1]).tie.unwrap().badge, copies[0]);
+        assert_eq!(arrow(&document, copies[1]).from, Point::new(66.0, 66.0));
+
+        // Without its badge, a copied arrow is free.
+        let alone = document.duplicate(&[line], by);
+        assert_eq!(arrow(&document, alone[0]).tie, None);
+    }
+
+    #[test]
+    fn an_object_goes_over_the_next_one_that_it_touches() {
+        let mut document = document();
+        let mut area = |x: f32| {
+            let area = between(Point::new(x, 10.0), Point::new(x + 60.0, 50.0));
+            let shape = Shape::Area(Area::new(area, Kind::Full));
+            document.add(shape, Ink::default())
+        };
+        let [a, far, b, c] = [area(10.0), area(300.0), area(30.0), area(50.0)];
+        let order = |document: &Document| -> Vec<_> {
+            document.objects().iter().map(|object| object.id).collect()
+        };
+        document.reorder(&[a], true);
+        assert_eq!(order(&document), [far, b, a, c]);
+        document.reorder(&[a], true);
+        assert_eq!(order(&document), [far, b, c, a]);
+        document.reorder(&[a], true);
+        assert_eq!(order(&document), [far, b, c, a], "already above");
+        // Two at once keep their order.
+        document.reorder(&[a, c], false);
+        assert_eq!(order(&document), [far, c, a, b]);
     }
 
     #[test]
@@ -323,9 +714,8 @@ mod tests {
         let start = document.state.clone();
         let nudge = |document: &mut Document, id| {
             document.begin();
-            let object = document.object_mut(id).unwrap();
-            *object = object.moved(iced::Vector::new(1.0, 0.0));
-            document.commit_run(id);
+            document.change(id, |object| *object = object.moved(Vector::new(1.0, 0.0)));
+            document.commit_run(Run::Move(vec![id]));
         };
         for id in [first, first, first, second, second] {
             nudge(&mut document, id);
@@ -361,8 +751,8 @@ mod tests {
     fn the_highest_object_is_caught_and_an_exact_hit_wins() {
         let mut document = document();
         let area = between(Point::new(10.0, 10.0), Point::new(100.0, 100.0));
-        let below = document.add(Shape::Rectangle(area), Ink::default());
-        let badge = document.add(Shape::Number(Point::new(100.0, 50.0)), Ink::default());
+        let below = document.add(Shape::Area(Area::new(area, Kind::Outline)), Ink::default());
+        let badge = document.add(badge((100.0, 50.0), 0), Ink::default());
         assert_eq!(
             document.object_at(Point::new(100.0, 50.0), 6.0),
             Some(badge)

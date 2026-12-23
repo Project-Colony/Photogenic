@@ -19,6 +19,7 @@ use crate::engine::capture::{self, CaptureError};
 use crate::engine::clipboard::{self, CopyError, PasteError};
 use crate::engine::document::Document;
 use crate::engine::document::object::{Colour, Ink, Thickness};
+use crate::engine::document::variants::{Variant, Variants};
 use crate::engine::editor::Tool;
 use crate::engine::finish::Finished;
 use crate::engine::last_frame;
@@ -106,6 +107,11 @@ pub struct App {
     pub cross: Option<Point>,
     /// How many times in a row an arrow key was pressed.
     steps: u32,
+    /// What the wheel has turned that is not a whole notch yet: a touchpad
+    /// sends small parts of one.
+    turned: f32,
+    /// The bar is at the top: at the bottom, it would hide the edge of the crop.
+    bar_on_top: bool,
     /// H is held: only the picture shows.
     pub is_bare: bool,
     pub motion: Motion,
@@ -119,7 +125,7 @@ pub struct App {
     /// The button that copied these lines says so.
     pub has_copied_lines: bool,
     /// As they were in the file at launch, or are since.
-    saved_tool: (Tool, Ink),
+    saved_tool: (Tool, Ink, Variants),
     /// Held until something is chosen, so that a second press on the capture
     /// key does not capture this window.
     lock: Option<CaptureLock>,
@@ -175,6 +181,8 @@ pub struct Motion {
     /// How much of the bar, and of the rest, shows: a stroke that comes near
     /// makes them step aside.
     pub bar: Glide<f32>,
+    /// From 0 at the bottom of the window to 1 at its top.
+    pub bar_place: Glide<f32>,
     pub rest: Glide<f32>,
     /// The finished picture goes to the pile.
     pub flight: Glide<f32>,
@@ -230,6 +238,8 @@ pub enum Sheet {
     Help,
     /// Every colour, and the three thicknesses.
     Colours,
+    /// The variants of the tool in use.
+    Variants,
     /// The other ways to end.
     Endings,
     /// What a click with the other button on the picture offers, there.
@@ -280,6 +290,11 @@ pub enum Message {
     /// Enough time has passed since the button was released at this moment to
     /// know who released it.
     StrokeOver(Instant),
+    /// A press on a tool of the bar.
+    Tool(Tool),
+    Variant(Variant),
+    /// One more, or one less, for the number of a badge or the size of a copy.
+    Amount(bool),
     Colour(Colour),
     Thickness(Thickness),
     /// The wheel over the colours.
@@ -322,6 +337,7 @@ pub enum Message {
     Preference(Change),
     Language(Language),
     Captures(Captures),
+    Edges(bool),
     PickFolder,
     FolderPicked(Option<PathBuf>),
     ShowFolder,
@@ -385,7 +401,7 @@ impl App {
     pub fn new(prefs: Prefs) -> Self {
         let window = crate::ui::look::DRAWN_FOR;
         let now = Instant::now();
-        let saved_tool = (prefs.tool, prefs.ink);
+        let saved_tool = (prefs.tool, prefs.ink, prefs.variants);
         Self {
             prefs,
             prefs_path: None,
@@ -409,11 +425,14 @@ impl App {
             now,
             cross: None,
             steps: 0,
+            turned: 0.0,
+            bar_on_top: false,
             is_bare: false,
             motion: Motion {
                 corners: Glide::new(Rectangle::default(), QUICK),
                 disc: Glide::new(f32::from(saved_tool.0 as u8), QUICK),
                 bar: Glide::new(1.0, QUICK),
+                bar_place: Glide::new(0.0, QUICK),
                 rest: Glide::new(1.0, QUICK),
                 flight: Glide::new(0.0, FLIGHT),
                 landing: Glide::new(1.0, FLIGHT),
@@ -489,7 +508,7 @@ impl App {
     }
 
     fn show_on(&mut self, document: Document, table: Table) {
-        let desk = Desk::new(document, self.prefs.tool, self.prefs.ink, table);
+        let desk = Desk::new(document, &self.prefs, table);
         self.stage = Stage::Editing(Box::new(desk));
         // Nothing left to choose: the capture keys work again.
         self.lock = None;
@@ -548,6 +567,26 @@ impl App {
             Message::Seen(seen) => return self.see(seen),
             Message::StrokeOver(at) => return self.end_stroke(at),
             Message::Pointed(pointed) => return self.point(pointed),
+            Message::Tool(tool) => {
+                if matches!(self.sheet, Some(Sheet::Variants)) && self.is_tool_in_use(tool) {
+                    self.sheet = None;
+                    return self.keep_typing();
+                }
+                return self.act(Action::Tool(tool));
+            }
+            Message::Variant(variant) => {
+                self.sheet = None;
+                if let Some(desk) = self.desk_mut() {
+                    desk.editor.set_variant(variant);
+                    self.keep_variants();
+                }
+                return self.keep_typing();
+            }
+            Message::Amount(more) => {
+                if let Some(desk) = self.desk_mut() {
+                    desk.editor.step_amount(more);
+                }
+            }
             Message::Colour(colour) => {
                 self.prefs.ink.colour = colour;
                 if let Some(desk) = self.desk_mut() {
@@ -559,7 +598,11 @@ impl App {
                 self.set_thickness(thickness);
                 return self.keep_typing();
             }
-            Message::Wheel(lines) => self.thicker(lines > 0.0),
+            Message::Wheel(lines) => {
+                if let Some(more) = self.notch(lines) {
+                    self.thicker(more);
+                }
+            }
             Message::Sheet(sheet) => {
                 let is_same = self.sheet.as_ref().is_some_and(|open| {
                     std::mem::discriminant(open) == std::mem::discriminant(&sheet)
@@ -692,6 +735,12 @@ impl App {
             }
             Message::Captures(captures) => {
                 return self.change_preferences(|prefs| prefs.captures = captures.clone());
+            }
+            Message::Edges(has_edges) => {
+                if let Some(desk) = self.desk_mut() {
+                    desk.editor.set_edges(has_edges);
+                }
+                return self.change_preferences(|prefs| prefs.edges = has_edges);
             }
             Message::PickFolder => return self.pick_folder(),
             Message::FolderPicked(folder) => {
@@ -859,6 +908,7 @@ impl App {
             }
             Stage::Editing(desk) => desk.refresh(),
         };
+        self.place_bar(&places);
 
         let (corners, is_held) = self.corners(&places);
         let is_first = self.motion.corners.target() == Rectangle::default();
@@ -878,6 +928,42 @@ impl App {
             return Task::batch([greeted, operation::focus(FIELD)]);
         }
         greeted
+    }
+
+    /// The bar goes to the top while it would hide the lower edge of the crop,
+    /// unless the upper edge would be under it there. It does not move during a
+    /// gesture.
+    fn place_bar(&mut self, places: &Places) {
+        let on_top = match &self.stage {
+            Stage::Editing(desk) if desk.editor.tool() == Tool::Crop => {
+                if desk.editor.is_busy() {
+                    return;
+                }
+                let crop = desk
+                    .table
+                    .view
+                    .frame_to_window(desk.editor.document().visible());
+                let edge =
+                    |y: f32| Rectangle::new(Point::new(crop.x, y), Size::new(crop.width, 1.0));
+                let hides = |bar: Rectangle, y: f32| bar.expand(12.0).intersects(&edge(y));
+                hides(places.bar, crop.y + crop.height)
+                    && !hides(places.with_bar_on_top().bar, crop.y)
+            }
+            _ => false,
+        };
+        self.bar_on_top = on_top;
+        let place = if on_top { 1.0 } else { 0.0 };
+        self.motion.bar_place.go(place, self.now);
+    }
+
+    /// Where everything stands now.
+    pub fn places(&self, look: &Look) -> Places {
+        let places = Places::new(self.window, look);
+        if self.bar_on_top {
+            places.with_bar_on_top()
+        } else {
+            places
+        }
     }
 
     /// The bar has no undo, no help and no way out, so the first picture says
@@ -1028,8 +1114,9 @@ impl App {
 
     /// Keeps the last tool and ink for the next capture.
     fn save_tool(&mut self) {
-        let last = (self.prefs.tool, self.prefs.ink);
-        if last != self.saved_tool && self.note(|prefs| (prefs.tool, prefs.ink) = last) {
+        let last = (self.prefs.tool, self.prefs.ink, self.prefs.variants);
+        let keep = |prefs: &mut Prefs| (prefs.tool, prefs.ink, prefs.variants) = last;
+        if last != self.saved_tool && self.note(keep) {
             self.saved_tool = last;
         }
     }
@@ -1119,6 +1206,7 @@ impl App {
             || [
                 &motion.disc,
                 &motion.bar,
+                &motion.bar_place,
                 &motion.rest,
                 &motion.flight,
                 &motion.landing,

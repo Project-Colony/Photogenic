@@ -9,6 +9,8 @@ const INSET: f32 = 34.0;
 /// The bar, and what it loses when its colours are folded into one.
 pub const BAR: Size = Size::new(560.0, 64.0);
 pub const FOLDED: f32 = 60.0;
+/// The colours take their room from the picture in a narrower window.
+const FOLDS_UNDER: f32 = 900.0;
 /// Under the bar.
 const BELOW_BAR: f32 = 44.0;
 /// The middle of the name and of the size, from the top.
@@ -31,6 +33,8 @@ pub struct Places {
     /// The arms of the corners.
     pub arm: f32,
     pub bar: Rectangle,
+    /// The bar is under the name of the program, and what it opens is under it.
+    pub bar_on_top: bool,
     /// Pixels of the window for one point of the bar.
     pub bar_unit: f32,
     /// The colours are one dot, which opens the others.
@@ -59,7 +63,7 @@ impl Places {
         // The symbols grow with the letters, as far as the window allows.
         let wanted = look.typo.scale.max(0.85);
         let room = window.width - 24.0;
-        let folded = BAR.width * wanted.min(1.0) > room;
+        let folded = window.width < FOLDS_UNDER || BAR.width * wanted.min(1.0) > room;
         let width = BAR.width - if folded { FOLDED } else { 0.0 };
         let bar_unit = wanted
             .min(room / width)
@@ -92,6 +96,7 @@ impl Places {
             inside,
             arm: 40.0 * unit,
             bar,
+            bar_on_top: false,
             bar_unit,
             folded,
             header,
@@ -105,6 +110,22 @@ impl Places {
             pile_unit,
             pile_raised,
         }
+    }
+
+    pub fn with_bar_on_top(mut self) -> Self {
+        self.bar.y = (self.under_header + 10.0 * self.unit).round();
+        self.bar_on_top = true;
+        self
+    }
+
+    /// The bottom of what can lie above the bar, from the end of the window.
+    pub fn above_bar(&self, gap: f32) -> f32 {
+        let top = if self.bar_on_top {
+            self.window.height
+        } else {
+            self.bar.y
+        };
+        self.window.height - top + gap * self.unit
     }
 
     /// The photos when nobody touches them.

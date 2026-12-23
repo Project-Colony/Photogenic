@@ -1,9 +1,11 @@
 //! An arrow with one bend, and how the path of a hand becomes one.
 
+use super::object::ObjectId;
 use crate::engine::geometry::distance_to_segment;
 use iced::{Point, Vector};
+use serde::{Deserialize, Serialize};
 
-/// A quadratic curve. The head is at `to`.
+/// A quadratic curve.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Arrow {
     pub from: Point,
@@ -11,6 +13,28 @@ pub struct Arrow {
     /// from it, without passing through it.
     pub bend: Point,
     pub to: Point,
+    pub heads: Heads,
+    pub tie: Option<Tie>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Heads {
+    #[default]
+    End,
+    /// The same arrow once it was turned around.
+    Start,
+    Both,
+    /// A line.
+    None,
+}
+
+/// The arrow starts in the middle of a badge and follows it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Tie {
+    pub badge: ObjectId,
+    /// How far from that middle the arrow begins to show.
+    pub reach: f32,
 }
 
 /// A hand is never perfectly straight. Under this share of its length, the
@@ -24,12 +48,18 @@ const HEAD_LENGTH: f32 = 4.5;
 const SEGMENTS: u8 = 24;
 
 impl Arrow {
-    pub fn straight(from: Point, to: Point) -> Self {
+    pub fn curve(from: Point, bend: Point, to: Point) -> Self {
         Self {
             from,
-            bend: middle(from, to),
+            bend,
             to,
+            heads: Heads::End,
+            tie: None,
         }
+    }
+
+    pub fn straight(from: Point, to: Point) -> Self {
+        Self::curve(from, middle(from, to), to)
     }
 
     /// The clean curve closest to the path of the pointer.
@@ -96,7 +126,12 @@ impl Arrow {
         let (old, new) = (self.to - self.from, to - from);
         let length = old.x * old.x + old.y * old.y;
         if length == 0.0 {
-            return Self::straight(from, to);
+            return Self {
+                from,
+                bend: middle(from, to),
+                to,
+                ..self
+            };
         }
         // A turn and a stretch, written as a complex number.
         let turn = Vector::new(
@@ -112,6 +147,44 @@ impl Arrow {
                     bend.x * turn.y + bend.y * turn.x,
                 ),
             to,
+            ..self
+        }
+    }
+
+    /// Puts the head at the other end. A line and an arrow with two heads have
+    /// no direction.
+    pub fn turned(self) -> Self {
+        let heads = match self.heads {
+            Heads::End => Heads::Start,
+            Heads::Start => Heads::End,
+            other => other,
+        };
+        Self { heads, ..self }
+    }
+
+    /// The part that is drawn: an arrow tied to a badge begins beside it. It
+    /// is the same curve, cut.
+    pub fn shown(self) -> Self {
+        const STEPS: u8 = 64;
+        let Some(tie) = self.tie else {
+            return self;
+        };
+        let is_out = |along: f32| self.at(along).distance(self.from) >= tie.reach;
+        let steps = (1..=STEPS).map(|step| f32::from(step) / f32::from(STEPS));
+        let mut out = steps.clone().find(|along| is_out(*along)).unwrap_or(1.0);
+        let mut inside = out - 1.0 / f32::from(STEPS);
+        for _ in 0..12 {
+            let between = (inside + out) / 2.0;
+            if is_out(between) {
+                out = between;
+            } else {
+                inside = between;
+            }
+        }
+        Self {
+            from: self.at(out),
+            bend: self.bend + (self.to - self.bend) * out,
+            ..self
         }
     }
 
@@ -120,32 +193,48 @@ impl Arrow {
             from: self.from + by,
             bend: self.bend + by,
             to: self.to + by,
+            ..self
         }
     }
 
-    /// The two far ends of the head, for a line of this thickness.
-    pub fn head(self, stroke: f32) -> [Point; 2] {
-        let mut back = self.bend - self.to;
-        if back.x.hypot(back.y) < 0.01 {
-            back = self.from - self.to;
-        }
-        let length = back.x.hypot(back.y).max(0.01);
+    /// The lines of the heads, for a line of this thickness: from one far end
+    /// to the other, by the tip.
+    pub fn heads(self, stroke: f32) -> impl Iterator<Item = [Point; 3]> {
+        let at_the_end = matches!(self.heads, Heads::End | Heads::Both);
+        let at_the_start = matches!(self.heads, Heads::Start | Heads::Both);
         let size = (stroke * HEAD_LENGTH).min(self.from.distance(self.to) / 2.0);
-        let back = back * (size / length);
-        [HEAD_ANGLE, -HEAD_ANGLE].map(|angle| {
-            let (sin, cos) = angle.to_radians().sin_cos();
-            self.to + Vector::new(back.x * cos - back.y * sin, back.x * sin + back.y * cos)
-        })
+        [
+            (at_the_end, self.to, self.from),
+            (at_the_start, self.from, self.to),
+        ]
+        .into_iter()
+        .filter(|(is_there, ..)| *is_there)
+        .map(move |(_, tip, other)| head(tip, self.bend, other, size))
     }
 
-    /// The curve and the head as straight lines, close enough to search them.
-    pub fn outline(self, stroke: f32) -> [Vec<Point>; 2] {
+    /// The curve and its heads as straight lines, close enough to search them.
+    pub fn outline(self, stroke: f32) -> impl Iterator<Item = Vec<Point>> {
+        let shown = self.shown();
         let curve = (0..=SEGMENTS)
-            .map(|step| self.at(f32::from(step) / f32::from(SEGMENTS)))
+            .map(|step| shown.at(f32::from(step) / f32::from(SEGMENTS)))
             .collect();
-        let [left, right] = self.head(stroke);
-        [curve, vec![left, self.to, right]]
+        std::iter::once(curve).chain(shown.heads(stroke).map(Vec::from))
     }
+}
+
+/// A head at `tip`, along a curve that comes from `bend` and starts at
+/// `other`.
+fn head(tip: Point, bend: Point, other: Point, size: f32) -> [Point; 3] {
+    let mut back = bend - tip;
+    if back.x.hypot(back.y) < 0.01 {
+        back = other - tip;
+    }
+    let back = back * (size / back.x.hypot(back.y).max(0.01));
+    let [left, right] = [HEAD_ANGLE, -HEAD_ANGLE].map(|angle| {
+        let (sin, cos) = angle.to_radians().sin_cos();
+        tip + Vector::new(back.x * cos - back.y * sin, back.x * sin + back.y * cos)
+    });
+    [left, tip, right]
 }
 
 fn middle(a: Point, b: Point) -> Point {
@@ -184,11 +273,11 @@ mod tests {
     /// The arrow of the mock-up, drawn by a hand that trembles by two pixels.
     #[test]
     fn a_curved_path_gives_back_its_curve() {
-        let drawn = Arrow {
-            from: Point::new(560.0, 168.0),
-            bend: Point::new(650.0, 180.0),
-            to: Point::new(716.0, 244.0),
-        };
+        let drawn = Arrow::curve(
+            Point::new(560.0, 168.0),
+            Point::new(650.0, 180.0),
+            Point::new(716.0, 244.0),
+        );
         let path: Vec<_> = (0..=60)
             .map(|step| {
                 let tremor = [0.0, 2.0, 0.0, -2.0][step % 4] * f32::from(step != 60);
@@ -203,11 +292,11 @@ mod tests {
     /// The speed of the hand must not change the curve.
     #[test]
     fn many_points_in_one_place_do_not_pull_the_curve() {
-        let drawn = Arrow {
-            from: Point::new(0.0, 0.0),
-            bend: Point::new(200.0, 0.0),
-            to: Point::new(200.0, 200.0),
-        };
+        let drawn = Arrow::curve(
+            Point::new(0.0, 0.0),
+            Point::new(200.0, 0.0),
+            Point::new(200.0, 200.0),
+        );
         let even: Vec<_> = (0..=40).map(|step| drawn.at(step as f32 / 40.0)).collect();
         let mut slow_start = vec![even[1]; 300];
         slow_start.splice(0..0, [even[0]]);
@@ -228,30 +317,85 @@ mod tests {
             Arrow::along(&still),
             Some(Arrow::straight(still[0], still[0]))
         );
-        let head = Arrow::straight(still[0], still[0]).head(6.0);
-        assert!(head.iter().all(|point| near(*point, still[0], 0.1)));
+        let heads = Arrow::straight(still[0], still[0]).heads(6.0);
+        assert!(heads.flatten().all(|point| near(point, still[0], 0.1)));
     }
 
     #[test]
     fn the_head_opens_backwards_from_the_end_of_the_curve() {
-        let arrow = Arrow {
-            from: Point::new(0.0, 0.0),
-            bend: Point::new(100.0, 0.0),
-            to: Point::new(100.0, 100.0),
-        };
+        let arrow = Arrow::curve(
+            Point::new(0.0, 0.0),
+            Point::new(100.0, 0.0),
+            Point::new(100.0, 100.0),
+        );
         // It arrives downwards, so both ends of the head are above.
-        for end in arrow.head(6.0) {
+        let heads: Vec<_> = arrow.heads(6.0).collect();
+        let [[left, tip, right]] = heads[..] else {
+            panic!("{heads:?}");
+        };
+        assert_eq!(tip, arrow.to);
+        for end in [left, right] {
             assert!(end.y < 100.0 && near(end, arrow.to, 27.1));
         }
     }
 
     #[test]
-    fn an_arrow_keeps_its_shape_when_an_end_moves() {
-        let arrow = Arrow {
-            from: Point::new(0.0, 0.0),
-            bend: Point::new(50.0, -30.0),
-            to: Point::new(100.0, 0.0),
+    fn an_arrow_has_its_heads_where_it_says() {
+        let arrow = Arrow::curve(
+            Point::new(0.0, 0.0),
+            Point::new(100.0, 0.0),
+            Point::new(100.0, 100.0),
+        );
+        let tips = |heads| -> Vec<_> {
+            let arrow = Arrow { heads, ..arrow };
+            arrow.heads(6.0).map(|[_, tip, _]| tip).collect()
         };
+        assert_eq!(tips(Heads::End), [arrow.to]);
+        assert_eq!(tips(Heads::Start), [arrow.from]);
+        assert_eq!(tips(Heads::Both), [arrow.to, arrow.from]);
+        assert_eq!(tips(Heads::None), []);
+        assert_eq!(arrow.turned().turned(), arrow);
+        assert_eq!(arrow.turned().heads, Heads::Start);
+    }
+
+    /// What shows of a tied arrow lies on the curve that was drawn.
+    #[test]
+    fn a_tied_arrow_starts_beside_its_badge_on_the_same_curve() {
+        let whole = Arrow::curve(
+            Point::new(0.0, 0.0),
+            Point::new(150.0, 0.0),
+            Point::new(200.0, 160.0),
+        );
+        let tie = |reach| Some(Tie { badge: 1, reach });
+        let arrow = Arrow {
+            tie: tie(30.0),
+            ..whole
+        };
+        let shown = arrow.shown();
+        assert!((shown.from.distance(whole.from) - 30.0).abs() < 0.1);
+        assert_eq!(shown.to, whole.to);
+        let curve: Vec<_> = (0..=500)
+            .map(|step| whole.at(step as f32 / 500.0))
+            .collect();
+        for step in 0..=10 {
+            let at = shown.at(step as f32 / 10.0);
+            assert!(curve.iter().any(|point| near(*point, at, 0.6)), "{at:?}");
+        }
+        // Its end is still under the badge.
+        let short = Arrow {
+            tie: tie(900.0),
+            ..whole
+        };
+        assert!(near(short.shown().from, whole.to, 0.1));
+    }
+
+    #[test]
+    fn an_arrow_keeps_its_shape_when_an_end_moves() {
+        let arrow = Arrow::curve(
+            Point::new(0.0, 0.0),
+            Point::new(50.0, -30.0),
+            Point::new(100.0, 0.0),
+        );
         let turned = arrow.with_ends(arrow.from, Point::new(0.0, 200.0));
         assert!(
             near(turned.bend, Point::new(60.0, 100.0), 0.01),

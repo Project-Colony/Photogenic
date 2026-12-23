@@ -5,12 +5,21 @@
 //! each call. It never changes the document by itself, so every change goes
 //! through undo.
 
+mod gesture;
+mod selection;
+
 use super::document::Document;
-use super::document::arrow::{Arrow, at_a_round_angle};
-use super::document::object::{Colour, Ink, Mask, Object, ObjectId, Shape, Text, Thickness};
-use super::geometry::{Frame, Grip, between, squared};
+use super::document::area::{Enlarged, Kind};
+use super::document::badge::Count;
+use super::document::object::{
+    Colour, Cover, Dress, Ink, Object, ObjectId, Shape, Text, Thickness,
+};
+use super::document::variants::{Variant, Variants};
+use super::document::{Run, arrow::Heads};
+use super::geometry::{Frame, Grip};
 use super::render::text::{LINE_HEIGHT, annotation_font};
-use iced::{Point, Rectangle, Vector};
+use gesture::Gesture;
+use iced::{Point, Vector};
 use serde::{Deserialize, Serialize};
 
 /// Anything smaller, in points of the window, was not meant to be drawn.
@@ -20,6 +29,8 @@ const SMALLEST: f32 = 8.0;
 const REACH: f32 = 6.0;
 /// The same for the handles, which are small.
 const HANDLE_REACH: f32 = 12.0;
+/// The highest number that the wheel gives to a badge: three digits fit in it.
+const LAST_NUMBER: usize = 999;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -45,6 +56,38 @@ impl Tool {
         Self::Mask,
         Self::Crop,
     ];
+
+    /// What a second press on the tool offers, the usual one first.
+    pub fn variants(self) -> &'static [Variant] {
+        match self {
+            Self::Move | Self::Crop => &[],
+            Self::Arrow => &[
+                Variant::Arrow(Heads::End),
+                Variant::Arrow(Heads::Both),
+                Variant::Arrow(Heads::None),
+            ],
+            Self::Rectangle => &[
+                Variant::Area(Kind::Outline),
+                Variant::Area(Kind::Full),
+                Variant::Area(Kind::Ellipse),
+                Variant::Area(Kind::Highlight),
+                Variant::Area(Kind::Spotlight),
+                Variant::Area(Kind::CallOut),
+            ],
+            Self::Text => &[
+                Variant::Text(Dress::Outline),
+                Variant::Text(Dress::Plain),
+                Variant::Text(Dress::Pill),
+            ],
+            Self::Number => &[
+                Variant::Number(Count::Digits),
+                Variant::Number(Count::Small),
+                Variant::Number(Count::Capital),
+                Variant::Number(Count::Fixed),
+            ],
+            Self::Mask => &[Variant::Mask(Cover::Squares), Variant::Mask(Cover::Block)],
+        }
+    }
 }
 
 /// The pointer, over the picture.
@@ -54,7 +97,8 @@ pub struct Pointer {
     /// Pixels of the picture in one point of the window, from
     /// `View::distance_in_picture(1.0)`.
     pub pixel: f32,
-    /// Shift: a square, or an arrow at a round angle.
+    /// Shift: a square, an arrow at a round angle, one more object, another
+    /// series.
     pub straight: bool,
     /// Alt: a rectangle grows from its centre.
     pub from_centre: bool,
@@ -67,6 +111,8 @@ pub enum Handle {
     ArrowStart,
     ArrowBend,
     ArrowEnd,
+    /// The enlarged copy of a call-out.
+    Copy,
 }
 
 /// What a press would do at a place. The window shows a pointer for it.
@@ -81,45 +127,22 @@ pub enum Under {
     Nothing,
 }
 
-#[derive(Debug, Clone)]
-enum Gesture {
-    MoveObject {
-        from: Point,
-        object: Object,
-    },
-    ObjectHandle {
-        handle: Handle,
-        object: Object,
-    },
-    /// The path of the hand so far.
-    DrawArrow {
-        path: Vec<Point>,
-        drawn: Option<ObjectId>,
-    },
-    /// A rectangle or a mask.
-    DrawArea {
-        from: Point,
-        drawn: Option<ObjectId>,
-    },
-    MoveCrop {
-        from: Point,
-        crop: Frame,
-    },
-    CropHandle {
-        grip: Grip,
-        crop: Frame,
-    },
-    DrawCrop {
-        from: Point,
-        before: Option<Frame>,
-    },
+/// What the wheel changes on an object.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Amount {
+    /// The number of a badge, as it is written.
+    Number(String),
+    /// How many times a call-out enlarges.
+    Times(u32),
 }
 
 pub struct Editor {
     document: Document,
     tool: Tool,
     ink: Ink,
-    selected: Option<ObjectId>,
+    variants: Variants,
+    /// In the order they were chosen.
+    selection: Vec<ObjectId>,
     typing: Option<ObjectId>,
     gesture: Option<Gesture>,
     /// The tool and the crop from before the crop tool.
@@ -127,13 +150,14 @@ pub struct Editor {
 }
 
 impl Editor {
-    pub fn new(document: Document, tool: Tool, ink: Ink) -> Self {
+    pub fn new(document: Document, tool: Tool, ink: Ink, variants: Variants) -> Self {
         Self {
             before_crop: (Tool::default(), document.crop()),
             document,
             tool,
             ink,
-            selected: None,
+            variants,
+            selection: Vec::new(),
             typing: None,
             gesture: None,
         }
@@ -148,6 +172,10 @@ impl Editor {
         self.document.mark_kept(finished);
     }
 
+    pub fn set_edges(&mut self, has_edges: bool) {
+        self.document.set_edges(has_edges);
+    }
+
     pub fn tool(&self) -> Tool {
         self.tool
     }
@@ -156,14 +184,27 @@ impl Editor {
         self.ink
     }
 
-    pub fn selected(&self) -> Option<&Object> {
-        self.document.object(self.selected?)
+    pub fn variants(&self) -> Variants {
+        self.variants
+    }
+
+    /// The variant of `tool` that the next object will have.
+    pub fn variant(&self, tool: Tool) -> Option<Variant> {
+        Some(match tool {
+            Tool::Move | Tool::Crop => return None,
+            Tool::Arrow => Variant::Arrow(self.variants.arrow),
+            Tool::Rectangle => Variant::Area(self.variants.area),
+            Tool::Text => Variant::Text(self.variants.text),
+            Tool::Number => Variant::Number(self.next_number().0),
+            Tool::Mask => Variant::Mask(self.variants.mask),
+        })
     }
 
     /// The text being typed. The window lays its field over it.
-    pub fn typing(&self) -> Option<&Text> {
-        match &self.document.object(self.typing?)?.shape {
-            Shape::Text(text) => Some(text),
+    pub fn typing(&self) -> Option<(&Object, &Text)> {
+        let object = self.document.object(self.typing?)?;
+        match &object.shape {
+            Shape::Text(text) => Some((object, text)),
             _ => None,
         }
     }
@@ -176,7 +217,7 @@ impl Editor {
     pub fn set_tool(&mut self, tool: Tool) {
         self.stop();
         if tool == Tool::Crop {
-            self.selected = None;
+            self.selection.clear();
             if self.tool != Tool::Crop {
                 self.before_crop = (self.tool, self.document.crop());
             }
@@ -200,33 +241,162 @@ impl Editor {
         is_new
     }
 
-    /// For the selected object, and for the next ones.
+    /// For the selected objects, and for the next ones.
     pub fn set_colour(&mut self, colour: Colour) {
         self.ink.colour = colour;
-        self.change_ink(|ink| ink.colour = colour);
+        self.change_all(|object| {
+            if object.has_colour() {
+                object.ink.colour = colour;
+            }
+        });
     }
 
-    /// For the selected object, and for the next ones.
+    /// For the selected objects, and for the next ones.
     pub fn set_thickness(&mut self, thickness: Thickness) {
         self.ink.thickness = thickness;
-        self.change_ink(|ink| ink.thickness = thickness);
+        self.change_all(|object| {
+            if object.has_thickness() {
+                object.ink.thickness = thickness;
+            }
+        });
     }
 
-    fn change_ink(&mut self, change: impl FnOnce(&mut Ink)) {
+    /// For the next objects, and for the selected ones of the same tool.
+    pub fn set_variant(&mut self, variant: Variant) {
+        self.variants.set(variant);
+        let (visible, gap) = (self.document.visible(), self.gap());
+        self.change_all(|object| match (&mut object.shape, variant) {
+            // An arrow that was turned around stays so.
+            (Shape::Arrow(arrow), Variant::Arrow(Heads::End)) if arrow.heads == Heads::Start => {}
+            (Shape::Arrow(arrow), Variant::Arrow(heads)) => arrow.heads = heads,
+            (Shape::Area(area), Variant::Area(kind)) => {
+                area.kind = kind;
+                if kind == Kind::CallOut && area.copy.is_none() {
+                    *area = area.with_copy_beside(visible, gap);
+                }
+            }
+            (Shape::Text(text), Variant::Text(dress)) => text.dress = dress,
+            (Shape::Mask(mask), Variant::Mask(cover)) => mask.cover = cover,
+            _ => {}
+        });
+        if let Variant::Number(count) = variant {
+            // A list with two ways to count would not be one.
+            let chosen = self
+                .selection
+                .iter()
+                .filter_map(|id| self.document.badge(*id));
+            let chosen = chosen.chain(self.badge_in_use());
+            let series: Vec<_> = chosen.map(|badge| badge.series).collect();
+            self.as_a_step(|document| {
+                for series in series {
+                    document.set_count(series, count);
+                }
+            });
+        }
+    }
+
+    /// The next variant of the tool in use, or the one before.
+    pub fn step_variant(&mut self, forward: bool) {
+        let all = self.tool.variants();
+        let now = self.variant(self.tool);
+        let place = all.iter().position(|variant| Some(*variant) == now);
+        let Some(count) = (!all.is_empty()).then_some(all.len()) else {
+            return;
+        };
+        let step = if forward { 1 } else { count - 1 };
+        self.set_variant(all[(place.unwrap_or(0) + step) % count]);
+    }
+
+    /// Between a detail and its enlarged copy.
+    fn gap(&self) -> f32 {
+        36.0 * self.document.scale()
+    }
+
+    /// Changes what is selected, or the text being typed, as one step.
+    fn change_all(&mut self, change: impl Fn(&mut Object)) {
         self.release();
-        let target = self.typing.or(self.selected);
-        // A text being typed has its own step, still open.
-        if self.typing.is_none() {
+        let targets = match self.typing {
+            Some(typed) => vec![typed],
+            None => self.selection.clone(),
+        };
+        self.as_a_step(|document| {
+            for id in targets {
+                document.change(id, &change);
+            }
+        });
+    }
+
+    /// A text being typed has its own step, still open: the change joins it.
+    fn as_a_step(&mut self, change: impl FnOnce(&mut Document)) {
+        let is_alone = self.typing.is_none();
+        if is_alone {
             self.document.begin();
         }
-        if let Some(object) = target.and_then(|id| self.document.object_mut(id))
-            && !matches!(object.shape, Shape::Mask(_))
-        {
-            change(&mut object.ink);
-        }
-        if self.typing.is_none() {
+        change(&mut self.document);
+        if is_alone {
             self.document.commit();
         }
+    }
+
+    /// The number or the enlargement of the only selected object.
+    pub fn amount(&self) -> Option<Amount> {
+        self.selected().and_then(|object| self.amount_of(object))
+    }
+
+    fn amount_of(&self, object: &Object) -> Option<Amount> {
+        match &object.shape {
+            Shape::Number(badge) => {
+                let number = self.document.number(object.id);
+                Some(Amount::Number(badge.count.label(number)))
+            }
+            Shape::Area(area) if area.kind == Kind::CallOut => {
+                area.copy.map(|copy| Amount::Times(copy.times))
+            }
+            _ => None,
+        }
+    }
+
+    /// Changes the amount of the selected object by one.
+    pub fn step_amount(&mut self, more: bool) {
+        if let Some(id) = self.selected().map(|object| object.id) {
+            self.step_amount_of(id, more);
+        }
+    }
+
+    pub fn step_amount_of(&mut self, id: ObjectId, more: bool) {
+        self.stop();
+        self.document.begin();
+        let number = self.document.number(id);
+        if number > 0 {
+            let number = if more { number + 1 } else { number - 1 };
+            self.document.set_number(id, number.clamp(1, LAST_NUMBER));
+        }
+        self.document.change(id, |object| {
+            if let Shape::Area(area) = &mut object.shape
+                && let Some(copy) = &mut area.copy
+            {
+                let times = if more { copy.times + 1 } else { copy.times - 1 };
+                copy.times = times.clamp(*Enlarged::TIMES.start(), *Enlarged::TIMES.end());
+            }
+        });
+        self.document.commit_run(Run::Amount(id));
+    }
+
+    /// The badge or the call-out that takes the wheel at a place. `is_free`
+    /// says that the picture does not move under the wheel. Otherwise only a
+    /// selected object takes it, or going down a long page would change each
+    /// number on the way.
+    pub fn amount_at(&self, pointer: Pointer, is_free: bool) -> Option<ObjectId> {
+        if self.tool == Tool::Crop || self.is_busy() || self.typing.is_some() {
+            return None;
+        }
+        self.document
+            .object_at(pointer.at, REACH * pointer.pixel)
+            .filter(|id| is_free || self.selection.contains(id))
+            .filter(|id| {
+                let object = self.document.object(*id);
+                object.is_some_and(|object| self.amount_of(object).is_some())
+            })
     }
 
     pub fn undo(&mut self) {
@@ -241,42 +411,6 @@ impl Editor {
         self.drop_lost_selection();
     }
 
-    fn drop_lost_selection(&mut self) {
-        self.selected = self
-            .selected
-            .filter(|id| self.document.object(*id).is_some());
-    }
-
-    /// Chooses what is under the pointer, whatever the tool. What was chosen
-    /// stays when nothing is there.
-    pub fn select_at(&mut self, pointer: Pointer) {
-        if self.typing.is_none() && self.tool != Tool::Crop {
-            let below = self.document.object_at(pointer.at, REACH * pointer.pixel);
-            self.selected = below.or(self.selected);
-        }
-    }
-
-    pub fn delete_selected(&mut self) {
-        self.stop();
-        if let Some(id) = self.selected.take() {
-            self.document.begin();
-            self.document.remove(id);
-            self.document.commit();
-        }
-    }
-
-    /// Moves the selected object by whole pixels, with the arrow keys.
-    pub fn nudge(&mut self, by: Vector) {
-        self.stop();
-        if let Some(id) = self.selected {
-            self.document.begin();
-            if let Some(object) = self.document.object_mut(id) {
-                *object = object.moved(by);
-            }
-            self.document.commit_run(id);
-        }
-    }
-
     /// Escape: ends what is in progress, then the selection. False when there
     /// was nothing to end, which lets the window close.
     pub fn escape(&mut self) -> bool {
@@ -289,7 +423,9 @@ impl Editor {
             self.finish_text();
             return true;
         }
-        self.selected.take().is_some()
+        let had_selection = !self.selection.is_empty();
+        self.selection.clear();
+        had_selection
     }
 
     /// Shows the whole picture again.
@@ -306,232 +442,39 @@ impl Editor {
         self.finish_text();
     }
 
-    pub fn under(&self, pointer: Pointer) -> Under {
-        if let Some(handle) = self.handle_at(pointer) {
-            return Under::Handle(handle);
-        }
-        if self.tool == Tool::Crop {
-            return match self.document.crop() {
-                Some(crop) if crop.to_rectangle().contains(pointer.at) => Under::Movable,
-                _ => Under::Nothing,
-            };
-        }
-        let below = self
-            .document
-            .object_at(pointer.at, REACH * pointer.pixel)
-            .and_then(|id| self.document.object(id));
-        match (self.tool, below.map(|object| &object.shape)) {
-            (Tool::Move, Some(_)) => Under::Movable,
-            (Tool::Text, Some(Shape::Text(_))) => Under::Text,
-            _ => Under::Nothing,
-        }
-    }
-
-    /// The handles to draw, on the selected object or on the crop.
-    pub fn handles(&self) -> Vec<(Handle, Point)> {
-        let sides = |area: Rectangle| {
-            Grip::ALL
-                .into_iter()
-                .map(|grip| (Handle::Side(grip), grip.place(area)))
-                .collect()
-        };
-        if self.tool == Tool::Crop {
-            return sides(self.document.visible().to_rectangle());
-        }
-        match self.selected().map(|object| &object.shape) {
-            Some(Shape::Arrow(arrow)) => vec![
-                (Handle::ArrowEnd, arrow.to),
-                (Handle::ArrowStart, arrow.from),
-                (Handle::ArrowBend, arrow.middle()),
-            ],
-            Some(Shape::Rectangle(area)) => sides(*area),
-            Some(Shape::Mask(mask)) => sides(mask.area),
-            _ => Vec::new(),
-        }
-    }
-
-    fn handle_at(&self, pointer: Pointer) -> Option<Handle> {
-        self.handles()
-            .into_iter()
-            .map(|(handle, place)| (handle, place.distance(pointer.at)))
-            .filter(|(_, distance)| *distance <= HANDLE_REACH * pointer.pixel)
-            .min_by(|(_, a), (_, b)| a.total_cmp(b))
-            .map(|(handle, _)| handle)
-    }
-
-    pub fn press(&mut self, pointer: Pointer) {
-        // A press beside a text being typed only ends it.
-        if self.typing.is_some() {
-            self.finish_text();
-            return;
-        }
-        self.release();
-
-        // The handles of the selected object can be caught with any tool. The
-        // object itself only with the move tool, or nothing could be drawn
-        // above it.
-        let handle = self.handle_at(pointer);
-        self.document.begin();
-        if let Some(handle) = handle {
-            self.gesture = match (handle, self.selected()) {
-                (_, Some(object)) => Some(Gesture::ObjectHandle {
-                    handle,
-                    object: object.clone(),
-                }),
-                (Handle::Side(grip), None) => Some(Gesture::CropHandle {
-                    grip,
-                    crop: self.document.visible(),
-                }),
-                _ => None,
-            };
-            return;
-        }
-
-        let from = pointer.at;
-        let below = self.document.object_at(from, REACH * pointer.pixel);
-        match self.tool {
-            Tool::Move => {
-                self.selected = below;
-                self.gesture = self.selected().map(|object| Gesture::MoveObject {
-                    from,
-                    object: object.clone(),
-                });
-            }
-            Tool::Arrow => {
-                self.selected = None;
-                self.gesture = Some(Gesture::DrawArrow {
-                    path: vec![from],
-                    drawn: None,
-                });
-            }
-            Tool::Rectangle | Tool::Mask => {
-                self.selected = None;
-                self.gesture = Some(Gesture::DrawArea { from, drawn: None });
-            }
-            Tool::Number => {
-                let id = self.document.add(Shape::Number(from), self.ink);
-                self.selected = Some(id);
-                self.gesture = self.selected().map(|object| Gesture::MoveObject {
-                    from,
-                    object: object.clone(),
-                });
-            }
-            Tool::Text => self.type_at(from, below),
-            Tool::Crop => {
-                self.gesture = Some(match self.document.crop() {
-                    Some(crop) if crop.to_rectangle().contains(from) => {
-                        Gesture::MoveCrop { from, crop }
-                    }
-                    before => Gesture::DrawCrop { from, before },
-                });
-            }
-        }
-    }
-
-    pub fn drag(&mut self, pointer: Pointer) {
-        let Some(mut gesture) = self.gesture.take() else {
-            return;
-        };
-        let smallest = SMALLEST * pointer.pixel;
-        match &mut gesture {
-            Gesture::MoveObject { from, object } => {
-                let moved = object.moved(pointer.at - *from);
-                self.replace(moved);
-            }
-            Gesture::ObjectHandle { handle, object } => {
-                self.replace(pulled(object, *handle, pointer));
-            }
-            Gesture::DrawArrow { path, drawn } => {
-                path.push(pointer.at);
-                let from = path[0];
-                let arrow = if pointer.straight {
-                    Some(Arrow::straight(from, at_a_round_angle(from, pointer.at)))
-                } else {
-                    Arrow::along(path)
-                };
-                let shape = arrow
-                    .filter(|arrow| arrow.from.distance(arrow.to) >= smallest)
-                    .map(Shape::Arrow);
-                self.draw(drawn, shape);
-            }
-            Gesture::DrawArea { from, drawn } => {
-                let to = if pointer.straight {
-                    squared(*from, pointer.at)
-                } else {
-                    pointer.at
-                };
-                let opposite = if pointer.from_centre {
-                    *from - (to - *from)
-                } else {
-                    *from
-                };
-                let area = between(opposite, to);
-                let is_large_enough = area.width.max(area.height) >= smallest;
-                let shape = is_large_enough.then(|| {
-                    // The mask keeps its tints while it grows.
-                    let seed = drawn
-                        .and_then(|id| self.document.object(id))
-                        .and_then(|object| match &object.shape {
-                            Shape::Mask(mask) => Some(mask.seed),
-                            _ => None,
-                        });
-                    match (self.tool, seed) {
-                        (Tool::Mask, Some(seed)) => Shape::Mask(Mask { area, seed }),
-                        (Tool::Mask, None) => Shape::Mask(Mask::new(area)),
-                        _ => Shape::Rectangle(area),
-                    }
-                });
-                self.draw(drawn, shape);
-            }
-            Gesture::MoveCrop { from, crop } => {
-                self.document.set_crop(Some(shifted(
-                    *crop,
-                    pointer.at - *from,
-                    self.document.frame(),
-                )));
-            }
-            Gesture::CropHandle { grip, crop } => {
-                let area = grip.resize(crop.to_rectangle(), pointer.at, pointer.straight);
-                self.crop_to(area);
-            }
-            Gesture::DrawCrop { from, before } => {
-                let to = if pointer.straight {
-                    squared(*from, pointer.at)
-                } else {
-                    pointer.at
-                };
-                let area = between(*from, to);
-                if area.width.min(area.height) >= smallest {
-                    self.crop_to(area);
-                } else {
-                    self.document.set_crop(*before);
-                }
-            }
-        }
-        self.gesture = Some(gesture);
-    }
-
-    /// Ends the gesture as one step.
-    pub fn release(&mut self) {
-        if self.gesture.take().is_some() {
-            self.document.commit();
-        }
-    }
-
-    /// With the move tool, opens a text again.
+    /// With a tool that draws by a drag, a double click changes what is there:
+    /// it opens a text again and turns an arrow around.
     pub fn double_click(&mut self, pointer: Pointer) {
-        let below = self
-            .document
-            .object_at(pointer.at, REACH * pointer.pixel)
-            .and_then(|id| self.document.object(id));
-        if self.tool == Tool::Move
-            && let Some(object) = below
-            && matches!(object.shape, Shape::Text(_))
-        {
-            let id = object.id;
-            self.release();
-            self.document.begin();
-            self.type_at(pointer.at, Some(id));
+        let can_change = matches!(
+            self.tool,
+            Tool::Move | Tool::Arrow | Tool::Rectangle | Tool::Mask
+        );
+        let below = self.document.object_at(pointer.at, REACH * pointer.pixel);
+        let Some(object) = below
+            .filter(|_| can_change)
+            .and_then(|id| self.document.object(id))
+        else {
+            return;
+        };
+        let id = object.id;
+        match object.shape {
+            Shape::Text(_) => {
+                self.release();
+                self.document.begin();
+                self.type_at(pointer.at, Some(id));
+            }
+            Shape::Arrow(_) => {
+                self.release();
+                self.document.begin();
+                self.document.change(id, |object| {
+                    if let Shape::Arrow(arrow) = &mut object.shape {
+                        *arrow = arrow.turned();
+                    }
+                });
+                self.document.commit();
+                self.selection = vec![id];
+            }
+            _ => {}
         }
     }
 
@@ -549,32 +492,52 @@ impl Editor {
                 at: at - Vector::new(0.0, size * LINE_HEIGHT / 2.0),
                 content: String::new(),
                 font: annotation_font(),
+                dress: self.variants.text,
+                width: None,
             };
             self.document.add(Shape::Text(text), self.ink)
         });
-        self.selected = Some(id);
+        self.selection = vec![id];
         self.typing = Some(id);
     }
 
     /// The whole content of the field, after each key. A text that reaches the
-    /// edge of the picture moves back: what is outside would be missing from
-    /// the file, and typed blind.
+    /// edge of the picture moves back, and goes to a new line once it is as wide
+    /// as the picture: what is outside would be missing from the file, and typed
+    /// blind.
     pub fn type_text(&mut self, content: &str) {
+        let Some(id) = self.typing else {
+            return;
+        };
         let (visible, scale) = (
             self.document.visible().to_rectangle(),
             self.document.scale(),
         );
-        if let Some(object) = self.typing.and_then(|id| self.document.object_mut(id)) {
-            if let Shape::Text(text) = &mut object.shape {
-                content.clone_into(&mut text.content);
+        self.document.change(id, |object| {
+            let padding = match &mut object.shape {
+                Shape::Text(text) => {
+                    content.clone_into(&mut text.content);
+                    text.dress.padding(object.ink.thickness.text_size(scale))
+                }
+                _ => return,
+            };
+            let mut size = object.bounds(scale).size();
+            if size.width > visible.width
+                && let Shape::Text(text) = &mut object.shape
+            {
+                let room = visible.width - 2.0 * padding.width;
+                text.width = Some(room.max(padding.width.max(1.0)));
+                size = object.bounds(scale).size();
             }
-            let size = object.bounds(scale).size();
             if let Shape::Text(text) = &mut object.shape {
                 let last = |start: f32, length: f32, size: f32| start + (length - size).max(0.0);
-                text.at.x = text.at.x.min(last(visible.x, visible.width, size.width));
-                text.at.y = text.at.y.min(last(visible.y, visible.height, size.height));
+                let (x, y) = (
+                    last(visible.x, visible.width, size.width) + padding.width,
+                    last(visible.y, visible.height, size.height) + padding.height,
+                );
+                text.at = Point::new(text.at.x.min(x), text.at.y.min(y));
             }
-        }
+        });
     }
 
     /// Keeps the text as one step. An empty one is removed.
@@ -590,81 +553,6 @@ impl Editor {
             self.drop_lost_selection();
         }
         self.document.commit();
-    }
-
-    fn replace(&mut self, new: Object) {
-        if let Some(object) = self.document.object_mut(new.id) {
-            *object = new;
-        }
-    }
-
-    /// Shows the object being drawn, or takes it away while it is too small.
-    fn draw(&mut self, drawn: &mut Option<ObjectId>, shape: Option<Shape>) {
-        match (*drawn, shape) {
-            (Some(id), Some(shape)) => {
-                if let Some(object) = self.document.object_mut(id) {
-                    object.shape = shape;
-                }
-            }
-            (Some(id), None) => {
-                self.document.remove(id);
-                *drawn = None;
-            }
-            (None, Some(shape)) => *drawn = Some(self.document.add(shape, self.ink)),
-            (None, None) => {}
-        }
-        self.selected = *drawn;
-    }
-
-    /// A crop always keeps one pixel at least.
-    fn crop_to(&mut self, area: Rectangle) {
-        let frame = Frame::covering(area, self.document.frame());
-        if !frame.is_empty() {
-            self.document.set_crop(Some(frame));
-        }
-    }
-}
-
-/// `object` once `handle` is under the pointer.
-fn pulled(object: &Object, handle: Handle, pointer: Pointer) -> Object {
-    let mut object = object.clone();
-    let to = |from| {
-        if pointer.straight {
-            at_a_round_angle(from, pointer.at)
-        } else {
-            pointer.at
-        }
-    };
-    match (&mut object.shape, handle) {
-        (Shape::Arrow(arrow), Handle::ArrowStart) => {
-            *arrow = arrow.with_ends(to(arrow.to), arrow.to);
-        }
-        (Shape::Arrow(arrow), Handle::ArrowEnd) => {
-            *arrow = arrow.with_ends(arrow.from, to(arrow.from));
-        }
-        (Shape::Arrow(arrow), Handle::ArrowBend) => *arrow = arrow.bent_through(pointer.at),
-        (Shape::Rectangle(area), Handle::Side(grip)) => {
-            *area = grip.resize(*area, pointer.at, pointer.straight);
-        }
-        (Shape::Mask(mask), Handle::Side(grip)) => {
-            mask.area = grip.resize(mask.area, pointer.at, pointer.straight);
-        }
-        _ => {}
-    }
-    object
-}
-
-/// `crop` moved by whole pixels, and kept whole inside the picture.
-fn shifted(crop: Frame, by: Vector, picture: Frame) -> Frame {
-    let along = |start: u32, by: f32, length: u32, limit: u32| {
-        (start as f32 + by)
-            .round()
-            .clamp(0.0, (limit - length) as f32) as u32
-    };
-    Frame {
-        x: along(crop.x, by.x, crop.width, picture.width),
-        y: along(crop.y, by.y, crop.height, picture.height),
-        ..crop
     }
 }
 
