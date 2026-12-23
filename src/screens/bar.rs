@@ -402,11 +402,12 @@ pub fn colours<'a>(ink: Ink, look: &Look, places: &Places) -> Element<'a, Messag
 pub fn endings<'a>(look: &Look, places: &Places) -> Element<'a, Message> {
     let lines = [
         ("ending_copy", command("key_c"), Action::Copy),
+        ("ending_copy_file", shifted("key_c"), Action::CopyFile),
         ("ending_save", command("key_s"), Action::Save),
         ("ending_save_as", shifted("key_s"), Action::SaveAs),
     ]
     .map(|(name, key, action)| {
-        let width = look.px(290.0).min(places.window.width - 40.0);
+        let width = look.px(330.0).min(places.window.width - 40.0);
         glass::menu_line(look, t(name), &key, Some(Message::Act(action)), width).into()
     });
     above_bar(

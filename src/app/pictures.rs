@@ -481,11 +481,7 @@ fn choice(studio: &Studio) {
     let bench = |window: Size| {
         let mut app = studio.app(window);
         let picture = landscape_on(window.width as u32, window.height as u32);
-        let capture = Ok(frozen(picture, &windows));
-        drop(app.begin(Start::Region {
-            capture,
-            is_quick: false,
-        }));
+        drop(app.begin(Start::Choice(frozen(picture, &windows), None)));
         studio.bench(app)
     };
     let mut start = bench(DESIGN);
@@ -516,7 +512,7 @@ fn choice(studio: &Studio) {
 fn home(studio: &Studio) {
     let mut first = studio.home(DESIGN);
     first.app.prefs.welcomed = false;
-    first.update(Message::KeyUp);
+    first.update(Message::KeyUp(None));
     studio.save(first, "40-first-run");
     let mut copied = studio.home(DESIGN);
     copied.app.prefs.welcomed = false;
@@ -525,7 +521,7 @@ fn home(studio: &Studio) {
     let mut other = studio.home(DESIGN);
     other.app.prefs.welcomed = false;
     other.app.desktop = Desktop::Other;
-    other.update(Message::KeyUp);
+    other.update(Message::KeyUp(None));
     studio.save(other, "40c-first-run-other");
     let mut never = studio.home(DESIGN);
     never.app.prefs.welcomed = false;
@@ -615,7 +611,7 @@ fn comfort(studio: &Studio) {
     studio.save(bench, "56-english-help");
     let mut bench = studio.home(DESIGN);
     bench.app.prefs.welcomed = false;
-    bench.update(Message::KeyUp);
+    bench.update(Message::KeyUp(None));
     studio.save(bench, "57-english-first-run");
     set_locale_french();
 }
@@ -650,7 +646,7 @@ fn sizes(studio: &Studio) {
     studio.save(keys, "68-smallest-preferences");
     let mut small = studio.home(Size::new(420.0, 460.0));
     small.app.prefs.welcomed = false;
-    small.update(Message::KeyUp);
+    small.update(Message::KeyUp(None));
     studio.save(small, "65-home-420x460");
 }
 

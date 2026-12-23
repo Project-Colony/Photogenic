@@ -147,6 +147,14 @@ pub fn centred(line: &str, font: Font, size: f32, centre: Point, colour: Colour)
     glyphs
 }
 
+/// One line that starts at `at`, the top left of its space, and its width.
+pub fn line(line: &str, font: Font, size: f32, at: Point, colour: Colour) -> (Vec<Glyph>, f32) {
+    with_layout(line, font, size, |buffer, fonts| {
+        let width = engine::measure(buffer).0.width;
+        (rasterise(buffer, fonts, at, colour), width)
+    })
+}
+
 fn with_layout<T>(
     content: &str,
     font: Font,

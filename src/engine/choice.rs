@@ -1,180 +1,455 @@
-//! Choosing what to keep of a frozen screen: a drag keeps a region, a click
+//! Choosing what to keep of the frozen screens: a drag keeps a region, a click
 //! keeps the window under the pointer or, on the empty desktop, the screen.
+//!
+//! It only knows pixels and what the hand and the keys do, in the order they
+//! do it. The pixel under the pointer is always a part of the region.
 
-use super::geometry::{Frame, between, squared};
-use iced::Point;
+mod shape;
+mod snap;
+
+use super::geometry::{Frame, Pixel};
+use shape::proportioned;
+pub use shape::{Shape, typed};
+use snap::Edges;
 
 /// A hand moves a little when it clicks. Under this distance, in pixels of the
 /// window, a drag is a click.
 pub const CLICK: f32 = 5.0;
+/// How near an edge has to be to attract the region, in the same pixels.
+pub const REACH: f32 = 6.0;
+
+/// Which way the region grows from its first corner: 1 or -1, to the right and
+/// down.
+pub type Way = (i32, i32);
+
+/// Where the choice is made: one screen, or several seen as one picture.
+#[derive(Debug, Clone, Default)]
+pub struct Ground {
+    pub limits: Frame,
+    /// In the order of the capture.
+    pub screens: Vec<Frame>,
+    /// From the highest to the lowest.
+    pub windows: Vec<Frame>,
+}
+
+/// What goes with a move of the hand.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Held {
+    /// Shift: the region is a square.
+    pub square: bool,
+    /// Alt: the edges of the windows attract nothing.
+    pub loose: bool,
+    /// [`CLICK`] and [`REACH`] in pixels of the picture.
+    pub click: f32,
+    pub reach: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Stage {
+    Looking,
+    /// The button went down here, and the hand has hardly moved since.
+    Pressed(Pixel),
+    Drawing {
+        from: Pixel,
+        by_keys: bool,
+    },
+}
+
+/// Something chosen with a key, wherever the pointer is.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Lit {
+    Window(usize),
+    Screen(usize),
+}
 
 #[derive(Debug, Clone)]
 pub struct Choice {
-    screen: Frame,
-    /// From the highest to the lowest.
-    windows: Vec<Frame>,
-    pressed: Option<Point>,
-    pointer: Option<Point>,
-    dragging: bool,
-    /// Shift is held: the region is a square.
-    square: bool,
+    ground: Ground,
+    pointer: Option<Pixel>,
+    /// The pointer is the one of the keyboard.
+    is_cross: bool,
+    stage: Stage,
+    lit: Option<Lit>,
+    shape: Shape,
+    held: Held,
+    /// From the hand to the pointer: the arrow keys and the edge of the screen
+    /// can part them during a drag.
+    drift: Pixel,
+    /// The last move was a key: it is taken to the pixel.
+    is_exact: bool,
+    /// Space is held: the hand moves the region and not its corner.
+    is_carrying: bool,
 }
 
 impl Choice {
-    pub fn new(screen: Frame, windows: Vec<Frame>) -> Self {
+    pub fn new(ground: Ground) -> Self {
         Self {
-            screen,
-            windows,
-            pressed: None,
+            ground,
             pointer: None,
-            dragging: false,
-            square: false,
+            is_cross: false,
+            stage: Stage::Looking,
+            lit: None,
+            shape: Shape::Free,
+            held: Held::default(),
+            drift: Pixel::default(),
+            is_exact: false,
+            is_carrying: false,
         }
     }
 
     /// What would be kept if the button was released here. It is lit in the
     /// window, with its size.
     pub fn frame(&self) -> Frame {
-        match (self.pressed, self.pointer) {
-            (Some(from), Some(to)) if self.dragging => {
-                let to = if self.square { squared(from, to) } else { to };
-                Frame::covering(between(from, to), self.screen)
+        match (self.stage, self.pointer, self.shape, self.lit) {
+            (Stage::Drawing { from, .. }, Some(to), _, _) => self.region(from, to),
+            (_, at, Shape::Size(width, height), _) => {
+                self.placed(at.unwrap_or_else(|| self.middle()), width, height)
             }
-            (_, Some(at)) => self.under(at),
-            _ => self.screen,
+            (.., Some(Lit::Window(index))) => self.ground.windows[index],
+            (.., Some(Lit::Screen(index))) => self.ground.screens[index],
+            // The keyboard takes a window with Tab: its pointer sets corners.
+            (_, Some(at), ..) if !self.is_cross => self.under(at),
+            (_, at, ..) => self.screen_at(at),
         }
     }
 
-    fn under(&self, at: Point) -> Frame {
-        let (x, y) = (at.x.max(0.0) as u32, at.y.max(0.0) as u32);
-        self.windows
-            .iter()
+    /// The pixel that the hand or the keys aim at: the corner that moves, once
+    /// there is one. `None` before the pointer comes, and when a key has lit
+    /// something elsewhere.
+    pub fn aim(&self) -> Option<Pixel> {
+        let at = self.pointer.filter(|_| self.lit.is_none())?;
+        let Stage::Drawing { from, .. } = self.stage else {
+            return Some(at);
+        };
+        let region = self.region(from, at);
+        let side = |from: i32, to: i32, start: u32, end: u32| {
+            if to < from {
+                start as i32
+            } else {
+                end as i32 - 1
+            }
+        };
+        Some(Pixel::new(
+            side(from.x, at.x, region.x, region.right()),
+            side(from.y, at.y, region.y, region.bottom()),
+        ))
+    }
+
+    /// The side of the pointer that the region does not cover.
+    pub fn way(&self) -> Way {
+        let (Stage::Drawing { from, .. }, Some(at)) = (self.stage, self.pointer) else {
+            return (1, 1);
+        };
+        let along = |from, at| if at < from { -1 } else { 1 };
+        (along(from.x, at.x), along(from.y, at.y))
+    }
+
+    /// The pointer of the keyboard, when it has the hand.
+    pub fn cross(&self) -> Option<Pixel> {
+        self.aim().filter(|_| self.is_cross)
+    }
+
+    pub fn is_drawing(&self) -> bool {
+        matches!(self.stage, Stage::Drawing { .. })
+    }
+
+    /// Whether the button is down.
+    pub fn is_held(&self) -> bool {
+        matches!(
+            self.stage,
+            Stage::Pressed(_) | Stage::Drawing { by_keys: false, .. }
+        )
+    }
+
+    pub fn shape(&self) -> Shape {
+        self.shape
+    }
+
+    /// The window that is lit, if it is one.
+    pub fn window(&self) -> Option<usize> {
+        if self.is_drawing() || matches!(self.shape, Shape::Size(..)) {
+            return None;
+        }
+        match (self.lit, self.pointer) {
+            (Some(Lit::Window(index)), _) => Some(index),
+            (None, Some(at)) if !self.is_cross => self.window_under(at),
+            _ => None,
+        }
+    }
+
+    fn window_under(&self, at: Pixel) -> Option<usize> {
+        let windows = &self.ground.windows;
+        windows.iter().position(|window| at.is_in(*window))
+    }
+
+    fn under(&self, at: Pixel) -> Frame {
+        self.window_under(at)
+            .map_or_else(|| self.screen_at(Some(at)), |at| self.ground.windows[at])
+    }
+
+    /// The screen under the pointer. Between two screens, or without a
+    /// pointer, the first one.
+    fn screen_at(&self, at: Option<Pixel>) -> Frame {
+        let screens = &self.ground.screens;
+        at.and_then(|at| screens.iter().find(|screen| at.is_in(**screen)))
+            .or(screens.first())
             .copied()
-            .find(|window| window.contains(x, y))
-            .unwrap_or(self.screen)
+            .unwrap_or(self.ground.limits)
     }
 
-    pub fn is_dragging(&self) -> bool {
-        self.dragging
+    fn middle(&self) -> Pixel {
+        Pixel::under(self.screen_at(None).to_rectangle().center())
     }
 
-    /// `click` is [`CLICK`] in pixels of the picture.
-    pub fn move_to(&mut self, at: Point, square: bool, click: f32) {
-        self.pointer = Some(at);
-        self.square = square;
-        if let Some(from) = self.pressed
-            && from.distance(at) >= click
-        {
-            self.dragging = true;
+    fn region(&self, from: Pixel, to: Pixel) -> Frame {
+        let limits = self.ground.limits;
+        let ratio = match self.shape {
+            _ if self.held.square => Some((1, 1)),
+            Shape::Ratio(width, height) => Some((width, height)),
+            _ => None,
+        };
+        if let Some(ratio) = ratio {
+            return proportioned(from, to, ratio, limits);
+        }
+        let edges = self.edges();
+        let (first, last) = if from.x <= to.x {
+            (from, to)
+        } else {
+            (to, from)
+        };
+        let (left, right) = edges.columns(first, last);
+        let (first, last) = if from.y <= to.y {
+            (from, to)
+        } else {
+            (to, from)
+        };
+        let (top, bottom) = edges.rows(first, last);
+        Frame::new(
+            left as u32,
+            top as u32,
+            (right - left) as u32,
+            (bottom - top) as u32,
+        )
+    }
+
+    fn edges(&self) -> Edges<'_> {
+        let attracts = !self.held.loose && !self.is_exact;
+        Edges {
+            ground: &self.ground,
+            reach: if attracts {
+                self.held.reach.round() as i32
+            } else {
+                0
+            },
         }
     }
 
+    /// A frame of this size around the pointer. It stays on the ground.
+    fn placed(&self, at: Pixel, width: u32, height: u32) -> Frame {
+        let limits = self.ground.limits;
+        let (width, height) = (width.min(limits.width), height.min(limits.height));
+        let along = |at: i32, length: u32, whole: u32| {
+            (at - length as i32 / 2).clamp(0, (whole - length) as i32)
+        };
+        let corner = Pixel::new(
+            along(at.x, width, limits.width),
+            along(at.y, height, limits.height),
+        );
+        let corner = self.edges().slide(corner, width, height);
+        Frame::new(corner.x as u32, corner.y as u32, width, height)
+    }
+
+    /// The hand is at `at`, which can be outside of the ground while it holds
+    /// the button.
+    pub fn move_to(&mut self, at: Pixel, held: Held) {
+        self.held = held;
+        self.lit = None;
+        self.is_exact = false;
+        self.is_cross = false;
+        let limits = self.ground.limits;
+        let now = at.plus(self.drift.x, self.drift.y);
+        if self.is_carrying
+            && let (Stage::Drawing { from, .. }, Some(before)) = (self.stage, self.pointer)
+        {
+            // Both corners by the same distance, as far as the ground goes.
+            let by = |from: i32, before: i32, now: i32, length: u32| {
+                (now - before).clamp(-from.min(before), length as i32 - 1 - from.max(before))
+            };
+            let across = by(from.x, before.x, now.x, limits.width);
+            let down = by(from.y, before.y, now.y, limits.height);
+            self.stage = Stage::Drawing {
+                from: from.plus(across, down),
+                by_keys: false,
+            };
+            self.point(at, before.plus(across, down));
+            return;
+        }
+        self.pointer = Some(now.within(limits));
+        if let Stage::Pressed(from) = self.stage
+            && !matches!(self.shape, Shape::Size(..))
+            && f32::hypot((now.x - from.x) as f32, (now.y - from.y) as f32) >= held.click
+        {
+            self.stage = Stage::Drawing {
+                from,
+                by_keys: false,
+            };
+        }
+    }
+
+    /// Puts the pointer elsewhere than under the hand, and remembers how far.
+    fn point(&mut self, hand: Pixel, at: Pixel) {
+        self.drift = Pixel::new(at.x - hand.x, at.y - hand.y);
+        self.pointer = Some(at);
+    }
+
+    /// The button goes down where the pointer is.
     pub fn press(&mut self) {
-        self.pressed = self.pointer;
-        self.dragging = false;
+        let Some(at) = self.pointer else {
+            return;
+        };
+        self.stage = match self.stage {
+            // The keys have set the first corner, the hand sets the other.
+            Stage::Drawing { from, .. } => Stage::Drawing {
+                from,
+                by_keys: false,
+            },
+            _ => Stage::Pressed(at),
+        };
     }
 
-    /// The part to keep. `None` when the button was not pressed here first, or
-    /// when the region has no pixel.
+    /// The part to keep. `None` when the button was not pressed here first.
     pub fn release(&mut self) -> Option<Frame> {
-        let kept = self.pressed.is_some().then(|| self.frame());
-        self.cancel();
-        kept.filter(|frame| !frame.is_empty())
+        self.is_held().then(|| self.take())
     }
 
-    /// Lets go of the region being drawn, on Escape.
-    pub fn cancel(&mut self) {
-        self.pressed = None;
-        self.dragging = false;
+    fn take(&mut self) -> Frame {
+        let kept = self.frame();
+        self.cancel();
+        kept
     }
+
+    /// An arrow key: moves the pointer by whole pixels, or the corner that is
+    /// being drawn.
+    pub fn step(&mut self, x: i32, y: i32) {
+        let from = self.pointer.unwrap_or_else(|| self.middle());
+        let at = from.plus(x, y).within(self.ground.limits);
+        self.lit = None;
+        self.is_exact = true;
+        self.is_cross |= !self.is_held();
+        if self.is_held() {
+            let hand = from.plus(-self.drift.x, -self.drift.y);
+            self.point(hand, at);
+            if let Stage::Pressed(from) = self.stage {
+                self.stage = Stage::Drawing {
+                    from,
+                    by_keys: false,
+                };
+            }
+        } else {
+            self.pointer = Some(at);
+        }
+    }
+
+    /// Enter: the first corner where the pointer of the keyboard is, then what
+    /// is lit. Without that pointer, the whole screen.
+    pub fn enter(&mut self) -> Option<Frame> {
+        let is_placed = matches!(self.shape, Shape::Size(..));
+        if self.is_drawing() || is_placed || self.lit.is_some() {
+            return Some(self.take());
+        }
+        if self.is_cross {
+            self.set_corner();
+            return None;
+        }
+        let screen = self.screen_at(self.pointer);
+        self.cancel();
+        Some(screen)
+    }
+
+    /// Space: a corner, then the other. During a drag, it is held to move the
+    /// region: see [`Self::put_down`].
+    pub fn space(&mut self) -> Option<Frame> {
+        match self.stage {
+            Stage::Drawing { by_keys: true, .. } => Some(self.take()),
+            Stage::Drawing { .. } => {
+                self.is_carrying = true;
+                None
+            }
+            Stage::Pressed(_) => None,
+            Stage::Looking if matches!(self.shape, Shape::Size(..)) => Some(self.take()),
+            Stage::Looking => {
+                self.set_corner();
+                None
+            }
+        }
+    }
+
+    fn set_corner(&mut self) {
+        self.step(0, 0);
+        if let Some(from) = self.pointer {
+            self.stage = Stage::Drawing {
+                from,
+                by_keys: true,
+            };
+        }
+    }
+
+    /// Space is released.
+    pub fn put_down(&mut self) {
+        self.is_carrying = false;
+    }
+
+    /// Lights the window after the one that is lit, or the one before.
+    pub fn next_window(&mut self, forward: bool) {
+        let now = match self.lit {
+            Some(Lit::Window(index)) => Some(index),
+            _ => None,
+        };
+        if let Some(next) = next(now, self.ground.windows.len(), forward) {
+            self.light(Lit::Window(next));
+        }
+    }
+
+    /// Lights a whole screen. `None` when it is not one of this ground.
+    pub fn light_screen(&mut self, screen: usize) -> Option<()> {
+        self.ground.screens.get(screen)?;
+        self.light(Lit::Screen(screen));
+        Some(())
+    }
+
+    fn light(&mut self, lit: Lit) {
+        self.cancel();
+        self.is_cross = false;
+        self.shape = Shape::Free;
+        self.lit = Some(lit);
+    }
+
+    pub fn set_shape(&mut self, shape: Shape) {
+        self.shape = shape;
+        self.lit = None;
+    }
+
+    /// Lets go of what is being drawn, on Escape. False when there was nothing.
+    pub fn cancel(&mut self) -> bool {
+        let was_busy = self.is_drawing();
+        self.stage = Stage::Looking;
+        self.is_carrying = false;
+        self.drift = Pixel::default();
+        was_busy
+    }
+}
+
+/// The index after `now` or before it, going round. `None` without anything to
+/// choose from.
+pub fn next(now: Option<usize>, count: usize, forward: bool) -> Option<usize> {
+    let last = count.checked_sub(1)?;
+    Some(match (now, forward) {
+        (None, true) => 0,
+        (None, false) | (Some(0), false) => last,
+        (Some(now), true) => (now + 1) % count,
+        (Some(now), false) => now - 1,
+    })
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    const SCREEN: Frame = Frame::new(0, 0, 1000, 600);
-    const DIALOG: Frame = Frame::new(300, 200, 200, 100);
-    const EDITOR: Frame = Frame::new(100, 100, 600, 400);
-
-    fn choice() -> Choice {
-        Choice::new(SCREEN, vec![DIALOG, EDITOR])
-    }
-
-    fn drag(choice: &mut Choice, from: (f32, f32), to: (f32, f32), square: bool) -> Option<Frame> {
-        choice.move_to(Point::new(from.0, from.1), square, CLICK);
-        choice.press();
-        choice.move_to(Point::new(to.0, to.1), square, CLICK);
-        choice.release()
-    }
-
-    #[test]
-    fn a_click_takes_the_highest_window_or_the_screen() {
-        let mut choice = choice();
-        assert_eq!(choice.frame(), SCREEN, "before the pointer moves");
-        for (at, window) in [
-            ((350.0, 250.0), DIALOG),
-            ((150.0, 150.0), EDITOR),
-            ((900.0, 500.0), SCREEN),
-        ] {
-            choice.move_to(Point::new(at.0, at.1), false, CLICK);
-            assert_eq!(choice.frame(), window, "lit under the pointer");
-            assert_eq!(
-                drag(&mut choice, at, (at.0 + 2.0, at.1 + 2.0), false),
-                Some(window)
-            );
-        }
-    }
-
-    #[test]
-    fn a_drag_takes_whole_pixels_in_any_direction() {
-        let mut choice = choice();
-        let region = Some(Frame::new(20, 30, 81, 51));
-        assert_eq!(
-            drag(&mut choice, (20.2, 30.9), (100.5, 80.1), false),
-            region
-        );
-        assert_eq!(
-            drag(&mut choice, (100.5, 80.1), (20.2, 30.9), false),
-            region
-        );
-        assert_eq!(
-            drag(&mut choice, (950.0, 550.0), (2000.0, 2000.0), false),
-            Some(Frame::new(950, 550, 50, 50)),
-            "past the edge of the screen"
-        );
-    }
-
-    #[test]
-    fn shift_makes_a_square() {
-        assert_eq!(
-            drag(&mut choice(), (100.0, 100.0), (60.0, 180.0), true),
-            Some(Frame::new(20, 100, 80, 80))
-        );
-    }
-
-    /// Coming back to the start of a drag must not turn it into a click on the
-    /// window below.
-    #[test]
-    fn a_drag_stays_a_drag() {
-        let mut choice = choice();
-        choice.move_to(Point::new(350.0, 250.0), false, CLICK);
-        choice.press();
-        choice.move_to(Point::new(400.0, 300.0), false, CLICK);
-        choice.move_to(Point::new(352.0, 252.0), false, CLICK);
-        assert!(choice.is_dragging());
-        assert_eq!(choice.release(), Some(Frame::new(350, 250, 2, 2)));
-    }
-
-    #[test]
-    fn nothing_is_kept_without_a_press() {
-        let mut choice = choice();
-        assert_eq!(choice.release(), None);
-        choice.press();
-        assert_eq!(choice.release(), None, "the pointer never came");
-        choice.move_to(Point::new(5.0, 5.0), false, CLICK);
-        choice.press();
-        choice.cancel();
-        assert_eq!(choice.release(), None);
-    }
-}
+mod tests;

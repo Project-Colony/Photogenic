@@ -1,41 +1,84 @@
-//! The frozen screen, while the user chooses what to keep of it.
+//! The frozen screens, while the user chooses what to keep of them.
+//!
+//! The window shows one of them. The others can lie under sheets of their own,
+//! see `veil.rs`: the pointer goes from one to the next, and a region with it.
 
 use super::desk::Table;
-use crate::engine::capture::Capture;
-use crate::engine::choice::{CLICK, Choice};
+use crate::engine::capture::{Capture, Window};
+use crate::engine::choice::{self, CLICK, Choice, Held, REACH, Shape};
 use crate::engine::document::Document;
-use crate::engine::geometry::Frame;
+use crate::engine::geometry::{Frame, Pixel};
+use crate::engine::last_frame::{Kept, LastFrame};
+use crate::engine::render::aim;
+use crate::engine::span::{Origin, Span, Taken, spans};
+use crate::i18n::t_with;
+use crate::layer::{Corners, Light, Marks, Sticker};
+use crate::screens::places::Places;
+use crate::ui::Look;
+use iced::advanced::image::Handle;
 use iced::keyboard::Modifiers;
-use iced::{Point, Size, Vector};
+use iced::{Point, Rectangle, Size, Vector};
+use image::RgbaImage;
+use std::sync::Arc;
 
 pub struct Choosing {
     capture: Capture,
-    /// Which screen of the capture.
+    spans: Vec<Span>,
+    /// The span where the choice is made.
+    span: usize,
+    choice: Choice,
+    /// The screen that the window shows.
     shown: usize,
+    /// Only to paint this screen.
     document: Document,
     pub table: Table,
-    choice: Choice,
-    /// The pointer of the keyboard, in pixels of the picture.
-    pub cross: Option<Point>,
-    /// The keyboard has set the first corner.
-    pub is_drawing: bool,
-    /// The window that Tab chose.
-    window: Option<usize>,
+    /// The loupe, when the pointer is on the screen of the window.
+    loupe: Option<Loupe>,
+    /// The size being typed.
+    pub field: Option<Field>,
+    /// The hand went on to a screen of another scale.
+    is_stopped: bool,
 }
+
+/// What is typed in the field of the size.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Field {
+    pub text: String,
+    /// It was entered, and is not a size that can be used.
+    pub is_refused: bool,
+}
+
+struct Loupe {
+    /// What it was made for.
+    aim: Pixel,
+    words: Option<String>,
+    scale: f32,
+    /// The place of the pixel in the window, and the side to put it on.
+    at: Point,
+    way: choice::Way,
+    size: Size,
+    handle: Handle,
+}
+
+/// From the pointer to the loupe, in points: clear of a large pointer.
+const APART: f32 = 20.0;
 
 impl Choosing {
     pub fn new(capture: Capture, window: Size, scale_factor: f32) -> Self {
         let screen = &capture.screens[0];
         let document = Document::new(screen.picture.clone(), screen.scale);
+        let spans = spans(&capture);
         let mut choosing = Self {
             table: Table::new(window, scale_factor, document.frame()),
-            choice: Choice::new(document.frame(), screen.windows.clone()),
+            choice: Choice::new(spans[0].ground()),
+            spans,
+            span: 0,
             document,
             capture,
             shown: 0,
-            cross: None,
-            is_drawing: false,
-            window: None,
+            loupe: None,
+            field: None,
+            is_stopped: false,
         };
         choosing.refresh();
         choosing
@@ -45,19 +88,8 @@ impl Choosing {
         self.table.refresh(&self.document, self.document.frame());
     }
 
-    /// Shows the next screen of the capture.
-    pub fn next_screen(&mut self, window: Size, scale_factor: f32) {
-        self.shown = (self.shown + 1) % self.capture.screens.len();
-        let screen = &self.capture.screens[self.shown];
-        self.document = Document::new(screen.picture.clone(), screen.scale);
-        self.choice = Choice::new(self.document.frame(), screen.windows.clone());
-        self.table = Table::new(window, scale_factor, self.document.frame());
-        (self.cross, self.is_drawing, self.window) = (None, false, None);
-        self.refresh();
-    }
-
-    pub fn has_other_screens(&self) -> bool {
-        self.capture.screens.len() > 1
+    pub fn screens(&self) -> usize {
+        self.capture.screens.len()
     }
 
     /// Whether a click can choose a window here.
@@ -65,106 +97,423 @@ impl Choosing {
         self.capture.knows_windows
     }
 
-    /// What is lit.
+    fn span(&self) -> &Span {
+        &self.spans[self.span]
+    }
+
+    /// What is lit: its size is the one of the picture to come.
     pub fn frame(&self) -> Frame {
         self.choice.frame()
     }
 
-    pub fn is_dragging(&self) -> bool {
-        self.choice.is_dragging()
+    /// The same in the window. Outside of it when it is on another screen.
+    pub fn lit(&self) -> Rectangle {
+        let nowhere = Rectangle::new(Point::new(-1.0, -1.0), Size::ZERO);
+        self.on_screen(self.shown).map_or(nowhere, |area| {
+            let view = &self.table.view;
+            let ratio = 1.0 / view.distance_in_picture(1.0);
+            Rectangle::new(view.to_window(area.position()), area.size() * ratio)
+        })
     }
 
-    pub fn move_to(&mut self, at: Point, modifiers: Modifiers) {
-        self.forget_window();
-        (self.cross, self.is_drawing) = (None, false);
+    /// The same in the pixels of a screen.
+    fn on_screen(&self, screen: usize) -> Option<Rectangle> {
+        let area = self.span().on_screen(screen, self.frame())?;
+        let part = self.span().part(screen)?;
+        let whole = Rectangle::with_size(part.frame.to_rectangle().size());
+        area.intersects(&whole).then_some(area)
+    }
+
+    pub fn is_drawing(&self) -> bool {
+        self.choice.is_drawing()
+    }
+
+    pub fn is_held(&self) -> bool {
+        self.choice.is_held()
+    }
+
+    /// The pointer of the keyboard, in the window.
+    pub fn cross(&self) -> Option<Point> {
+        self.in_window(self.choice.cross()?)
+    }
+
+    /// The middle of a pixel. `None` when the window does not show it.
+    fn in_window(&self, pixel: Pixel) -> Option<Point> {
+        let part = self.span().part(self.shown)?;
+        if !pixel.is_in(part.frame) {
+            return None;
+        }
+        Some(self.table.view.to_window(Point::new(
+            pixel.x as f32 - part.frame.x as f32 + 0.5,
+            pixel.y as f32 - part.frame.y as f32 + 0.5,
+        )))
+    }
+
+    /// The colour under the pointer.
+    pub fn colour(&self) -> Option<[u8; 4]> {
+        self.span().colour_at(&self.capture, self.choice.aim()?)
+    }
+
+    /// The hand is at a place of the window.
+    pub fn move_in_window(&mut self, at: Point, modifiers: Modifiers) {
+        let screen = &self.capture.screens[self.shown];
         let view = &self.table.view;
-        self.choice.move_to(
-            view.to_picture(at),
-            modifiers.shift(),
-            view.distance_in_picture(CLICK),
-        );
+        let place = view.to_picture(at) - Point::ORIGIN;
+        let place = screen.place.position() + place * (1.0 / screen.scale);
+        self.move_to(place, modifiers, view.distance_in_picture(1.0));
+    }
+
+    /// The hand is at a place of a screen, in points.
+    pub fn move_on_screen(&mut self, screen: usize, at: Point, modifiers: Modifiers) {
+        let Some(screen) = self.capture.screens.get(screen) else {
+            return;
+        };
+        let place = screen.place.position() + (at - Point::ORIGIN);
+        self.move_to(place, modifiers, screen.scale);
+    }
+
+    /// The hand is at a place of the desktop, in points. One point where the
+    /// hand is has `unit` pixels.
+    fn move_to(&mut self, at: Point, modifiers: Modifiers, unit: f32) {
+        let mut screens = self.capture.screens.iter();
+        let under = screens.position(|screen| screen.place.contains(at));
+        let span = under.and_then(|screen| {
+            let mut spans = self.spans.iter();
+            spans.position(|span| span.part(screen).is_some())
+        });
+        if let Some(span) = span.filter(|span| *span != self.span) {
+            if self.choice.is_drawing() || self.choice.is_held() {
+                self.is_stopped = true;
+            } else {
+                self.go_to(span);
+            }
+        }
+        let held = Held {
+            square: modifiers.shift(),
+            loose: modifiers.alt(),
+            click: CLICK * unit,
+            reach: REACH * unit,
+        };
+        self.choice.move_to(self.span().pixel(at), held);
+    }
+
+    fn go_to(&mut self, span: usize) {
+        self.span = span;
+        let shape = self.choice.shape();
+        self.choice = Choice::new(self.span().ground());
+        if self.fits(shape) {
+            self.choice.set_shape(shape);
+        }
+    }
+
+    /// True once after the hand has tried to draw over a screen of another
+    /// scale.
+    pub fn has_stopped(&mut self) -> bool {
+        std::mem::take(&mut self.is_stopped)
     }
 
     pub fn press(&mut self) {
         self.choice.press();
     }
 
-    pub fn release(&mut self) -> Option<Frame> {
-        self.choice.release()
+    pub fn release(&mut self) -> Option<Taken> {
+        let frame = self.choice.release()?;
+        Some(self.take(frame))
     }
 
-    /// Moves the pointer of the keyboard by pixels of the picture.
-    pub fn move_cross(&mut self, by: Vector) {
-        let limits = self.document.frame();
-        let from = self.cross.unwrap_or_else(|| limits.to_rectangle().center());
-        let at = from + by;
-        let at = Point::new(
-            at.x.clamp(0.0, limits.width as f32 - 1.0).round(),
-            at.y.clamp(0.0, limits.height as f32 - 1.0).round(),
-        );
-        self.forget_window();
-        self.cross = Some(at);
-        // Any distance is a region: a key does not shake.
-        self.choice.move_to(at, false, 0.0);
+    fn take(&self, frame: Frame) -> Taken {
+        self.span().take(&self.capture, frame)
     }
 
-    /// Space: the first corner, then the second one.
-    pub fn set_corner(&mut self) -> Option<Frame> {
-        if self.is_drawing {
-            self.is_drawing = false;
-            return self.release();
-        }
-        self.move_cross(Vector::ZERO);
-        self.choice.press();
-        self.is_drawing = true;
-        None
+    pub fn step(&mut self, by: Vector) {
+        self.choice.step(by.x as i32, by.y as i32);
+    }
+
+    pub fn enter(&mut self) -> Option<Taken> {
+        let frame = self.choice.enter()?;
+        Some(self.take(frame))
+    }
+
+    pub fn space(&mut self) -> Option<Taken> {
+        let frame = self.choice.space()?;
+        Some(self.take(frame))
+    }
+
+    /// Space is released.
+    pub fn put_down(&mut self) {
+        self.choice.put_down();
     }
 
     /// Tab: lights the next window.
     pub fn next_window(&mut self, forward: bool) {
-        let windows = &self.capture.screens[self.shown].windows;
-        if windows.is_empty() {
+        self.choice.next_window(forward);
+    }
+
+    /// Lights the next screen. The window shows it when nothing else does.
+    pub fn next_screen(&mut self, has_sheets: bool, window: Size, scale_factor: f32) {
+        let holds = |part: &&crate::engine::span::Part| part.frame.holds(self.frame());
+        let lit = self.span().parts.iter().find(holds);
+        let lit = lit.map_or(self.shown, |part| part.screen);
+        let Some(next) = choice::next(Some(lit), self.screens(), true) else {
+            return;
+        };
+        let mut spans = self.spans.iter().enumerate();
+        let found = spans.find_map(|(index, span)| {
+            let mut parts = span.parts.iter();
+            Some((index, parts.position(|part| part.screen == next)?))
+        });
+        let Some((span, part)) = found else {
+            return;
+        };
+        if span != self.span {
+            self.go_to(span);
+        }
+        self.choice.light_screen(part);
+        if !has_sheets && next != self.shown {
+            self.shown = next;
+            let screen = &self.capture.screens[next];
+            self.document = Document::new(screen.picture.clone(), screen.scale);
+            self.table = Table::new(window, scale_factor, self.document.frame());
+            self.loupe = None;
+            self.refresh();
+        }
+    }
+
+    /// The window that is lit, and where it is, for a picture of it alone.
+    pub fn window(&self) -> Option<(Window, Origin, f32)> {
+        let window = &self.span().windows[self.choice.window()?];
+        let taken = self.take(window.frame);
+        let origin = Origin {
+            place: None,
+            program: Some(window.program.clone()),
+            ..taken.origin
+        };
+        Some((window.clone(), origin, self.span().scale))
+    }
+
+    /// The place of the last capture. `None` when its screen is gone or has
+    /// changed.
+    pub fn again(&self, last: &LastFrame) -> Option<Taken> {
+        let Kept { span, frame } = last.find(&self.capture, &self.spans)?;
+        Some(self.spans[span].take(&self.capture, frame))
+    }
+
+    /// Escape: lets go of the region being drawn, then of the size that was
+    /// typed. False when there was neither.
+    pub fn cancel(&mut self) -> bool {
+        if self.choice.cancel() {
+            return true;
+        }
+        let had_shape = self.choice.shape() != Shape::Free;
+        self.choice.set_shape(Shape::Free);
+        had_shape
+    }
+
+    fn fits(&self, shape: Shape) -> bool {
+        let limits = self.span().limits;
+        match shape {
+            Shape::Size(width, height) => width <= limits.width && height <= limits.height,
+            _ => true,
+        }
+    }
+
+    /// Opens the field, with what was typed before or with `first`.
+    pub fn open_field(&mut self, first: Option<&str>) {
+        let written = || self.choice.shape().written();
+        self.field = Some(Field {
+            text: first.map_or_else(written, str::to_string),
+            is_refused: false,
+        });
+    }
+
+    pub fn type_size(&mut self, text: &str) {
+        self.field = Some(Field {
+            text: choice::typed(text),
+            is_refused: false,
+        });
+    }
+
+    /// Uses what was typed, and closes the field unless it means nothing.
+    pub fn accept_field(&mut self) {
+        let Some(field) = &mut self.field else {
+            return;
+        };
+        match Shape::read(&field.text) {
+            Ok(shape) if self.fits(shape) => {
+                self.choice.set_shape(shape);
+                self.field = None;
+            }
+            _ => {
+                if let Some(field) = &mut self.field {
+                    field.is_refused = true;
+                }
+            }
+        }
+    }
+
+    pub fn has_shape(&self) -> bool {
+        self.choice.shape() != Shape::Free
+    }
+
+    /// The largest size that can be typed.
+    pub fn limits(&self) -> Frame {
+        self.span().limits
+    }
+
+    /// The size of the region, once there is one: the loupe says it.
+    fn words(&self) -> Option<String> {
+        let frame = self.frame();
+        let numbers = [frame.width.to_string(), frame.height.to_string()];
+        let [width, height] = &numbers;
+        let words = || t_with("size", &[("width", width), ("height", height)]);
+        self.is_drawing().then(words)
+    }
+
+    /// Brings the loupe up to date with the pointer.
+    pub fn refresh_loupe(&mut self, look: &Look, scale_factor: f32) {
+        let aim = self.choice.aim().filter(|_| self.field.is_none());
+        let Some((aim, at)) = aim.and_then(|aim| Some((aim, self.in_window(aim)?))) else {
+            self.loupe = None;
+            return;
+        };
+        let (words, way) = (self.words(), self.choice.way());
+        // The letters follow the size of the window too.
+        let scale = look.in_pixels(scale_factor).scale;
+        if let Some(loupe) = &mut self.loupe
+            && loupe.aim == aim
+            && loupe.words == words
+            && loupe.scale == scale
+        {
+            (loupe.at, loupe.way) = (at, way);
             return;
         }
-        let count = windows.len();
-        let next = match (self.window, forward) {
-            (None, true) => 0,
-            (None, false) => count - 1,
-            (Some(now), true) => (now + 1) % count,
-            (Some(now), false) => (now + count - 1) % count,
-        };
-        // The window alone: another one may hide its middle.
-        self.choice = Choice::new(windows[next], Vec::new());
-        self.window = Some(next);
-        self.cross = None;
-        self.is_drawing = false;
+        let picture = self.loupe_at(aim, look, scale_factor);
+        let (width, height) = picture.dimensions();
+        self.loupe = Some(Loupe {
+            aim,
+            words,
+            scale,
+            at,
+            way,
+            size: Size::new(width as f32, height as f32) * (1.0 / scale_factor),
+            handle: Handle::from_rgba(width, height, picture.into_raw()),
+        });
     }
 
-    fn forget_window(&mut self) {
-        if self.window.take().is_some() {
-            let windows = self.capture.screens[self.shown].windows.clone();
-            self.choice = Choice::new(self.document.frame(), windows);
-        }
+    fn loupe_at(&self, aim: Pixel, look: &Look, scale: f32) -> RgbaImage {
+        let seen = |pixel| self.span().colour_at(&self.capture, pixel);
+        aim::loupe(seen, aim, self.words().as_deref(), &look.in_pixels(scale))
     }
 
-    /// Enter: what the keyboard has lit, or the whole screen.
-    pub fn accept(&mut self) -> Frame {
-        if self.is_drawing || self.window.is_some() {
-            self.frame()
+    /// The loupe, and where it is in a window of this size.
+    pub fn loupe(&self, window: Size) -> Option<(Rectangle, Handle)> {
+        let loupe = self.loupe.as_ref()?;
+        let place = beside(loupe.at, loupe.way, loupe.size, window);
+        Some((place, loupe.handle.clone()))
+    }
+
+    /// What a sheet over `screen` shows.
+    pub fn marks(&self, screen: usize) -> Marks {
+        let shown = &self.capture.screens[screen];
+        let (scale, points) = (shown.scale, shown.place.size());
+        let (width, height) = shown.picture.dimensions();
+        let whole = Frame::new(0, 0, width, height);
+        let look = Look::current(points);
+        let places = Places::new(points, &look);
+        let lit = self.on_screen(screen);
+        let around = lit.map(|area| Frame::covering(area, whole));
+        let is_everything = around == Some(whole);
+
+        let light = if is_everything {
+            Light::Everywhere
         } else {
-            self.document.frame()
+            Light::Only {
+                frame: around.unwrap_or_default(),
+                shade: shade(&look),
+            }
+        };
+        let corners = lit.map(|area| Corners {
+            around: if is_everything {
+                places.inside * scale
+            } else {
+                area
+            },
+            arm: places.arm * scale,
+            width: 3.0 * places.unit.max(0.7) * scale,
+        });
+        let aim = self.choice.aim().and_then(|aim| {
+            let part = self.span().part(screen)?;
+            aim.is_in(part.frame).then_some((aim, part.frame))
+        });
+        let loupe = aim.map(|(aim, part)| {
+            let picture = self.loupe_at(aim, &look, scale);
+            let at = Point::new(aim.x as f32 - part.x as f32, aim.y as f32 - part.y as f32);
+            let size = Size::new(picture.width() as f32, picture.height() as f32);
+            let place = beside(
+                Point::new(at.x / scale, at.y / scale),
+                self.choice.way(),
+                size * (1.0 / scale),
+                points,
+            );
+            Sticker {
+                x: (place.x * scale) as i32,
+                y: (place.y * scale) as i32,
+                picture: Arc::new(picture),
+            }
+        });
+        Marks {
+            light,
+            corners,
+            stickers: loupe.into_iter().collect(),
         }
     }
+}
 
-    /// Escape: lets go of the region being drawn. False when there was none.
-    pub fn cancel(&mut self) -> bool {
-        let was_drawing = self.is_drawing || self.is_dragging();
-        self.choice.cancel();
-        self.is_drawing = false;
-        was_drawing
-    }
+/// How dark what is not chosen is.
+pub fn shade(look: &Look) -> f32 {
+    if look.strong { 0.72 } else { 0.55 }
+}
 
-    pub fn into_document(self) -> (Document, Table) {
-        (self.document, self.table)
+/// Beside `at`, on the side of `way`, or on the other one where the window
+/// ends.
+fn beside(at: Point, way: choice::Way, size: Size, window: Size) -> Rectangle {
+    let along = |at: f32, way: i32, length: f32, window: f32| {
+        let (before, after) = (at - APART - length, at + APART);
+        let place = match way {
+            1 if after + length <= window => after,
+            1 => before,
+            _ if before >= 0.0 => before,
+            _ => after,
+        };
+        place.clamp(0.0, (window - length).max(0.0))
+    };
+    let (x, y) = way;
+    let corner = Point::new(
+        along(at.x, x, size.width, window.width).round(),
+        along(at.y, y, size.height, window.height).round(),
+    );
+    Rectangle::new(corner, size)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_loupe_never_covers_the_pointer_nor_leaves_the_window() {
+        let window = Size::new(1160.0, 560.0);
+        let size = Size::new(145.0, 174.0);
+        for way in [(1, 1), (-1, 1), (1, -1), (-1, -1)] {
+            for x in [0.0, 100.0, 580.0, 1100.0, 1159.0] {
+                for y in [0.0, 150.0, 280.0, 500.0, 559.0] {
+                    let at = Point::new(x, y);
+                    let loupe = beside(at, way, size, window);
+                    assert!(loupe.is_within(&Rectangle::with_size(window)), "{at:?}");
+                    assert!(!loupe.expand(8.0).contains(at), "{at:?} {way:?}");
+                }
+            }
+        }
+        let loupe = beside(Point::new(500.0, 200.0), (1, 1), size, window);
+        assert!(loupe.x > 500.0 && loupe.y > 200.0, "where nothing is drawn");
     }
 }

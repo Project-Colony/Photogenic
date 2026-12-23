@@ -2,6 +2,8 @@
 
 use super::CaptureError;
 use crate::engine::geometry::Frame;
+use crate::trace;
+use iced::{Point, Rectangle, Size};
 use image::metadata::Orientation;
 use image::{DynamicImage, RgbaImage};
 use libwayshot::output::{OutputInfo, SingleOutputInfo};
@@ -14,9 +16,15 @@ use std::time::{Duration, Instant};
 /// libwayshot waits for the compositor without a limit, and the compositor can
 /// be stuck. A screen takes about 40 ms.
 const LIMIT: Duration = Duration::from_secs(3);
+/// The same when the desktop can first ask the user.
+const LIMIT_OF_A_QUESTION: Duration = Duration::from_secs(60);
 /// How long the other screens can still take once the one in use is there. One
 /// that sleeps never answers, and must not hold each capture for `LIMIT`.
 const LIMIT_OF_OTHERS: Duration = Duration::from_millis(500);
+
+pub fn limit(can_ask: bool) -> Duration {
+    if can_ask { LIMIT_OF_A_QUESTION } else { LIMIT }
+}
 
 /// The picture of a screen, and its place on the desktop in points.
 pub struct Shot {
@@ -25,9 +33,17 @@ pub struct Shot {
     pub x: i32,
     pub y: i32,
     pub width: u32,
+    pub height: u32,
 }
 
 impl Shot {
+    pub fn place(&self) -> Rectangle {
+        Rectangle::new(
+            Point::new(self.x as f32, self.y as f32),
+            Size::new(self.width as f32, self.height as f32),
+        )
+    }
+
     pub fn scale(&self) -> f32 {
         self.picture.width() as f32 / self.width.max(1) as f32
     }
@@ -55,8 +71,12 @@ impl Shot {
 
 /// Every screen that answers. Without the one `in_use`, or without any, the
 /// error says why.
-pub fn take(with_pointer: bool, in_use: Option<&str>) -> Result<Vec<Shot>, CaptureError> {
-    let names = within_limit(|| {
+pub fn take(
+    with_pointer: bool,
+    in_use: Option<&str>,
+    limit: Duration,
+) -> Result<Vec<Shot>, CaptureError> {
+    let names = within(LIMIT, || {
         let connection = WayshotConnection::new()?;
         let outputs = connection.get_all_outputs().iter();
         Ok(outputs.map(|output| output.name.clone()).collect())
@@ -80,7 +100,7 @@ pub fn take(with_pointer: bool, in_use: Option<&str>) -> Result<Vec<Shot>, Captu
 
     let mut shots: Vec<Shot> = Vec::new();
     let mut refused = None;
-    let mut end = Instant::now() + LIMIT;
+    let mut end = Instant::now() + limit;
     while let Ok((name, shot)) = receiver.recv_timeout(end - Instant::now().min(end)) {
         let is_in_use = in_use.is_none_or(|in_use| in_use == name);
         match shot {
@@ -117,7 +137,7 @@ pub fn take(with_pointer: bool, in_use: Option<&str>) -> Result<Vec<Shot>, Captu
 /// What prevents every capture on this desktop. Asks for the shape of a
 /// picture of the first screen, which is not made.
 pub fn why_not() -> Option<CaptureError> {
-    let answer = within_limit(|| {
+    let answer = within(LIMIT, || {
         let connection = WayshotConnection::new()?;
         match connection.get_all_outputs() {
             [] => Ok(()),
@@ -136,14 +156,66 @@ pub fn why_not() -> Option<CaptureError> {
 
 /// `None` when the compositor does not answer. The thread is then left behind:
 /// it cannot be stopped.
-fn within_limit<T: Send + 'static>(
+fn within<T: Send + 'static>(
+    limit: Duration,
     work: impl FnOnce() -> Result<T, Error> + Send + 'static,
 ) -> Option<Result<T, Error>> {
     let (sender, receiver) = mpsc::channel();
     thread::spawn(move || {
         let _ = sender.send(work());
     });
-    receiver.recv_timeout(LIMIT).ok()
+    receiver.recv_timeout(limit).ok()
+}
+
+/// The window of this `identifier`, without what covers it. Hyprland draws it
+/// again for this, without its border and its shadow.
+pub fn window_alone(
+    identifier: &str,
+    with_pointer: bool,
+    limit: Duration,
+) -> Result<RgbaImage, CaptureError> {
+    let wanted = identifier.to_string();
+    let answer = within(limit, move || {
+        let connection = WayshotConnection::new()?;
+        if !connection.toplevel_capture_support() {
+            return Ok(Err(CaptureError::NoWindowAlone));
+        }
+        let mut windows = connection.get_all_toplevels().iter();
+        let Some(window) = windows.find(|window| window.identifier == wanted) else {
+            return Ok(Err(CaptureError::WindowGone));
+        };
+        let picture = connection.screenshot_toplevel(window, with_pointer)?;
+        Ok(Ok(unpremultiplied(picture.into_rgba8())))
+    });
+    answer
+        .ok_or(CaptureError::TimedOut)?
+        .map_err(capture_error)?
+}
+
+/// The colours of a window that can be seen through come multiplied by how
+/// much it covers. A PNG wants them as they are.
+fn unpremultiplied(mut picture: RgbaImage) -> RgbaImage {
+    let pixels = picture.as_chunks_mut::<4>().0;
+    // A format without transparency leaves the fourth byte to chance, and it
+    // is 0 on every desktop seen so far.
+    if pixels.iter().all(|pixel| pixel[3] == 0) {
+        for pixel in pixels {
+            pixel[3] = 255;
+        }
+        return picture;
+    }
+    for [red, green, blue, alpha] in pixels {
+        let cover = u32::from(*alpha);
+        if cover == 0 {
+            (*red, *green, *blue) = (0, 0, 0);
+        } else if cover < 255 {
+            for channel in [red, green, blue] {
+                let whole = (u32::from(*channel) * 255 + cover / 2) / cover;
+                *channel = whole.min(255) as u8;
+            }
+        }
+    }
+    picture
 }
 
 fn shoot_named(name: &str, with_pointer: bool) -> Result<Shot, Error> {
@@ -166,6 +238,7 @@ fn shoot(
     let picture = connection.screenshot_single_output(&source, with_pointer)?;
     let logical = output.logical_region.inner;
     let is_portrait = logical.size.height > logical.size.width;
+    trace::mark(&format!("{} is read", output.name));
     let mut picture = upright(picture, output.transform, is_portrait).into_rgba8();
     // A screen is opaque, but the fourth byte of some formats means nothing.
     for pixel in picture.as_chunks_mut::<4>().0 {
@@ -177,6 +250,7 @@ fn shoot(
         x: logical.position.x,
         y: logical.position.y,
         width: logical.size.width,
+        height: logical.size.height,
     })
 }
 
@@ -223,7 +297,36 @@ mod tests {
             x,
             y,
             width: points,
+            height: height * points / width,
         }
+    }
+
+    #[test]
+    fn the_colours_of_a_glass_window_are_given_back_whole() {
+        let glass = |pixels: &[[u8; 4]]| {
+            let picture = RgbaImage::from_raw(pixels.len() as u32, 1, pixels.concat());
+            let whole = unpremultiplied(picture.unwrap());
+            whole.pixels().map(|pixel| pixel.0).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            glass(&[
+                [10, 20, 30, 255],
+                [100, 50, 0, 128],
+                [9, 9, 9, 0],
+                [90, 0, 0, 80]
+            ]),
+            [
+                [10, 20, 30, 255],
+                [199, 100, 0, 128],
+                [0, 0, 0, 0],
+                [255, 0, 0, 80]
+            ]
+        );
+        // Without any transparency, the byte says nothing.
+        assert_eq!(
+            glass(&[[10, 20, 30, 0], [1, 2, 3, 0]]),
+            [[10, 20, 30, 255], [1, 2, 3, 255]]
+        );
     }
 
     #[test]

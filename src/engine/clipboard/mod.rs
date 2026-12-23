@@ -9,10 +9,37 @@ mod system;
 
 use super::open::OpenError;
 use crate::i18n::t;
+use std::path::{Path, PathBuf};
 
 #[cfg(target_os = "linux")]
 pub use system::{KEEPER, keep};
 pub use system::{copy, paste};
+
+/// What can be copied.
+pub enum Copy<'a> {
+    /// A PNG, and nothing else: a program that prefers text must not find any.
+    Picture(&'a [u8]),
+    /// The same with the file that holds it: a folder takes the file, a
+    /// terminal its path, a chat the picture.
+    File {
+        path: &'a Path,
+        #[cfg_attr(
+            not(target_os = "linux"),
+            expect(dead_code, reason = "Windows and macOS copy the file alone")
+        )]
+        png: &'a [u8],
+    },
+    Text(&'a str),
+}
+
+/// What a notification says of a copy, once everything is done.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(target_os = "linux", derive(serde::Serialize, serde::Deserialize))]
+pub struct Announcement {
+    pub text: String,
+    /// The file that was saved too.
+    pub file: Option<PathBuf>,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(

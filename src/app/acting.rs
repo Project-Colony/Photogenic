@@ -3,16 +3,23 @@
 
 use super::keys::Action;
 use super::{After, App, FIELD, Message, Sheet, Stage, Way, desk::Desk, dialogs};
+use crate::cli::{Ending, Request, USUAL_DELAY, What};
 use crate::engine::background;
+use crate::engine::capture::{self, CaptureError};
+use crate::engine::clipboard::{self, Copy};
 use crate::engine::document::Document;
 use crate::engine::document::object::Thickness;
 use crate::engine::editor::{Pointer, Tool};
-use crate::engine::finish::{Destination, Finished, Wanted, finish};
-use crate::engine::geometry::{Frame, Grip, distance_to_segment};
-use crate::engine::render::flatten;
+use crate::engine::finish::{Copied, Destination, Finished, Wanted, finish};
+use crate::engine::geometry::{Grip, distance_to_segment};
+use crate::engine::last_frame::LastFrame;
+use crate::engine::render::{aim, flatten};
+use crate::engine::span::{Origin, Taken};
 use crate::engine::view::Zoom;
 use crate::i18n::{t, t_with};
+use crate::layer::Seen;
 use crate::quick;
+use crate::report::{Ended, Report};
 use crate::screens::{self, places::Places};
 use crate::trouble;
 use crate::ui::viewfinder::Pointed;
@@ -21,7 +28,9 @@ use iced::keyboard::Modifiers;
 use iced::time::Duration;
 use iced::widget::operation;
 use iced::{Point, Rectangle, Size, Task, Vector};
-use std::sync::{Arc, PoisonError};
+use image::RgbaImage;
+use std::path::Path;
+use std::sync::Arc;
 
 /// How much a notch of the wheel enlarges.
 const NOTCH: f32 = 1.2;
@@ -111,27 +120,125 @@ impl App {
 
     fn act_on_choice(&mut self, action: Action) -> Task<Message> {
         let (window, scale_factor) = (self.window, self.scale_factor);
+        let has_sheets = self.veil.is_some();
         let by = self.stride(action);
         let Stage::Choosing(choosing) = &mut self.stage else {
             return Task::none();
         };
-        match action {
-            Action::Accept => {
-                let frame = choosing.accept();
-                return self.keep(frame);
+        let kept = match action {
+            Action::Accept => choosing.enter(),
+            Action::Space => choosing.space(),
+            Action::Escape if choosing.field.take().is_some() || choosing.cancel() => None,
+            Action::Escape => return iced::exit(),
+            Action::Step(_) => {
+                choosing.step(by);
+                None
             }
-            Action::Escape if !choosing.cancel() => return iced::exit(),
-            Action::Step(_) => choosing.move_cross(by),
-            Action::Space => {
-                if let Some(frame) = choosing.set_corner() {
-                    return self.keep(frame);
-                }
+            Action::NextScreen => {
+                choosing.next_screen(has_sheets, window, scale_factor);
+                None
             }
-            Action::NextScreen => choosing.next_screen(window, scale_factor),
-            Action::Help => self.sheet = Some(Sheet::Help),
-            _ => {}
+            Action::Capture => return self.choose_again(),
+            Action::Alone(is_transparent) => return self.take_alone(is_transparent),
+            Action::Later => return self.choose_later(),
+            Action::CopyColour => return self.copy_colour(),
+            Action::Help => {
+                self.sheet = Some(Sheet::Help);
+                None
+            }
+            _ => None,
+        };
+        kept.map_or_else(Task::none, |taken| self.keep(taken))
+    }
+
+    /// R: the frame of the last capture.
+    fn choose_again(&mut self) -> Task<Message> {
+        let last = self.last_frame.as_deref().and_then(LastFrame::load);
+        let Stage::Choosing(choosing) = &self.stage else {
+            return Task::none();
+        };
+        match last.map(|last| choosing.again(&last)) {
+            Some(Some(taken)) => self.keep(taken),
+            Some(None) => self.warn(t("again_changed").to_string()),
+            None => self.warn(t("again_none").to_string()),
         }
-        Task::none()
+    }
+
+    /// D: this window leaves, and the program starts again with a countdown.
+    fn choose_later(&mut self) -> Task<Message> {
+        let usual = Request::new(What::Region);
+        let request = Request {
+            what: What::Region,
+            delay: Some(USUAL_DELAY),
+            ..self.request.clone().unwrap_or(usual)
+        };
+        self.outcome.set(Ended::Later(request));
+        iced::exit()
+    }
+
+    /// W: the lit window without what covers it.
+    fn take_alone(&mut self, is_transparent: bool) -> Task<Message> {
+        let Stage::Choosing(choosing) = &self.stage else {
+            return Task::none();
+        };
+        let Some((window, origin, scale)) = choosing.window() else {
+            let why = if choosing.knows_windows() {
+                "alone_no_window"
+            } else {
+                "choice_unknown_windows"
+            };
+            return self.warn(t(why).to_string());
+        };
+        let asked = self
+            .request
+            .as_ref()
+            .is_some_and(|asked| asked.with_pointer);
+        let with_pointer = asked || self.prefs.captures.with_pointer;
+        let work = move || capture::window_alone(&window, with_pointer).map(Arc::new);
+        Task::perform(background::run(work), move |answer| {
+            Message::Alone(answer, origin.clone(), scale, is_transparent)
+        })
+    }
+
+    pub(super) fn show_alone(
+        &mut self,
+        answer: Option<Result<Arc<RgbaImage>, CaptureError>>,
+        origin: Origin,
+        scale: f32,
+        is_transparent: bool,
+    ) -> Task<Message> {
+        // The user can have chosen something else in the meantime.
+        if !matches!(self.stage, Stage::Choosing(_)) {
+            return Task::none();
+        }
+        let failed = || Err(CaptureError::Refused("no answer".to_string()));
+        let picture = match answer.unwrap_or_else(failed) {
+            Ok(picture) => Arc::unwrap_or_clone(picture),
+            Err(problem) => return self.warn(problem.message()),
+        };
+        let kept = self.keep(quick::alone(picture, is_transparent, scale, origin));
+        if self.leaving.is_some() {
+            return kept;
+        }
+        // The rest of the screen is frozen since the key was pressed: this
+        // picture is not.
+        Task::batch([kept, self.say(t("alone_is_now").to_string())])
+    }
+
+    /// C: the colour under the pointer, as text.
+    fn copy_colour(&mut self) -> Task<Message> {
+        let Stage::Choosing(choosing) = &self.stage else {
+            return Task::none();
+        };
+        let Some(colour) = choosing.colour() else {
+            return Task::none();
+        };
+        let hex = aim::hex(colour);
+        let said = t_with("colour_copied", &[("colour", &hex)]);
+        let work = move || clipboard::copy(&Copy::Text(&hex)).map(drop);
+        Task::perform(background::run(work), move |answer| {
+            Message::Copied(answer, said.clone())
+        })
     }
 
     /// How far a press on an arrow key goes: further and further while the key
@@ -149,19 +256,27 @@ impl App {
     }
 
     /// The part of the screen that was chosen goes on the table.
-    fn keep(&mut self, frame: Frame) -> Task<Message> {
-        let home = Stage::Home { problem: None };
-        let Stage::Choosing(choosing) = std::mem::replace(&mut self.stage, home) else {
-            return Task::none();
-        };
-        self.lock = None;
+    fn keep(&mut self, taken: Taken) -> Task<Message> {
         self.notice = None;
-        let (document, table) = choosing.into_document();
-        self.show_on(document.cropped_to(frame), table);
-        if self.is_quick {
+        self.show_taken(taken);
+        // Its sheet over the window still stands for a window that has not
+        // drawn itself.
+        if self
+            .veil
+            .as_ref()
+            .is_some_and(|veil| !veil.is_over_the_window())
+        {
+            self.veil = None;
+        }
+        if self.is_straight() {
             return self.finish(Way::Done, After::Close);
         }
         Task::none()
+    }
+
+    /// Whether the capture ends without the editor.
+    fn is_straight(&self) -> bool {
+        self.request.as_ref().is_some_and(Request::is_straight)
     }
 
     fn act_on_desk(&mut self, action: Action) -> Task<Message> {
@@ -180,6 +295,7 @@ impl App {
                 return self.finish(Way::Done, After::Close);
             }
             Action::Copy => return self.finish(Way::Copy, After::Stay),
+            Action::CopyFile => return self.finish(Way::CopyFile, After::Stay),
             Action::Save => return self.finish(Way::Save, After::Stay),
             Action::SaveAs => return self.ask_where_to_save(),
             Action::Escape => {
@@ -299,19 +415,62 @@ impl App {
             return Task::none();
         };
         match pointed {
-            Pointed::Moved(at, modifiers) => choosing.move_to(at, modifiers),
+            Pointed::Moved(at, modifiers) => choosing.move_in_window(at, modifiers),
             Pointed::Pressed(at, modifiers) | Pointed::PressedTwice(at, modifiers) => {
-                choosing.move_to(at, modifiers);
-                choosing.press();
+                choosing.move_in_window(at, modifiers);
+                return self.press_on_choice(true);
             }
-            Pointed::Released => {
-                if let Some(frame) = choosing.release() {
-                    return self.keep(frame);
-                }
-            }
-            Pointed::Panned(_) | Pointed::Scrolled(..) | Pointed::Asked(_) => {}
+            Pointed::Released => return self.press_on_choice(false),
+            Pointed::Asked(_) => return self.act_on_choice(Action::Escape),
+            Pointed::Panned(_) | Pointed::Scrolled(..) => return Task::none(),
         }
-        Task::none()
+        self.say_where_it_stops()
+    }
+
+    /// The pointer is on another screen, or on this one before the window is
+    /// there.
+    pub(super) fn see(&mut self, seen: Seen) -> Task<Message> {
+        let modifiers = self.modifiers;
+        let Stage::Choosing(choosing) = &mut self.stage else {
+            return Task::none();
+        };
+        match seen {
+            Seen::Moved(screen, at) => {
+                choosing.move_on_screen(screen, at, modifiers);
+                self.say_where_it_stops()
+            }
+            Seen::Pressed => self.press_on_choice(true),
+            Seen::Released => self.press_on_choice(false),
+            Seen::Asked | Seen::Escape => self.act_on_choice(Action::Escape),
+            Seen::Sized(..) => Task::none(),
+        }
+    }
+
+    fn press_on_choice(&mut self, is_down: bool) -> Task<Message> {
+        let Stage::Choosing(choosing) = &mut self.stage else {
+            return Task::none();
+        };
+        if is_down {
+            // What was typed counts, as with Enter.
+            choosing.accept_field();
+            choosing.field = None;
+            choosing.press();
+            return Task::none();
+        }
+        let kept = choosing.release();
+        kept.map_or_else(Task::none, |taken| self.keep(taken))
+    }
+
+    /// A region cannot go on over a screen of another scale.
+    fn say_where_it_stops(&mut self) -> Task<Message> {
+        let has_stopped = match &mut self.stage {
+            Stage::Choosing(choosing) => choosing.has_stopped(),
+            _ => false,
+        };
+        if !has_stopped || self.notice.is_some() {
+            return Task::none();
+        }
+        self.say(t("choice_other_scale").to_string())
     }
 
     fn point_at_desk(&mut self, pointed: Pointed) {
@@ -484,29 +643,14 @@ impl App {
     }
 
     pub(super) fn finish(&mut self, way: Way, after: After) -> Task<Message> {
-        let captures = self.prefs.captures.clone();
         let Some(desk) = self.desk_mut() else {
             return Task::none();
         };
         desk.release();
         desk.editor.finish_text();
         let document = Arc::new(desk.editor.document().snapshot());
-
-        let folder = captures.folder();
-        let saves = match &way {
-            Way::Done => captures.keep_files,
-            Way::Save => true,
-            Way::Copy | Way::SaveAs(_) => false,
-        };
-        if saves && folder.is_none() {
+        let Some(wanted) = self.wanted(way, &document) else {
             return self.warn(t("save_no_folder").to_string());
-        }
-        let wanted = Wanted {
-            copy: matches!(way, Way::Done | Way::Copy),
-            save: match way {
-                Way::SaveAs(path) => Some(Destination::File(path)),
-                _ => folder.filter(|_| saves).map(Destination::Folder),
-            },
         };
 
         self.sheet = None;
@@ -523,30 +667,79 @@ impl App {
         })
     }
 
+    /// What has to be done for `way`. `None` when there is no folder to save
+    /// in.
+    pub(super) fn wanted(&self, way: Way, document: &Document) -> Option<Wanted> {
+        let captures = &self.prefs.captures;
+        if way == Way::Done
+            && let Some(request) = self.request.as_ref().filter(|asked| asked.is_straight())
+        {
+            return quick::wanted(request, captures, &self.origin);
+        }
+        let usual = || quick::usual(captures, &self.origin);
+        let copy = match way {
+            Way::Done | Way::Copy => Some(Copied::Picture),
+            Way::CopyFile => Some(Copied::File),
+            Way::Save | Way::SaveAs(_) => None,
+        };
+        let save = match way {
+            Way::Done if captures.keep_files => Some(usual()?),
+            Way::Save => Some(usual()?),
+            // A second file of the same picture would only be in the way.
+            Way::CopyFile => Some(match &self.saved {
+                Some((saved, path)) if saved.is_same_work(document) && path.is_file() => {
+                    Destination::Saved(path.clone())
+                }
+                _ => usual()?,
+            }),
+            Way::SaveAs(path) => Some(Destination::File(path)),
+            Way::Done | Way::Copy => None,
+        };
+        Some(Wanted {
+            copy,
+            save,
+            ..Wanted::default()
+        })
+    }
+
     pub(super) fn finished(
         &mut self,
-        document: &Document,
+        document: &Arc<Document>,
         finished: Option<Finished>,
     ) -> Task<Message> {
         self.finishing -= 1;
         let problems = finished
             .as_ref()
             .map_or_else(|| vec![t("finish_failed").to_string()], Finished::problems);
-        let copied = matches!(&finished, Some(finished) if matches!(finished.copied, Some(Ok(()))));
-        let is_lost = matches!(&finished, Some(finished) if matches!(finished.saved, Some(Err(_))));
-        let file = finished.and_then(|finished| finished.saved?.ok());
+        let finished = finished.unwrap_or_default();
+        let copied = finished.is_copied();
+        let is_lost = matches!(finished.saved, Some(Err(_)));
+        let file = finished.file().map(Path::to_path_buf);
         let is_new = file.is_some();
-        if (copied || is_new)
-            && let Some(desk) = self.desk_mut()
-        {
-            desk.editor.mark_kept(document);
+        let is_piped = matches!(finished.piped, Some(Ok(())));
+        if copied || is_new || is_piped {
+            if let Some(desk) = self.desk_mut() {
+                desk.editor.mark_kept(document);
+            }
+            let visible = document.visible();
+            let report = Report::new(&finished, visible, &self.origin);
+            self.outcome.set(Ended::Done(report));
+            if let Some(path) = &self.last_frame {
+                quick::remember(path, &self.origin, visible);
+            }
+        }
+        if let Some(file) = &file {
+            self.saved = Some((document.clone(), file.clone()));
         }
         let shown = file.as_deref().map(dialogs::short);
         if !problems.is_empty() {
             // The picture comes back: nothing is lost.
             self.leaving = None;
             self.motion.flight.go(0.0, self.now);
-            self.is_quick = false;
+            // The editor is there now: it ends as it always does.
+            if let Some(request) = &mut self.request {
+                request.ending = Ending::Editor;
+            }
             // What worked is said too, and where else the picture can go.
             let copied = copied.then(|| t("copied").to_string());
             let saved = shown.map(|path| t_with("saved_to", &[("path", &path)]));
@@ -560,19 +753,13 @@ impl App {
             if self.finishing > 0 {
                 return Task::none();
             }
-            if self.is_quick {
-                let mut words = self
-                    .last_words
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner);
-                *words = Some(quick::done(file.as_deref()));
-            }
             return self
                 .leaving
                 .take()
                 .map_or_else(Task::none, |after| self.go(after));
         }
         let said = match shown {
+            Some(path) if copied => self.say(t_with("file_copied", &[("path", &path)])),
             Some(path) => self.say(t_with("saved_to", &[("path", &path)])),
             None => self.say(t("copied").to_string()),
         };
@@ -636,7 +823,7 @@ impl App {
             let words = [("path", &*path), ("reason", reason)];
             return self.warn(t_with("folder_unreachable", &words));
         }
-        if let Err(error) = dialogs::show(&folder) {
+        if let Err(error) = crate::programs::show(&folder) {
             trouble::noted("no file manager", &error);
             return self.warn(t_with("folder_not_shown", &[("path", &path)]));
         }

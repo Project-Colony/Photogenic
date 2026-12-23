@@ -18,12 +18,25 @@ pub fn default_folder() -> Option<PathBuf> {
 }
 
 /// The name of a capture finished at `time`. It says when, and nothing about
-/// what is in the picture.
-pub fn file_name(time: &ZonedDateTime) -> String {
-    format!(
-        concat!(env!("CARGO_PKG_NAME"), "-{}.png"),
-        time.strftime("%Y-%m-%d-%H%M%S")
-    )
+/// what is in the picture, but for its `program` when the user wants it.
+pub fn file_name(time: &ZonedDateTime, program: Option<&str>) -> String {
+    const NAME: &str = env!("CARGO_PKG_NAME");
+    let time = time.strftime("%Y-%m-%d-%H%M%S");
+    match program.map(plain).filter(|program| !program.is_empty()) {
+        Some(program) => format!("{NAME}-{time}-{program}.png"),
+        None => format!("{NAME}-{time}.png"),
+    }
+}
+
+/// The name of a program with only what every disk accepts: a program chooses
+/// its own, and "../../x" is possible.
+fn plain(program: &str) -> String {
+    let kept = program.chars().map(|letter| match letter {
+        letter if letter.is_alphanumeric() || "._-".contains(letter) => letter,
+        _ => '-',
+    });
+    let kept: String = kept.take(40).collect();
+    kept.trim_matches(['.', '-']).to_string()
 }
 
 /// The picture as PNG: its pixels, and nothing that says who made it or how.
@@ -38,6 +51,18 @@ pub fn png(picture: &RgbaImage) -> io::Result<Vec<u8>> {
         )
         .map_err(io::Error::other)?;
     Ok(bytes)
+}
+
+/// Writes `bytes` to `path` exactly: a script that asked for this file looks
+/// there. An error when the name is taken.
+pub fn write_exactly(path: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
+    let mut file = File::create_new(path)?;
+    file.write_all(bytes)
+        .and_then(|()| file.sync_all())
+        .inspect_err(|_| {
+            let _ = fs::remove_file(path);
+        })?;
+    Ok(path.to_path_buf())
 }
 
 /// Writes `bytes` to `path`, or next to it with a number when that name is
@@ -175,7 +200,31 @@ mod tests {
         let time: ZonedDateTime = "2026-12-22T14:07:33+01:00[Europe/Brussels]"
             .parse()
             .unwrap();
-        assert_eq!(file_name(&time), "photogenic-2026-12-22-140733.png");
+        let name = |program| file_name(&time, program);
+        assert_eq!(name(None), "photogenic-2026-12-22-140733.png");
+        for (program, end) in [
+            ("firefox", "-firefox.png"),
+            ("org.kde.dolphin", "-org.kde.dolphin.png"),
+            ("Écran 2", "-Écran-2.png"),
+            ("../../etc", "-etc.png"),
+            ("...", "140733.png"),
+            ("", "140733.png"),
+        ] {
+            let name = name(Some(program));
+            assert!(name.ends_with(end) && !name.contains('/'), "{name}");
+        }
+        assert!(name(Some(&"x".repeat(900))).len() < 100);
+    }
+
+    #[test]
+    fn a_file_asked_by_its_name_has_this_name_or_none() {
+        let folder = Folder::new("save-exactly");
+        let path = folder.0.join("a.png");
+        assert_eq!(write_exactly(&path, b"one").unwrap(), path);
+        let taken = write_exactly(&path, b"two").unwrap_err();
+        assert_eq!(taken.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&path).unwrap(), b"one");
+        assert_eq!(fs::read_dir(&folder.0).unwrap().count(), 1);
     }
 
     /// Two known programs left the whole capture behind a cropped one, after

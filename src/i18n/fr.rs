@@ -6,20 +6,54 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     // Command line
     (
         "usage",
-        "Utilisation\u{a0}: {bin} [COMMANDE | IMAGE | OPTION]\n\n\
+        "Utilisation\u{a0}: {bin} [COMMANDE [OPTION]... | IMAGE]\n\n\
          Sans commande, {name} ouvre une fenêtre avec les dernières captures.\n\n\
          Commandes\u{a0}:\n\
-         \x20 region         Fige l’écran et laisse choisir ce qu’il faut capturer\n\
-         \x20 window         Capture la fenêtre active (Hyprland)\n\
-         \x20 screen         Capture l’écran actif\n\
-         \x20 IMAGE          Ouvre un fichier PNG, JPEG ou WebP\n\
-         \x20 -              Ouvre l’image envoyée sur l’entrée standard\n\n\
-         Options\u{a0}:\n\
-         \x20 --copy         Après une commande de capture\u{a0}: copie et enregistre, sans l’éditeur\n\
-         \x20 -h, --help     Affiche cette aide et quitte\n\
-         \x20 -V, --version  Affiche la version et quitte",
+         \x20 region            Fige les écrans et laisse choisir ce qu’il faut capturer\n\
+         \x20 window            Capture la fenêtre active (Hyprland)\n\
+         \x20 screen            Capture l’écran actif\n\
+         \x20 again             Capture au même endroit que la dernière fois\n\
+         \x20 IMAGE             Ouvre un fichier PNG, JPEG ou WebP\n\
+         \x20 -                 Ouvre l’image envoyée sur l’entrée standard\n\n\
+         Comment la capture est faite\u{a0}:\n\
+         \x20 --delay SECONDES  Attend d’abord de 1 à 60 secondes\n\
+         \x20 --cursor          Montre le pointeur de la souris dans l’image\n\
+         \x20 --alone           Avec window\u{a0}: sans ce qui la couvre, telle qu’elle est maintenant\n\
+         \x20 --transparent     Avec --alone\u{a0}: garde ce qui laisse voir au travers\n\n\
+         Où elle va, sans l’éditeur\u{a0}:\n\
+         \x20 --copy            La copie, et l’enregistre selon les Préférences\n\
+         \x20 --output FICHIER  L’enregistre sous ce nom, qui ne doit pas encore exister\n\
+         \x20 --stdout          Écrit le PNG sur la sortie standard\n\n\
+         Autres options\u{a0}:\n\
+         \x20 --json            Affiche ce qui a été fait\u{a0}: fichier, taille, écran, programme\n\
+         \x20 -h, --help        Affiche cette aide et quitte\n\
+         \x20 -V, --version     Affiche la version et quitte\n\n\
+         Code de sortie\u{a0}: 0 terminé, 1 échec, 2 mauvais usage, 3 annulé.",
     ),
+    ("see_help", "Toutes les commandes\u{a0}: {bin} --help"),
     ("unknown_argument", "Argument inconnu\u{a0}: {arg}"),
+    (
+        "capture_in_progress",
+        "Une autre capture est en cours. Si elle attendait la fin d’un compte à rebours, elle est arrêtée.",
+    ),
+    (
+        "pipe_failed",
+        "Le programme qui a demandé l’image ne l’a pas lue. {reason}",
+    ),
+    (
+        "output_taken",
+        "{path} existe déjà. Photogenic ne remplace jamais un fichier\u{a0}: choisissez un autre nom, ou déplacez celui-ci.",
+    ),
+    (
+        "delay_needs_seconds",
+        "--delay a besoin d’un nombre de secondes, de 1 à 60.",
+    ),
+    (
+        "output_needs_a_file",
+        "--output a besoin du nom d’un fichier, par exemple\u{a0}: --output capture.png",
+    ),
+    ("option_needs", "{a} ne va qu’avec {b}."),
+    ("options_against", "{a} et {b} ne vont pas ensemble."),
     // The window
     ("size", "{width} x {height}"),
     ("zoom", "{percent}\u{a0}%"),
@@ -31,6 +65,8 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     ("opening", "Ouverture de l’image…"),
     ("copied", "Copié"),
+    ("colour_copied", "{colour} copié"),
+    ("file_copied", "Fichier copié\u{a0}: {path}"),
     ("saved_to", "Enregistré dans {path}"),
     (
         "save_elsewhere",
@@ -92,6 +128,8 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("key_space", "Espace"),
     ("key_delete", "Suppr"),
     ("key_shift", "Maj"),
+    ("key_digits", "0 - 9"),
+    ("key_alt", "Alt"),
     ("key_tab", "Tab"),
     ("key_arrows", "Flèches"),
     ("key_wheel", "molette"),
@@ -104,11 +142,14 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("key_zero", "0"),
     ("key_one", "1"),
     ("key_c", "C"),
+    ("key_d", "D"),
     ("key_m", "M"),
     ("key_o", "O"),
+    ("key_r", "R"),
     ("key_s", "S"),
     ("key_v", "V"),
     ("key_w", "W"),
+    ("key_shift_w", "Maj+W"),
     ("key_z", "Z"),
     // The bar
     ("tool_move", "Déplacer"),
@@ -134,6 +175,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("done_copies", "Copier et fermer. Clic droit pour plus"),
     ("done_keeps_the_crop", "Garder ce recadrage, puis continuer"),
     ("ending_copy", "Copier sans fermer"),
+    ("ending_copy_file", "Enregistrer, puis copier le fichier"),
     ("ending_save", "Enregistrer sans fermer"),
     ("ending_save_as", "Enregistrer sous…"),
     // Choosing a region
@@ -142,6 +184,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("choice_click", "Clic"),
     ("choice_window", "une fenêtre"),
     ("choice_screen", "tout l’écran"),
+    ("choice_again", "la même que la dernière fois"),
     ("choice_next_screen", "l’autre écran"),
     ("choice_cancel", "annuler"),
     (
@@ -151,6 +194,32 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     (
         "choice_unknown_windows",
         "Ce bureau ne dit pas où sont ses fenêtres. Dessinez plutôt une zone.",
+    ),
+    ("countdown_stop", "Échap ou clic ici pour arrêter"),
+    (
+        "alone_is_now",
+        "Cette fenêtre a été capturée maintenant, et non quand la touche a été pressée.",
+    ),
+    (
+        "alone_no_window",
+        "Pointez d’abord une fenêtre, ou éclairez-en une avec Tab.",
+    ),
+    (
+        "again_changed",
+        "L’écran de la dernière capture n’est plus là, ou a une autre résolution. Choisissez ce qu’il faut capturer.",
+    ),
+    (
+        "again_none",
+        "Il n’y a pas encore de dernière capture. Choisissez ce qu’il faut capturer.",
+    ),
+    (
+        "size_refused",
+        "Tapez une taille jusqu’à {width}x{height}, ou des proportions comme 16:9. Rien pour une taille libre.",
+    ),
+    ("size_field", "Taper une taille"),
+    (
+        "choice_other_scale",
+        "Une zone ne peut pas continuer sur un écran d’une autre échelle\u{a0}: un des deux côtés serait flou.",
     ),
     // Leaving unfinished work
     ("question_close", "Fermer sans rien garder\u{a0}?"),
@@ -186,12 +255,36 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "poser un coin de la zone, puis l’autre",
     ),
     ("help_choice_tab", "la fenêtre suivante"),
+    ("help_choice_far", "la même chose, dix pixels à la fois"),
+    ("help_cross", "Sans souris"),
+    (
+        "help_choice_later",
+        "choisir de nouveau dans 3 secondes, pour ouvrir un menu avant",
+    ),
+    ("help_choice_again", "la zone de la dernière capture"),
+    ("help_choice_colour", "copier la couleur sous le pointeur"),
+    ("help_choice_size", "taper une taille, 1280x720 ou 16:9"),
+    (
+        "help_choice_carry",
+        "pendant le geste, déplacer toute la zone",
+    ),
+    ("help_choice_alt", "ne pas coller aux bords des fenêtres"),
+    ("help_choice_shift", "un carré"),
+    (
+        "help_choice_glass",
+        "la même, et ce qui laisse voir au travers reste transparent",
+    ),
+    (
+        "help_choice_alone",
+        "cette fenêtre seule, sans ce qui la couvre, telle qu’elle est maintenant",
+    ),
     ("menu_undo", "Annuler"),
     ("menu_redo", "Rétablir"),
     ("menu_delete", "Effacer"),
     ("help_tools", "les outils, dans l’ordre de la barre"),
     ("help_done", "terminer\u{a0}: copier, enregistrer et fermer"),
     ("help_copy", "copier sans fermer"),
+    ("help_copy_file", "enregistrer, puis copier le fichier"),
     ("help_save", "enregistrer sans fermer"),
     ("help_save_as", "enregistrer sous un nom"),
     ("help_undo", "annuler, sans limite"),
@@ -280,6 +373,14 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     (
         "captures_last_desc",
         "En photos dans le coin de la fenêtre. À désactiver si vous partagez votre écran.",
+    ),
+    (
+        "captures_program_desc",
+        "Le nom du fichier se termine par le programme capturé, par exemple photogenic-2026-12-23-101500-firefox.png. Le titre de la fenêtre n’est jamais utilisé.",
+    ),
+    (
+        "captures_program",
+        "Nommer les fichiers d’après le programme",
     ),
     ("preferences_cat_keys", "Touches"),
     (
@@ -381,6 +482,18 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "Le bureau a refusé la capture. Réessayez. Le détail est dans le journal, voir Préférences, À propos.",
     ),
     (
+        "capture_no_window_alone",
+        "Ce bureau ne donne pas l’image d’une fenêtre seule. Cela marche sur Hyprland.",
+    ),
+    (
+        "capture_window_gone",
+        "Cette fenêtre n’est plus là. Choisissez-en une autre.",
+    ),
+    (
+        "capture_protected",
+        "Cette fenêtre demande à ne pas être capturée (no_screen_share dans les règles de Hyprland), Photogenic n’y touche donc pas. Retirez la règle si vous voulez une image de cette fenêtre.",
+    ),
+    (
         "capture_no_start",
         "La capture n’a pas pu démarrer. Relancez Photogenic depuis votre menu, puis réessayez.",
     ),
@@ -419,6 +532,8 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     // Captures without the editor
     ("quick_done", "Image copiée, et enregistrée dans {path}"),
+    ("notification_folder", "Ouvrir le dossier"),
+    ("notification_annotate", "Annoter"),
     (
         "quick_no_window",
         "Aucune fenêtre active sur l’écran. Pour capturer tout l’écran\u{a0}: {command}",

@@ -57,7 +57,7 @@ pub fn card(picture: &RgbaImage, caption: &str, font: Font, scale: u32) -> RgbaI
     photo
 }
 
-fn rounded(left: f32, top: f32, right: f32, bottom: f32, radius: f32) -> Path {
+pub(super) fn rounded(left: f32, top: f32, right: f32, bottom: f32, radius: f32) -> Path {
     let mut path = PathBuilder::new();
     path.move_to(left + radius, top);
     path.line_to(right - radius, top);
@@ -74,7 +74,7 @@ fn rounded(left: f32, top: f32, right: f32, bottom: f32, radius: f32) -> Path {
     })
 }
 
-fn fill(target: &mut Pixmap, path: &Path, [red, green, blue, alpha]: [u8; 4]) {
+pub(super) fn fill(target: &mut Pixmap, path: &Path, [red, green, blue, alpha]: [u8; 4]) {
     let mut paint = Paint {
         anti_alias: true,
         ..Paint::default()
@@ -83,7 +83,7 @@ fn fill(target: &mut Pixmap, path: &Path, [red, green, blue, alpha]: [u8; 4]) {
     target.fill_path(path, &paint, FillRule::Winding, Transform::identity(), None);
 }
 
-fn straight(pixels: &Pixmap) -> Vec<u8> {
+pub(super) fn straight(pixels: &Pixmap) -> Vec<u8> {
     pixels
         .pixels()
         .iter()
@@ -94,7 +94,8 @@ fn straight(pixels: &Pixmap) -> Vec<u8> {
         .collect()
 }
 
-fn write(photo: &mut RgbaImage, glyph: &text::Glyph) {
+/// Lays a letter on pixels that are opaque, or nearly.
+pub(super) fn write(photo: &mut RgbaImage, glyph: &text::Glyph) {
     let text::GlyphInk::Plain { cover, colour } = &glyph.ink else {
         return;
     };

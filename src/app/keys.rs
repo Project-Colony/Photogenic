@@ -63,7 +63,15 @@ pub enum Action {
     NextScreen,
     Browse,
     Paste,
+    /// R: a capture from the first screen, the last frame during a choice.
     Capture,
+    /// W: the lit window alone. With Shift, it stays transparent.
+    Alone(bool),
+    /// D: the same choice a little later.
+    Later,
+    /// C: the colour under the pointer.
+    CopyColour,
+    CopyFile,
     Hide,
     Help,
     Preferences,
@@ -120,6 +128,9 @@ pub fn action(press: &Press, is_typing: bool) -> Option<Action> {
             "h" => Some(Action::Hide),
             "m" => Some(Action::NextScreen),
             "r" => Some(Action::Capture),
+            "w" => Some(Action::Alone(shift)),
+            "d" => Some(Action::Later),
+            "c" => Some(Action::CopyColour),
             "?" => Some(Action::Help),
             // The key that needs Shift for "?" on a French or American keyboard.
             "," | "/" if shift => Some(Action::Help),
@@ -154,6 +165,7 @@ fn with_command(press: &Press, shift: bool) -> Option<Action> {
         return repeats;
     }
     match latin? {
+        'c' if shift => Some(Action::CopyFile),
         'c' => Some(Action::Copy),
         's' if shift => Some(Action::SaveAs),
         's' => Some(Action::Save),
@@ -163,6 +175,13 @@ fn with_command(press: &Press, shift: bool) -> Option<Action> {
         ',' => Some(Action::Preferences),
         _ => None,
     }
+}
+
+/// The digit that a key has, whatever it writes: a French keyboard writes
+/// digits with Shift only.
+pub fn typed_digit(press: &Press) -> Option<usize> {
+    let has_command = press.modifiers.command() || press.modifiers.alt() || press.modifiers.logo();
+    digit(press.physical).filter(|_| !has_command)
 }
 
 fn digit(physical: Physical) -> Option<usize> {
@@ -178,6 +197,8 @@ fn digit(physical: Physical) -> Option<usize> {
         [Code::Digit5, Code::Numpad5],
         [Code::Digit6, Code::Numpad6],
         [Code::Digit7, Code::Numpad7],
+        [Code::Digit8, Code::Numpad8],
+        [Code::Digit9, Code::Numpad9],
     ]
     .iter()
     .position(|keys| keys.contains(&code))
@@ -217,6 +238,13 @@ mod tests {
             Some(Action::Fit)
         );
         assert_eq!(action(&letter("à", Code::Digit0, none), false), None);
+
+        // For a size, every digit counts.
+        assert_eq!(typed_digit(&letter("ç", Code::Digit9, none)), Some(9));
+        assert_eq!(typed_digit(&letter("0", Code::Numpad0, none)), Some(0));
+        let command = letter("&", Code::Digit1, Modifiers::COMMAND);
+        assert_eq!(typed_digit(&command), None);
+        assert_eq!(typed_digit(&letter("a", Code::KeyQ, none)), None);
     }
 
     #[test]

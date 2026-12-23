@@ -1,14 +1,13 @@
 //! What Photogenic asks of the system outside of its window: the dialogs that
-//! pick a file, the file manager, and its own next start.
+//! pick a file, and its own next start.
 
 use super::Message;
+use crate::cli::REGION;
 use crate::i18n::t;
-use crate::{LATER, REGION};
+use crate::{LATER, programs};
 use iced::{Task, window};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::thread;
 
 const PICTURES: [&str; 4] = ["png", "jpg", "jpeg", "webp"];
 
@@ -64,37 +63,10 @@ pub fn set_full(is_full: bool) -> Task<Message> {
     window::latest().and_then(move |id| window::set_mode(id, mode))
 }
 
-/// Opens a folder in the file manager.
-pub fn show(folder: &Path) -> io::Result<()> {
-    let program = if cfg!(windows) {
-        "explorer"
-    } else if cfg!(target_os = "macos") {
-        "open"
-    } else {
-        "xdg-open"
-    };
-    let mut child = quiet(program).arg(folder).spawn()?;
-    // Or it would stay as a zombie until this program ends.
-    thread::spawn(move || child.wait());
-    Ok(())
-}
-
 /// Another Photogenic, which captures the screen once this window has left it.
 pub fn start_again() -> io::Result<()> {
-    quiet(crate::shortcuts::program())
-        .arg(REGION)
-        .env(LATER, "1")
-        .spawn()
-        .map(|_| ())
-}
-
-fn quiet(program: impl AsRef<std::ffi::OsStr>) -> Command {
-    let mut command = Command::new(program);
-    command
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    command
+    let mut program = programs::photogenic();
+    program.arg(REGION).env(LATER, "1").spawn().map(|_| ())
 }
 
 /// A path with `~` for the home folder.

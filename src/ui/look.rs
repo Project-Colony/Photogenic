@@ -1,6 +1,8 @@
 //! The colours and the sizes of one frame, worked out from the active palette,
 //! the text size and the size of the window.
 
+use crate::engine::document::object::Colour;
+use crate::engine::render::aim::Glass;
 use colony_ui::theme::{
     ColorExt, active_palette, contrast_on, contrast_ratio, effective_accent, is_high_contrast,
 };
@@ -116,6 +118,20 @@ impl Look {
             accent_on_white: fade(self.accent_on_white),
             accent_on_glass: fade(self.accent_on_glass),
             ..self
+        }
+    }
+
+    /// The same glass for what is drawn without iced, `scale` pixels in a
+    /// point.
+    pub fn in_pixels(&self, scale: f32) -> Glass {
+        let [red, green, blue, _] = self.glass_muted.into_rgba8();
+        Glass {
+            ground: self.glass.into_rgba8(),
+            ink: Colour::WHITE,
+            muted: Colour([red, green, blue]),
+            font: self.typo.regular,
+            bold: self.typo.bold,
+            scale: scale * self.typo.scale,
         }
     }
 

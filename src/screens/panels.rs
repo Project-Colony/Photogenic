@@ -3,6 +3,7 @@
 
 use super::places::Places;
 use super::{bar, command, shifted};
+use crate::app;
 use crate::app::choosing::Choosing;
 use crate::app::desk::Desk;
 use crate::app::{Action, After, App, Message, Notice, Sheet, Stage, Way};
@@ -10,10 +11,13 @@ use crate::engine::document::object::Shape;
 use crate::engine::geometry::Frame;
 use crate::i18n::{t, t_with};
 use crate::ui::glass::{Weight, bold, button, panel, words};
-use crate::ui::{Look, glass};
+use crate::ui::{Look, Press, Status, glass};
 use iced::alignment::{Horizontal, Vertical};
-use iced::widget::{Column, column, container, mouse_area, pin, row, scrollable, space, text};
-use iced::{Element, Length, Padding, Point, Rectangle, Size};
+use iced::widget::canvas::Frame as Drawing;
+use iced::widget::{
+    Column, column, container, mouse_area, pin, row, scrollable, space, text, text_input, tooltip,
+};
+use iced::{Element, Length, Padding, Point, Size};
 
 pub fn sheet<'a>(
     app: &'a App,
@@ -130,6 +134,7 @@ pub fn keys_of_the_editor() -> [Keys; 4] {
             lines: vec![
                 (t("key_enter").to_string(), "help_done"),
                 (command("key_c"), "help_copy"),
+                (shifted("key_c"), "help_copy_file"),
                 (command("key_s"), "help_save"),
                 (shifted("key_s"), "help_save_as"),
                 (t("key_escape").to_string(), "help_escape"),
@@ -182,22 +187,45 @@ fn keys_of_the_first_screen(can_capture: bool) -> Keys {
 fn keys_of_the_choice(choosing: &Choosing) -> Keys {
     let mut lines = vec![
         (t("choice_drag").to_string(), "choice_region"),
-        (t("key_arrows").to_string(), "help_choice_arrows"),
-        (t("key_space").to_string(), "help_choice_space"),
+        (t("key_shift").to_string(), "help_choice_shift"),
+        (t("key_alt").to_string(), "help_choice_alt"),
+        (t("key_space").to_string(), "help_choice_carry"),
+        (t("key_digits").to_string(), "help_choice_size"),
+        (t("key_c").to_string(), "help_choice_colour"),
+        (t("key_r").to_string(), "help_choice_again"),
+        (t("key_d").to_string(), "help_choice_later"),
         (t("key_enter").to_string(), "choice_screen"),
         (t("key_escape").to_string(), "choice_cancel"),
     ];
     if choosing.knows_windows() {
-        lines.push((t("choice_click").to_string(), "choice_window"));
-        lines.push((t("key_tab").to_string(), "help_choice_tab"));
+        lines.insert(1, (t("choice_click").to_string(), "choice_window"));
+        lines.insert(2, (t("key_tab").to_string(), "help_choice_tab"));
+        lines.insert(3, (t("key_w").to_string(), "help_choice_alone"));
+        lines.insert(4, (t("key_shift_w").to_string(), "help_choice_glass"));
     }
-    if choosing.has_other_screens() {
+    if choosing.screens() > 1 {
         lines.push((t("key_m").to_string(), "choice_next_screen"));
     }
     Keys {
         title: "help_choice",
         lines,
     }
+}
+
+/// Without a mouse.
+fn keys_of_the_cross() -> Keys {
+    Keys {
+        title: "help_cross",
+        lines: vec![
+            (t("key_arrows").to_string(), "help_choice_arrows"),
+            (shift_and("key_arrows"), "help_choice_far"),
+            (t("key_enter").to_string(), "help_choice_space"),
+        ],
+    }
+}
+
+fn shift_and(key: &str) -> String {
+    format!("{}+{}", t("key_shift"), t(key).to_lowercase())
 }
 
 fn help<'a>(app: &App, look: &Look, places: &Places) -> Element<'a, Message> {
@@ -226,7 +254,10 @@ fn help<'a>(app: &App, look: &Look, places: &Places) -> Element<'a, Message> {
             let keys = keys_of_the_first_screen(app.cannot_capture.is_none());
             (group(keys), 460.0)
         }
-        Stage::Choosing(choosing) => (group(keys_of_the_choice(choosing)), 460.0),
+        Stage::Choosing(choosing) => {
+            let keys = vec![keys_of_the_choice(choosing), keys_of_the_cross()];
+            (groups(keys).into(), 500.0)
+        }
         Stage::Editing(_) if is_wide => {
             let [draw, end, view, program] = keys_of_the_editor();
             let both = row![groups(vec![draw, end]), groups(vec![view, program])];
@@ -375,26 +406,87 @@ pub fn opening<'a>(look: &Look, places: &Places) -> Element<'a, Message> {
         .into()
 }
 
-/// The size of the region that is being chosen.
+/// The size of the region that is being chosen, where the editor has the one of
+/// the picture. A click on it opens a field.
 pub fn size_of_choice<'a>(
-    choosing: &Choosing,
+    choosing: &'a Choosing,
     look: &Look,
     places: &Places,
 ) -> Element<'a, Message> {
-    let frame = choosing.frame();
-    let lit = choosing.table.view.frame_to_window(frame);
-    let is_everything =
-        lit.width >= places.window.width - 1.0 && lit.height >= places.window.height - 1.0;
-    let place = if is_everything {
-        // Where the size is in the editor.
-        SizePlace::Header
-    } else if choosing.is_dragging() {
-        SizePlace::Beside(places.window.height)
-    } else {
-        // Above the sentence that says what to do.
-        SizePlace::Beside(places.bar.y)
+    let size = size_of(choosing.frame());
+    let (width, height) = label_size(12.0, look);
+    let left = |width: f32| {
+        let x = places.window.width - places.header_side - width;
+        Point::new(x.max(8.0), (places.header - height / 2.0).max(8.0))
     };
-    size_label(frame, lit, place, look, places)
+    let Some(field) = &choosing.field else {
+        let look = *look;
+        let ink = if choosing.has_shape() {
+            look.accent_on_glass
+        } else {
+            look.glass_ink
+        };
+        let label = Press::new(
+            words(&look, size, 13.0, ink),
+            move |frame: &mut Drawing, status: Status| {
+                glass::rounded(frame, &status, look.glass, look.glass_ink, look.glass_ink);
+            },
+        )
+        .width(width)
+        .height(height)
+        .align(Horizontal::Center, Vertical::Center)
+        .on_press(Message::OpenSize);
+        let (name, keys) = (t("size_field"), t("key_digits"));
+        let label = glass::hint(&look, label, name, keys, tooltip::Position::Bottom);
+        return pin(label).position(left(width)).into();
+    };
+
+    let (ink, muted, accent) = (look.glass_ink, look.glass_muted, look.accent);
+    let input = text_input("1280x720, 16:9", &field.text)
+        .id(app::SIZE)
+        .on_input(Message::TypeSize)
+        .on_submit(Message::AcceptSize)
+        .font(look.typo.regular)
+        .size(look.sz(13.0))
+        .padding(Padding::from([0.0, look.px(4.0)]))
+        .style(move |_theme, _status| text_input::Style {
+            background: iced::Color::TRANSPARENT.into(),
+            border: iced::border::rounded(0),
+            icon: muted,
+            placeholder: muted,
+            value: ink,
+            selection: accent.scale_alpha(0.6),
+        });
+    let width = look.px(190.0);
+    let field_of_glass = panel(look, input)
+        .center_y(height)
+        .width(width)
+        .padding(Padding::ZERO.horizontal(look.px(12.0)));
+    let mut content = column![field_of_glass].spacing(look.px(6.0));
+    if field.is_refused {
+        let limits = choosing.limits();
+        let most = [
+            ("width", &*limits.width.to_string()),
+            ("height", &*limits.height.to_string()),
+        ];
+        let sentence = words(look, t_with("size_refused", &most), 12.0, look.glass_error);
+        let sentence = panel(look, sentence).padding([look.px(8.0), look.px(12.0)]);
+        content = content.push(sentence.width(width));
+    }
+    pin(content.width(width)).position(left(width)).into()
+}
+
+fn size_of(frame: Frame) -> String {
+    let (width, height) = (frame.width.to_string(), frame.height.to_string());
+    t_with("size", &[("width", &width), ("height", &height)])
+}
+
+/// The space of a label with so many letters.
+fn label_size(letters: f32, look: &Look) -> (f32, f32) {
+    (
+        letters * look.sz(13.0) * 0.66 + look.px(24.0),
+        look.sz(13.0) * 1.3 + look.px(12.0),
+    )
 }
 
 /// The size of the crop while it is dragged: the one at the top of the window
@@ -402,53 +494,20 @@ pub fn size_of_choice<'a>(
 pub fn size_of_crop<'a>(desk: &Desk, look: &Look, places: &Places) -> Element<'a, Message> {
     let frame = desk.editor.document().visible();
     let lit = desk.table.view.frame_to_window(frame);
-    size_label(frame, lit, SizePlace::Beside(places.bar.y), look, places)
-}
-
-enum SizePlace {
-    Header,
-    /// Under the right corner of the frame, or inside it when that would be
-    /// lower than this.
-    Beside(f32),
-}
-
-fn size_label<'a>(
-    frame: Frame,
-    lit: Rectangle,
-    place: SizePlace,
-    look: &Look,
-    places: &Places,
-) -> Element<'a, Message> {
-    let size = t_with(
-        "size",
-        &[
-            ("width", &frame.width.to_string()),
-            ("height", &frame.height.to_string()),
-        ],
-    );
-    let letters = size.chars().count() as f32;
-    let (width, height) = (
-        letters * look.sz(13.0) * 0.66 + look.px(24.0),
-        look.sz(13.0) * 1.3 + look.px(12.0),
-    );
+    let size = size_of(frame);
+    let (width, height) = label_size(size.chars().count() as f32, look);
     let margin = 10.0;
-    let (x, y) = match place {
-        SizePlace::Header => {
-            let x = places.window.width - places.header_side - width;
-            (x, places.header - height / 2.0)
-        }
-        SizePlace::Beside(end) => {
-            let end = end - margin;
-            let below = lit.y + lit.height + margin;
-            let right = lit.x + lit.width - width;
-            if below + height <= end {
-                (right, below)
-            } else {
-                // Clear of the corner.
-                let y = (lit.y + lit.height).min(end) - height - margin;
-                (right - margin, y)
-            }
-        }
+    // Under the right corner of the frame, or inside it when that would be
+    // under the bar.
+    let end = places.bar.y - margin;
+    let below = lit.y + lit.height + margin;
+    let right = lit.x + lit.width - width;
+    let (x, y) = if below + height <= end {
+        (right, below)
+    } else {
+        // Clear of the corner.
+        let y = (lit.y + lit.height).min(end) - height - margin;
+        (right - margin, y)
     };
     let x = x.clamp(margin, (places.window.width - width - margin).max(margin));
     let label = panel(look, words(look, size, 13.0, look.glass_ink))
@@ -458,11 +517,12 @@ fn size_label<'a>(
 }
 
 pub fn how_to_choose<'a>(
+    app: &App,
     choosing: &Choosing,
     look: &Look,
     places: &Places,
 ) -> Element<'a, Message> {
-    if choosing.is_dragging() {
+    if choosing.is_drawing() || app.notice.is_some() {
         return space().into();
     }
     let mut ways = vec![("choice_drag", "choice_region")];
@@ -470,7 +530,10 @@ pub fn how_to_choose<'a>(
         ways.push(("choice_click", "choice_window"));
     }
     ways.push(("key_enter", "choice_screen"));
-    if choosing.has_other_screens() {
+    if app.has_last_frame {
+        ways.push(("key_r", "choice_again"));
+    }
+    if choosing.screens() > 1 {
         ways.push(("key_m", "choice_next_screen"));
     }
     ways.push(("key_escape", "choice_cancel"));
@@ -492,7 +555,7 @@ pub fn how_to_choose<'a>(
     let gap = look.px(10.0);
     // From the bottom of the window to the edge of the part that is lit. The
     // user looks at this edge, so the words go under it, or well above.
-    let lit = choosing.table.view.frame_to_window(choosing.frame());
+    let lit = choosing.lit();
     let edge = places.window.height - lit.y - lit.height;
     let bottom = if edge < usual - gap || edge > usual + height + gap {
         usual

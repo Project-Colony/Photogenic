@@ -53,6 +53,9 @@ pub struct Captures {
     /// The last ones lie in the corner of the window.
     #[serde(deserialize_with = "on_unless_off")]
     pub show_last: bool,
+    /// The name of the program that was captured is in the name of the file.
+    #[serde(deserialize_with = "lenient")]
+    pub name_program: bool,
 }
 
 impl Default for Captures {
@@ -62,6 +65,7 @@ impl Default for Captures {
             keep_files: true,
             with_pointer: false,
             show_last: true,
+            name_program: false,
         }
     }
 }
@@ -290,6 +294,8 @@ pub mod tests {
             keep_files: true,
             with_pointer: true,
             show_last: false,
+            // A file of 0.1.0 does not have it.
+            name_program: false,
         };
         assert_eq!(prefs.captures, captures);
     }

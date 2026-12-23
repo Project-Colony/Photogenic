@@ -1,8 +1,13 @@
-//! One choice of a region at a time. The capture key pressed twice would
-//! otherwise freeze the screen with the first Photogenic on it.
+//! One capture at a time. The capture key pressed twice would otherwise freeze
+//! the screen with the first Photogenic on it. During a countdown, the second
+//! press stops it.
 
 use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
+
+const LOCK: &str = "photogenic-capture.lock";
+/// Its presence asks the countdown to stop.
+const STOP: &str = "photogenic-capture.stop";
 
 /// The system lets go of the lock when the program ends, even by a crash.
 pub struct CaptureLock {
@@ -24,7 +29,7 @@ fn folder() -> Option<PathBuf> {
 }
 
 pub fn take_in(folder: Option<&Path>) -> Option<CaptureLock> {
-    let file = folder.and_then(|folder| File::create(folder.join("photogenic-capture.lock")).ok());
+    let file = folder.and_then(|folder| File::create(folder.join(LOCK)).ok());
     let Some(file) = file else {
         return Some(CaptureLock { _file: None });
     };
@@ -33,6 +38,28 @@ pub fn take_in(folder: Option<&Path>) -> Option<CaptureLock> {
         // A folder without locks is not a reason to refuse a capture.
         Ok(()) | Err(TryLockError::Error(_)) => Some(CaptureLock { _file: Some(file) }),
     }
+}
+
+/// Asks the Photogenic that counts down to stop. One that already shows its
+/// window does not look.
+pub fn ask_to_stop() {
+    ask_to_stop_in(folder().as_deref());
+}
+
+fn ask_to_stop_in(folder: Option<&Path>) {
+    let asked = folder.map(|folder| File::create(folder.join(STOP)));
+    if let Some(Err(error)) = asked {
+        eprintln!("{error}");
+    }
+}
+
+/// Whether [`ask_to_stop`] was called since the last time.
+pub fn is_asked_to_stop() -> bool {
+    is_asked_to_stop_in(folder().as_deref())
+}
+
+fn is_asked_to_stop_in(folder: Option<&Path>) -> bool {
+    folder.is_some_and(|folder| std::fs::remove_file(folder.join(STOP)).is_ok())
 }
 
 #[cfg(test)]
@@ -49,5 +76,18 @@ mod tests {
         drop(first);
         assert!(take_in(Some(&folder.0)).is_some());
         assert!(take_in(None).is_some());
+    }
+
+    #[test]
+    fn a_countdown_is_asked_once_to_stop() {
+        let folder = Folder::new("stop");
+        let asked = || is_asked_to_stop_in(Some(&folder.0));
+        assert!(!asked());
+        ask_to_stop_in(Some(&folder.0));
+        ask_to_stop_in(Some(&folder.0));
+        assert!(asked());
+        assert!(!asked());
+        ask_to_stop_in(None);
+        assert!(!is_asked_to_stop_in(None));
     }
 }

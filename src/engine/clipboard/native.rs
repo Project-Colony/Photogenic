@@ -1,22 +1,36 @@
 //! Windows and macOS: the system keeps the copy.
 
-use super::{CopyError, PasteError};
+use super::{Announcement, Copy, CopyError, PasteError};
 use crate::engine::open;
 use arboard::{Clipboard, Error, ImageData};
 use image::RgbaImage;
 
-/// Copies a picture given as PNG.
-pub fn copy(png: &[u8]) -> Result<(), CopyError> {
+/// A copy that was made. The system has it: there is nothing to keep.
+pub struct Kept;
+
+impl Kept {
+    /// Only the captures without a window announce themselves, and there are
+    /// none here.
+    pub fn announce(self, _announcement: &Announcement) {}
+}
+
+pub fn copy(what: &Copy) -> Result<Kept, CopyError> {
     let failed = |error: String| CopyError::Failed(error);
-    let picture = open::decode(png).map_err(|error| failed(error.message()))?;
-    let image = ImageData {
-        width: picture.width() as usize,
-        height: picture.height() as usize,
-        bytes: picture.into_raw().into(),
+    let mut clipboard = Clipboard::new().map_err(|error| failed(error.to_string()))?;
+    let copied = match what {
+        Copy::Picture(png) => {
+            let picture = open::decode(png).map_err(|error| failed(error.message()))?;
+            clipboard.set_image(ImageData {
+                width: picture.width() as usize,
+                height: picture.height() as usize,
+                bytes: picture.into_raw().into(),
+            })
+        }
+        Copy::File { path, .. } => clipboard.set().file_list(&[path]),
+        Copy::Text(text) => clipboard.set_text(*text),
     };
-    Clipboard::new()
-        .and_then(|mut clipboard| clipboard.set_image(image))
-        .map_err(|error| failed(error.to_string()))
+    copied.map_err(|error| failed(error.to_string()))?;
+    Ok(Kept)
 }
 
 /// The copied picture, or the copied file when it is one.

@@ -6,6 +6,7 @@ mod panels;
 pub mod places;
 pub mod preferences;
 
+use crate::app::choosing::shade;
 use crate::app::{Action, App, Label, Message, Notice, Sheet, Stage};
 use crate::engine::editor::Tool;
 use crate::engine::geometry::{Grip, between};
@@ -48,7 +49,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         }
         Stage::Choosing(choosing) if is_settled => {
             layers = layers
-                .push(panels::how_to_choose(choosing, &look, &places))
+                .push(panels::how_to_choose(app, choosing, &look, &places))
                 .push(panels::size_of_choice(choosing, &look, &places));
         }
         Stage::Editing(desk) if is_settled => {
@@ -148,6 +149,7 @@ fn viewfinder<'a>(app: &'a App, look: &Look, places: &Places) -> Viewfinder<'a, 
         knobs: Vec::new(),
         corners: (!app.is_bare).then_some(corners),
         cross: None,
+        loupe: None,
         caret: None,
         accent: look.accent,
         follows: false,
@@ -161,10 +163,10 @@ fn viewfinder<'a>(app: &'a App, look: &Look, places: &Places) -> Viewfinder<'a, 
     match &app.stage {
         Stage::Home { .. } => {}
         Stage::Choosing(choosing) => {
-            let view = &choosing.table.view;
-            finder.lit = Some(view.frame_to_window(choosing.frame()));
-            finder.shade = if look.strong { 0.72 } else { 0.55 };
-            finder.cross = choosing.cross.map(|at| view.to_window(at));
+            finder.lit = Some(choosing.lit());
+            finder.shade = shade(look);
+            finder.cross = choosing.cross();
+            finder.loupe = choosing.loupe(app.window);
             finder.follows = true;
             finder.interaction = Box::new(|_| Interaction::Crosshair);
         }

@@ -231,6 +231,12 @@ fn captures<'a>(app: &App, look: &Look) -> Element<'a, Message> {
             captures.show_last,
             changed(|captures| captures.show_last = !captures.show_last),
         ),
+        (
+            "captures_program",
+            "captures_program_desc",
+            captures.name_program,
+            changed(|captures| captures.name_program = !captures.name_program),
+        ),
     ]
     .map(|(title, detail, is_on, message)| switch(look, t(title), t(detail), is_on, message));
 

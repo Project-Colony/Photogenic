@@ -3,7 +3,7 @@
 
 mod fake_desktop;
 
-use fake_desktop::{Clipboard, DISPLAY, FakeDesktop, FakeScreen};
+use fake_desktop::{Clipboard, DISPLAY, Event, FakeDesktop, FakeScreen};
 use image::{Rgba, RgbaImage};
 use std::fs;
 use std::io::{Read, Write};
@@ -42,16 +42,20 @@ impl Drop for Folder {
 
 /// Runs the program with nothing of the desktop of the user.
 fn photogenic(folder: &Folder, runtime: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_photogenic"))
+    command(folder, runtime, args).output().unwrap()
+}
+
+fn command(folder: &Folder, runtime: &Path, args: &[&str]) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_photogenic"));
+    command
         .args(args)
         .env_clear()
         .env("HOME", &folder.0)
         .env("XDG_RUNTIME_DIR", runtime)
         .env("WAYLAND_DISPLAY", DISPLAY)
         .env("HYPRLAND_INSTANCE_SIGNATURE", "test")
-        .env("LANG", "en_US.UTF-8")
-        .output()
-        .unwrap()
+        .env("LANG", "en_US.UTF-8");
+    command
 }
 
 fn picture(width: u32, height: u32) -> RgbaImage {
@@ -97,7 +101,7 @@ fn hyprland(runtime: &Path) {
                 }
                 b"j/clients" => {
                     r#"[{"at": [310, 20], "size": [100, 50], "workspace": {"name": "2"},
-                         "focusHistoryID": 0}]"#
+                         "focusHistoryID": 0, "class": "kitty", "title": "a secret"}]"#
                 }
                 _ => "unknown request",
             };
@@ -280,4 +284,116 @@ fn without_a_desktop_the_reason_is_given() {
     assert_eq!(failed.status.code(), Some(1));
     let reason = String::from_utf8(failed.stderr).unwrap();
     assert!(reason.contains("no Wayland desktop"), "{reason}");
+}
+
+/// What a script reads: the picture or the report on standard output, and
+/// nothing else there.
+#[test]
+fn a_script_gets_its_file_its_picture_or_its_report() {
+    let folder = Folder::new("script");
+    let shown = picture(420, 300);
+    let desktop = FakeDesktop::start(
+        &folder.0,
+        vec![
+            screen("DP-1", 0, picture(64, 64)),
+            screen("DP-2", 300, shown.clone()),
+        ],
+        Clipboard::Empty,
+    );
+    hyprland(&desktop.runtime);
+    let run = |args: &[&str]| photogenic(&folder, &desktop.runtime, args);
+
+    let file = folder.0.join("a b.png");
+    let name = file.to_str().unwrap();
+    let done = run(&["window", "--output", name, "--json"]);
+    assert_eq!(done.status.code(), Some(0), "{done:?}");
+    let report = String::from_utf8(done.stdout).unwrap();
+    assert_eq!(
+        report,
+        format!(
+            "{{\"path\":\"{name}\",\"copied\":false,\"width\":100,\"height\":50,\
+             \"monitor\":\"DP-2\",\"program\":\"kitty\"}}\n"
+        )
+    );
+    let expected = image::imageops::crop_imm(&shown, 10, 20, 100, 50).to_image();
+    assert!(image::open(&file).unwrap().into_rgba8() == expected);
+    assert!(folder.saved().is_empty(), "only where it was asked");
+    assert!(desktop.pasted("image/png").is_none(), "nothing is copied");
+
+    // The name is taken now. The file of the script stays as it is.
+    let before = fs::read(&file).unwrap();
+    let taken = run(&["screen", "--output", name]);
+    assert_eq!(taken.status.code(), Some(1));
+    assert!(
+        String::from_utf8(taken.stderr)
+            .unwrap()
+            .contains("already exists")
+    );
+    assert_eq!(fs::read(&file).unwrap(), before);
+
+    // The same place again, without the window there.
+    let piped = run(&["again", "--stdout"]);
+    assert_eq!(piped.status.code(), Some(0), "{piped:?}");
+    assert!(image::load_from_memory(&piped.stdout).unwrap().into_rgba8() == expected);
+
+    let wrong = run(&["again", "--stdout", "--json"]);
+    assert_eq!(wrong.status.code(), Some(2));
+    assert!(wrong.stdout.is_empty());
+}
+
+/// The corners of the countdown are over the desktop. They must have left it
+/// before the capture, or they would be in the picture.
+#[test]
+fn the_countdown_is_gone_before_the_capture() {
+    let folder = Folder::new("delay");
+    let shown = picture(420, 300);
+    let desktop = FakeDesktop::start(
+        &folder.0,
+        vec![screen("DP-1", 0, shown.clone())],
+        Clipboard::Empty,
+    );
+    let file = folder.0.join("later.png");
+    let args = ["screen", "--delay", "1", "--output", file.to_str().unwrap()];
+    let start = Instant::now();
+    let done = photogenic(&folder, &desktop.runtime, &args);
+    assert_eq!(done.status.code(), Some(0), "{done:?}");
+    assert!(start.elapsed() >= Duration::from_secs(1));
+    assert!(image::open(&file).unwrap().into_rgba8() == shown);
+    // The last picture of the surface is a single empty pixel, for a desktop
+    // that makes its surfaces fade out.
+    let mut events = desktop.state.lock().unwrap().events.clone();
+    events.dedup();
+    assert_eq!(
+        events,
+        [
+            Event::Laid(420, 300),
+            Event::Laid(1, 1),
+            Event::Lifted,
+            Event::Captured
+        ]
+    );
+}
+
+#[test]
+fn the_same_key_stops_the_countdown() {
+    let folder = Folder::new("stop");
+    let desktop = FakeDesktop::start(
+        &folder.0,
+        vec![screen("DP-1", 0, picture(420, 300))],
+        Clipboard::Empty,
+    );
+    let args = ["screen", "--delay", "60", "--copy"];
+    let mut waiting = command(&folder, &desktop.runtime, &args);
+    let mut waiting = waiting.spawn().unwrap();
+    let start = Instant::now();
+    while desktop.state.lock().unwrap().events.is_empty() {
+        assert!(start.elapsed() < Duration::from_secs(5), "no countdown");
+        thread::sleep(Duration::from_millis(10));
+    }
+    let second = photogenic(&folder, &desktop.runtime, &["region"]);
+    assert_eq!(second.status.code(), Some(3), "{second:?}");
+    assert_eq!(waiting.wait().unwrap().code(), Some(3));
+    assert!(start.elapsed() < Duration::from_secs(10));
+    let state = desktop.state.lock().unwrap();
+    assert!(!state.events.contains(&Event::Captured));
 }

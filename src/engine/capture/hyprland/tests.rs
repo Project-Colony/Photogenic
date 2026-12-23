@@ -1,4 +1,5 @@
 use super::*;
+use crate::engine::geometry::Frame;
 use crate::preferences::tests::Folder;
 use image::RgbaImage;
 use serde_json::json;
@@ -49,13 +50,18 @@ fn shot(name: &str, x: i32) -> Shot {
         x,
         y: 0,
         width: 2560,
+        height: 1440,
     }
+}
+
+fn frames(windows: &[Shown]) -> Vec<Frame> {
+    windows.iter().map(|window| window.frame).collect()
 }
 
 /// The left edge of each window on the first screen, from the highest.
 fn lefts(desktop: &Desktop) -> Vec<u32> {
     let (windows, _) = desktop.windows_on(&shot("DP-1", 0));
-    windows.iter().map(|frame| frame.x).collect()
+    windows.iter().map(|window| window.frame.x).collect()
 }
 
 #[test]
@@ -75,8 +81,15 @@ fn only_the_windows_that_can_be_seen_are_there_the_highest_first() {
         ],
     );
     assert_eq!(lefts(&desktop), [90, 20, 10, 30]);
-    let (_, active) = desktop.windows_on(&shot("DP-1", 0));
-    assert_eq!(active, Some(Frame::new(20, 0, 100, 100)));
+    let (windows, active) = desktop.windows_on(&shot("DP-1", 0));
+    assert_eq!(active, Some(1));
+    let kitty = Shown {
+        frame: Frame::new(20, 0, 100, 100),
+        program: "kitty".to_string(),
+        address: "0x55aa".to_string(),
+        identifier: "18000001".to_string(),
+    };
+    assert_eq!(windows[1], kitty);
 }
 
 #[test]
@@ -92,7 +105,10 @@ fn a_full_screen_window_hides_the_others() {
             json!({"allowedOverFullscreen": true, "floating": true}),
         ),
     ];
-    assert_eq!(lefts(&desktop("", windows.clone())), [30, 0]);
+    let game = desktop("", windows.clone());
+    assert_eq!(lefts(&game), [30, 0]);
+    assert!(game.has_full_screen(&shot("DP-1", 0)));
+    assert!(!game.has_full_screen(&shot("DP-2", 2560)));
 
     let mut with_special = windows;
     with_special.push(window(40, "special:notes", json!({})));
@@ -117,10 +133,10 @@ fn each_screen_has_its_windows_and_one_can_be_on_both() {
     assert_eq!(lefts(&desktop), [2500, 10]);
     let (windows, active) = desktop.windows_on(&shot("DP-2", 2560));
     assert_eq!(
-        windows,
+        frames(&windows),
         [Frame::new(0, 0, 40, 100), Frame::new(10, 0, 100, 100)]
     );
-    assert_eq!(active, Some(Frame::new(10, 0, 100, 100)));
+    assert_eq!(active, Some(1));
     assert_eq!(desktop.windows_on(&shot("DP-3", 0)).0.len(), 2);
 }
 
@@ -165,4 +181,31 @@ fn the_socket_is_asked_for_the_screens_then_the_windows() {
     assert!(start.elapsed() < LIMIT * 3, "a silent Hyprland is given up");
     server.join().unwrap();
     assert!(ask(&folder.0.join("missing")).is_err());
+}
+
+/// The answers of Hyprland 0.57.2, and what an older one says to a question it
+/// does not know.
+#[test]
+fn an_option_or_a_rule_is_on_only_when_hyprland_says_so() {
+    for (answer, is_on) in [
+        (
+            r#"{"option": "ecosystem:enforce_permissions", "bool": true, "set": true }"#,
+            true,
+        ),
+        (
+            r#"{"option": "ecosystem:enforce_permissions", "bool": false, "set": true }"#,
+            false,
+        ),
+        (
+            r#"{"option": "ecosystem:enforce_permissions", "int": 1, "set": true }"#,
+            true,
+        ),
+        (r#"{"no_screen_share": true}"#, true),
+        (r#"{"no_screen_share": false}"#, false),
+        ("no such option", false),
+        ("window not found", false),
+        ("", false),
+    ] {
+        assert_eq!(says_yes(answer), is_on, "{answer}");
+    }
 }

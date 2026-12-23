@@ -13,38 +13,48 @@ mod pictures;
 pub mod tests;
 
 use crate::capture_lock::CaptureLock;
+use crate::cli::Request;
 use crate::engine::background;
-use crate::engine::capture::{self, Capture, CaptureError};
-use crate::engine::clipboard::{self, PasteError};
+use crate::engine::capture::{self, CaptureError};
+use crate::engine::clipboard::{self, CopyError, PasteError};
 use crate::engine::document::Document;
 use crate::engine::document::object::{Colour, Ink, Thickness};
 use crate::engine::editor::Tool;
 use crate::engine::finish::Finished;
+use crate::engine::last_frame;
 use crate::engine::open::{self, OpenError};
+use crate::engine::span::{Origin, Taken};
 use crate::i18n::{self, t, t_with};
+use crate::layer::Seen;
 use crate::preferences::{self, Captures, Language, Prefs};
+use crate::report::Outcome;
 use crate::screens::places::Places;
 use crate::shortcuts::{self, Desktop};
-use crate::trouble;
 use crate::ui::look::Look;
 use crate::ui::motion::Glide;
 use crate::ui::viewfinder::Pointed;
-use crate::{Start, screens};
+use crate::veil::Veil;
+use crate::{Start, screens, trace, trouble};
 use choosing::Choosing;
 use colony_ui::preferences::Change;
 use colony_ui::theme::{active_palette, effective_accent};
 use desk::{Desk, Table, Tone};
+use iced::futures::channel::mpsc::UnboundedReceiver;
+use iced::keyboard::key::Named;
+use iced::keyboard::{Key, Modifiers};
 use iced::time::{Duration, Instant};
 use iced::widget::{operation, text_editor};
 use iced::{Color, Element, Event, Point, Rectangle, Size, Subscription, Task, Theme, keyboard};
 use iced::{event, window};
 use image::RgbaImage;
 use std::collections::HashSet;
-use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// The field over the picture.
 pub const FIELD: &str = "text";
+/// The field for the size of a region.
+pub const SIZE: &str = "size";
 /// The scrolled part of Preferences.
 pub const PAGE: &str = "page";
 
@@ -77,8 +87,8 @@ pub struct App {
     /// What follows once they are done. The window shows nothing else.
     pub leaving: Option<After>,
     leaving_since: Instant,
-    /// Told by a notification once the window has closed.
-    last_words: LastWords,
+    /// What the program answers once the window has closed.
+    outcome: Outcome,
 
     pub window: Size,
     scale_factor: f32,
@@ -107,11 +117,34 @@ pub struct App {
     /// Held until something is chosen, so that a second press on the capture
     /// key does not capture this window.
     lock: Option<CaptureLock>,
-    /// `--copy`: the region is copied and saved at once.
-    is_quick: bool,
+    /// The capture that this window was opened for.
+    request: Option<Request>,
+    /// Where the picture on the table comes from.
+    origin: Origin,
+    /// Where the frame of the last capture is kept. `None` in the tests.
+    pub last_frame: Option<PathBuf>,
+    /// There is one, so R has something to do.
+    pub has_last_frame: bool,
+    /// The frozen screens around the window, and over it until it is there.
+    veil: Option<Veil>,
+    /// The keys that are held, for what happens outside of the window.
+    modifiers: Modifiers,
+    has_drawn: bool,
+    /// The file that was saved, and what was on the picture then.
+    saved: Option<(Arc<Document>, PathBuf)>,
 }
 
-pub type LastWords = Arc<Mutex<Option<String>>>;
+/// What the window gets from the program that opens it.
+#[derive(Default)]
+pub struct Session {
+    pub request: Option<Request>,
+    pub lock: Option<CaptureLock>,
+    pub outcome: Outcome,
+    pub veil: Option<(Veil, UnboundedReceiver<Seen>)>,
+    /// The size of the screen, when the window has to lie over it without
+    /// asking for all of it: a game would lose it.
+    pub over: Option<Size>,
+}
 
 pub struct Opening {
     /// Two pictures can be on their way: only the last one asked for counts.
@@ -213,6 +246,8 @@ pub enum Way {
     /// Copied and saved, as Preferences say.
     Done,
     Copy,
+    /// The picture is saved, then its file is copied.
+    CopyFile,
     Save,
     SaveAs(PathBuf),
 }
@@ -223,8 +258,12 @@ pub enum Message {
     Act(keys::Action),
     Key(keys::Press),
     /// A key was released: H no longer hides, and a run of arrows has ended.
-    KeyUp,
+    /// `None` when the window has lost the keyboard: they all are.
+    KeyUp(Option<keyboard::Key>),
+    Modifiers(Modifiers),
     Pointed(Pointed),
+    /// Something happened on one of the other screens.
+    Seen(Seen),
     Colour(Colour),
     Thickness(Thickness),
     /// The wheel over the colours.
@@ -232,6 +271,12 @@ pub enum Message {
     Sheet(Sheet),
     CloseSheet,
     Typed(text_editor::Action),
+    /// Opens the field for the size of a region.
+    OpenSize,
+    TypeSize(String),
+    AcceptSize,
+    /// Escape, in a field that keeps this key for itself.
+    LeaveField,
 
     Finish(Way, After),
     Finished(Arc<Document>, Option<Finished>),
@@ -243,6 +288,15 @@ pub enum Message {
     Opened(usize, Option<Result<Arc<RgbaImage>, OpenError>>),
     Pasted(usize, Option<Result<Arc<RgbaImage>, PasteError>>),
     Photos(Option<Vec<photos::Photo>>, bool),
+    /// The picture of a window alone, and whether it stays transparent.
+    Alone(
+        Option<Result<Arc<RgbaImage>, CaptureError>>,
+        Origin,
+        f32,
+        bool,
+    ),
+    /// Something without a picture was copied, or not.
+    Copied(Option<Result<(), CopyError>>, String),
 
     TogglePreferences,
     /// Opens Preferences on the capture keys.
@@ -269,11 +323,7 @@ pub enum Message {
 impl App {
     /// The state at launch, with the saved preferences in effect before the
     /// first frame is drawn.
-    pub fn boot(
-        start: Start,
-        lock: Option<CaptureLock>,
-        last_words: LastWords,
-    ) -> (Self, Task<Message>) {
+    pub fn boot(start: Start, session: Session) -> (Self, Task<Message>) {
         let prefs_path = preferences::file_path();
         let loaded = prefs_path
             .as_deref()
@@ -287,19 +337,26 @@ impl App {
 
         let mut app = Self::new(prefs);
         app.prefs_path = prefs_path;
-        app.lock = lock;
-        app.last_words = last_words;
+        app.last_frame = last_frame::file_path();
+        app.request = session.request;
+        app.lock = session.lock;
+        app.outcome = session.outcome;
+        let (veil, seen) = session.veil.unzip();
+        app.veil = veil;
+        let seen = seen.map_or_else(Task::none, |seen| Task::run(seen, Message::Seen));
         let notice = error.map_or_else(Task::none, |error| {
             tracing::warn!("cannot read the preferences: {error}");
             app.warn(t("preferences_load_failed").to_string())
         });
         let begun = app.begin(start);
+        app.is_full &= session.over.is_none();
         if matches!(app.stage, Stage::Home { .. }) {
             app.cannot_capture = capture::why_not();
         }
         let photos = app.load_photos(false);
         let settled = app.settle(true);
-        (app, Task::batch([notice, begun, photos, settled]))
+        trace::mark("the window is asked for");
+        (app, Task::batch([notice, begun, photos, settled, seen]))
     }
 
     pub fn new(prefs: Prefs) -> Self {
@@ -319,7 +376,7 @@ impl App {
             finishing: 0,
             leaving: None,
             leaving_since: now,
-            last_words: LastWords::default(),
+            outcome: Outcome::default(),
             window,
             scale_factor: 1.0,
             is_full: false,
@@ -343,7 +400,14 @@ impl App {
             has_copied_lines: false,
             saved_tool,
             lock: None,
-            is_quick: false,
+            request: None,
+            origin: Origin::default(),
+            last_frame: None,
+            has_last_frame: false,
+            veil: None,
+            modifiers: Modifiers::empty(),
+            has_drawn: false,
+            saved: None,
         }
     }
 
@@ -358,81 +422,36 @@ impl App {
                     move |answer| Message::Opened(number, answer),
                 )
             }
-            // A capture that failed opens an ordinary window.
-            Start::Region { capture, is_quick } => {
-                self.is_full = capture.is_ok();
-                self.is_quick = is_quick && self.is_full;
-                self.freeze(capture)
-            }
-            Start::Window(capture) => {
-                self.is_full = capture.is_ok();
-                self.take_window(capture)
-            }
-            Start::Screen(capture) => {
-                self.is_full = capture.is_ok();
-                match capture {
-                    Ok(capture) => {
-                        let screen = &capture.screens[0];
-                        self.scale_factor = screen.scale;
-                        let document = Document::new(screen.picture.clone(), screen.scale);
-                        self.show(document);
-                    }
-                    Err(problem) => self.fail_to_capture(&problem),
-                }
+            // This one opens an ordinary window.
+            Start::Failed(problem) => {
+                tracing::warn!("no capture: {problem:?}");
+                self.lock = None;
+                self.stage = Stage::Home {
+                    problem: Some(problem.message()),
+                };
                 Task::none()
             }
-        }
-    }
-
-    fn freeze(&mut self, capture: Result<Capture, CaptureError>) -> Task<Message> {
-        match capture {
-            Ok(capture) => {
+            Start::Choice(capture, why) => {
+                self.is_full = true;
+                self.has_last_frame = self.last_frame.as_deref().is_some_and(Path::is_file);
                 // The window is not there yet: the screen knows its scale.
                 self.scale_factor = capture.screens[0].scale;
                 let choosing = Choosing::new(capture, self.window, self.scale_factor);
                 self.stage = Stage::Choosing(Box::new(choosing));
+                why.map_or_else(Task::none, |why| self.warn(why))
             }
-            Err(problem) => self.fail_to_capture(&problem),
-        }
-        Task::none()
-    }
-
-    fn take_window(&mut self, capture: Result<Capture, CaptureError>) -> Task<Message> {
-        let active = capture
-            .as_ref()
-            .ok()
-            .and_then(|capture| capture.screens[0].active_window);
-        match (capture, active) {
-            (Ok(capture), Some(window)) => {
-                let screen = &capture.screens[0];
-                self.scale_factor = screen.scale;
-                let document = Document::new(screen.picture.clone(), screen.scale);
-                self.show(document.cropped_to(window));
+            Start::Taken(taken) => {
+                self.is_full = true;
+                self.scale_factor = taken.document.scale();
+                self.show_taken(*taken);
                 Task::none()
             }
-            (capture, _) => {
-                let knows_windows = capture.as_ref().is_ok_and(|capture| capture.knows_windows);
-                let has_failed = capture.is_err();
-                let frozen = self.freeze(capture);
-                if has_failed {
-                    return frozen;
-                }
-                let why = if knows_windows {
-                    "choice_no_window"
-                } else {
-                    "choice_unknown_windows"
-                };
-                Task::batch([frozen, self.warn(t(why).to_string())])
-            }
         }
     }
 
-    fn fail_to_capture(&mut self, problem: &CaptureError) {
-        tracing::warn!("no capture: {problem:?}");
-        self.lock = None;
-        self.stage = Stage::Home {
-            problem: Some(problem.message()),
-        };
+    fn show_taken(&mut self, taken: Taken) {
+        self.show(taken.document);
+        self.origin = taken.origin;
     }
 
     /// Puts `document` on the table.
@@ -446,6 +465,8 @@ impl App {
         self.stage = Stage::Editing(Box::new(desk));
         // Nothing left to choose: the capture keys work again.
         self.lock = None;
+        self.origin = Origin::default();
+        self.saved = None;
         (self.cross, self.sheet) = (None, None);
         self.motion.flight.jump(0.0);
     }
@@ -453,10 +474,14 @@ impl App {
     pub fn update(&mut self, message: Message) -> Task<Message> {
         if let Message::Frame(now) = message {
             self.now = self.now.max(now);
+            self.uncover();
             return Task::none();
         }
         self.now = self.now.max(Instant::now());
-        let follows_hand = matches!(message, Message::Pointed(_) | Message::Resized(_));
+        let follows_hand = matches!(
+            message,
+            Message::Pointed(_) | Message::Seen(_) | Message::Resized(_)
+        );
         let done = self.receive(message);
         let settled = self.settle(follows_hand);
         Task::batch([done, settled])
@@ -466,6 +491,13 @@ impl App {
         match message {
             Message::Act(action) => return self.act(action),
             Message::Key(press) => {
+                if let Some(digit) = keys::typed_digit(&press)
+                    && self.sheet.is_none()
+                    && let Stage::Choosing(choosing) = &mut self.stage
+                {
+                    choosing.open_field(Some(&digit.to_string()));
+                    return self.focus_size();
+                }
                 let is_typing = self
                     .desk()
                     .is_some_and(|desk| desk.editor.typing().is_some());
@@ -474,10 +506,18 @@ impl App {
                     return self.act(action);
                 }
             }
-            Message::KeyUp => {
+            Message::KeyUp(key) => {
                 self.is_bare = false;
                 self.steps = 0;
+                let is_space = key.is_none_or(|key| key == Key::Named(Named::Space));
+                if let Stage::Choosing(choosing) = &mut self.stage
+                    && is_space
+                {
+                    choosing.put_down();
+                }
             }
+            Message::Modifiers(modifiers) => self.modifiers = modifiers,
+            Message::Seen(seen) => return self.see(seen),
             Message::Pointed(pointed) => return self.point(pointed),
             Message::Colour(colour) => {
                 self.prefs.ink.colour = colour;
@@ -501,6 +541,28 @@ impl App {
             Message::Typed(action) => {
                 if let Some(desk) = self.desk_mut() {
                     desk.type_in(action);
+                }
+            }
+
+            Message::OpenSize => {
+                if let Stage::Choosing(choosing) = &mut self.stage {
+                    choosing.open_field(None);
+                    return self.focus_size();
+                }
+            }
+            Message::TypeSize(text) => {
+                if let Stage::Choosing(choosing) = &mut self.stage {
+                    choosing.type_size(&text);
+                }
+            }
+            Message::AcceptSize => {
+                if let Stage::Choosing(choosing) = &mut self.stage {
+                    choosing.accept_field();
+                }
+            }
+            Message::LeaveField => {
+                if let Stage::Choosing(choosing) = &mut self.stage {
+                    choosing.field = None;
                 }
             }
 
@@ -546,6 +608,17 @@ impl App {
                         self.motion.landing.go(1.0, self.now);
                     }
                 }
+            }
+
+            Message::Alone(answer, origin, scale, is_transparent) => {
+                return self.show_alone(answer, origin, scale, is_transparent);
+            }
+            Message::Copied(answer, said) => {
+                let failed = || Err(CopyError::Failed("no answer".to_string()));
+                return match answer.unwrap_or_else(failed) {
+                    Ok(()) => self.say(said),
+                    Err(problem) => self.warn(problem.message()),
+                };
             }
 
             Message::TogglePreferences => {
@@ -631,6 +704,25 @@ impl App {
         }
     }
 
+    fn focus_size(&self) -> Task<Message> {
+        Task::batch([operation::focus(SIZE), operation::move_cursor_to_end(SIZE)])
+    }
+
+    /// The window has drawn itself: what stood for it goes.
+    fn uncover(&mut self) {
+        if !self.has_drawn {
+            self.has_drawn = true;
+            trace::mark("the window has drawn itself");
+        }
+        let is_held = matches!(&self.stage, Stage::Choosing(choosing) if choosing.is_held());
+        if let Some(veil) = &mut self.veil {
+            veil.uncover(self.now, is_held);
+            if !veil.is_over_the_window() && !matches!(self.stage, Stage::Choosing(_)) {
+                self.veil = None;
+            }
+        }
+    }
+
     pub fn desk(&self) -> Option<&Desk> {
         match &self.stage {
             Stage::Editing(desk) => Some(desk),
@@ -688,6 +780,10 @@ impl App {
             Stage::Home { .. } => false,
             Stage::Choosing(choosing) => {
                 choosing.refresh();
+                choosing.refresh_loupe(&look, self.scale_factor);
+                if let Some(veil) = &mut self.veil {
+                    veil.follow(choosing);
+                }
                 false
             }
             Stage::Editing(desk) => desk.refresh(),
@@ -737,15 +833,14 @@ impl App {
         match &self.stage {
             Stage::Home { .. } => (places.inside, false),
             Stage::Choosing(choosing) => {
-                let lit = choosing.table.view.frame_to_window(choosing.frame());
+                let lit = choosing.lit();
                 let is_everything = window.shrink(1.0).is_within(&lit);
                 let corners = if is_everything {
                     places.inside
                 } else {
-                    // Whole, even along the edge of the screen.
-                    lit.intersection(&window.shrink(2.0)).unwrap_or(lit)
+                    clear_of_the_edge(lit, self.window)
                 };
-                (corners, choosing.is_dragging())
+                (corners, choosing.is_drawing())
             }
             Stage::Editing(desk) => {
                 let document = desk.editor.document();
@@ -943,6 +1038,11 @@ impl App {
 
     pub fn is_moving(&self) -> bool {
         let motion = &self.motion;
+        // What stands for the window leaves with the time.
+        let is_covered = self.veil.as_ref().is_some_and(Veil::is_over_the_window);
+        if is_covered || !self.has_drawn {
+            return true;
+        }
         self.opening.is_some() && colony_ui::effects_enabled()
             || motion.corners.is_moving(self.now)
             || [
@@ -1001,6 +1101,25 @@ impl Inks {
     }
 }
 
+/// Corners along the edge of the window would be cut: they move a little
+/// inside. A region that goes on over another screen has its other corners
+/// there, so these stay where they are, out of sight.
+fn clear_of_the_edge(area: Rectangle, window: Size) -> Rectangle {
+    let inside = |value: f32, end: f32| {
+        if (-1.0..=end + 1.0).contains(&value) {
+            value.clamp(2.0, end - 2.0)
+        } else {
+            value
+        }
+    };
+    let (left, right) = (area.x, area.x + area.width);
+    let (left, right) = (inside(left, window.width), inside(right, window.width));
+    let (top, bottom) = (area.y, area.y + area.height);
+    let (top, bottom) = (inside(top, window.height), inside(bottom, window.height));
+    let size = Size::new((right - left).max(0.0), (bottom - top).max(0.0));
+    Rectangle::new(Point::new(left, top), size)
+}
+
 /// White as long as it can be seen on something this bright.
 fn ink_on(brightness: f32) -> Color {
     if 1.05 / (brightness + 0.05) >= 2.6 {
@@ -1021,10 +1140,20 @@ fn listen(event: Event, status: event::Status, id: window::Id) -> Option<Message
             window::Event::CloseRequested => Some(Message::Act(keys::Action::Close)),
             window::Event::FileDropped(path) => Some(Message::OpenPhoto(path)),
             // The key can be released while another window has the keyboard.
-            window::Event::Unfocused => Some(Message::KeyUp),
+            window::Event::Unfocused => Some(Message::KeyUp(None)),
             _ => None,
         },
-        Event::Keyboard(keyboard::Event::KeyReleased { .. }) => Some(Message::KeyUp),
+        Event::Keyboard(keyboard::Event::KeyReleased { key, .. }) => {
+            Some(Message::KeyUp(Some(key)))
+        }
+        Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
+            Some(Message::Modifiers(modifiers))
+        }
+        // A field of iced takes it to let go of the keyboard.
+        Event::Keyboard(keyboard::Event::KeyPressed {
+            key: Key::Named(Named::Escape),
+            ..
+        }) if status == event::Status::Captured => Some(Message::LeaveField),
         Event::Keyboard(event) if status == event::Status::Ignored => {
             keys::Press::read(&event).map(Message::Key)
         }

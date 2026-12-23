@@ -9,6 +9,9 @@ mod wayland;
 
 use super::geometry::Frame;
 use crate::i18n::t;
+#[cfg(target_os = "linux")]
+use crate::trace;
+use iced::Rectangle;
 use image::RgbaImage;
 use std::sync::Arc;
 
@@ -20,13 +23,30 @@ pub struct Screen {
     pub picture: Arc<RgbaImage>,
     /// Physical pixels in one point.
     pub scale: f32,
+    /// Where it is on the desktop, in points.
+    pub place: Rectangle,
     /// The visible windows, from the highest to the lowest.
-    pub windows: Vec<Frame>,
-    /// The window that has the keyboard, when it is on this screen.
-    pub active_window: Option<Frame>,
+    pub windows: Vec<Window>,
+    /// The one of `windows` that has the keyboard, when it is on this screen.
+    pub active: Option<usize>,
+    /// A window has the whole screen, a game for one.
+    pub is_taken: bool,
 }
 
-/// What a desktop answered about its windows.
+/// A window that a screen shows.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Window {
+    /// The part of the picture of the screen where it is.
+    pub frame: Frame,
+    /// The name its program gives itself, "firefox". Its title is never read:
+    /// it can hold anything.
+    pub program: String,
+    /// How the desktop calls it, to ask for its picture alone.
+    pub address: String,
+    pub identifier: String,
+}
+
+/// What was on every screen.
 #[derive(Debug, Clone, Default)]
 pub struct Capture {
     /// The one that has the keyboard comes first.
@@ -49,6 +69,16 @@ pub enum CaptureError {
     TimedOut,
     /// The desktop refused, with its reason.
     Refused(String),
+    /// No window has the keyboard on the screen in use.
+    NoActiveWindow,
+    /// The desktop does not say where its windows are.
+    UnknownWindows,
+    /// The window asks not to be captured (`no_screen_share` on Hyprland).
+    Protected,
+    /// The window was closed in the meantime.
+    WindowGone,
+    /// This desktop does not give the picture of a window alone.
+    NoWindowAlone,
 }
 
 impl CaptureError {
@@ -63,6 +93,11 @@ impl CaptureError {
                 tracing::warn!("no capture: {reason}");
                 t("capture_refused").to_string()
             }
+            Self::NoActiveWindow => t("choice_no_window").to_string(),
+            Self::UnknownWindows => t("choice_unknown_windows").to_string(),
+            Self::Protected => t("capture_protected").to_string(),
+            Self::WindowGone => t("capture_window_gone").to_string(),
+            Self::NoWindowAlone => t("capture_no_window_alone").to_string(),
         }
     }
 }
@@ -79,23 +114,29 @@ pub fn take(with_pointer: bool) -> Result<Capture, CaptureError> {
         Some(desktop) => desktop.focused_screen().map(str::to_string),
         None => focus::screen(),
     };
-    let mut shots = wayland::take(with_pointer, focused.as_deref())?;
+    trace::mark("the desktop has said where its windows are");
+    let limit = wayland::limit(desktop.is_some() && hyprland::asks_before_a_capture());
+    let mut shots = wayland::take(with_pointer, focused.as_deref(), limit)?;
     if let Some(focused) = focused {
         shots.sort_by_key(|shot| shot.name != focused);
     }
     let screens = shots
         .into_iter()
         .map(|shot| {
-            let (windows, active_window) = desktop
+            let (windows, active) = desktop
                 .as_ref()
                 .map(|desktop| desktop.windows_on(&shot))
                 .unwrap_or_default();
+            let mut screens = desktop.iter();
+            let is_taken = screens.any(|desktop| desktop.has_full_screen(&shot));
             Screen {
                 scale: shot.scale(),
+                place: shot.place(),
                 name: shot.name,
                 picture: Arc::new(shot.picture),
                 windows,
-                active_window,
+                active,
+                is_taken,
             }
         })
         .collect();
@@ -103,6 +144,17 @@ pub fn take(with_pointer: bool) -> Result<Capture, CaptureError> {
         screens,
         knows_windows: desktop.is_some(),
     })
+}
+
+/// The picture of one window without what covers it, as it is now and not when
+/// the screens were captured. What can be seen through it stays transparent.
+#[cfg(target_os = "linux")]
+pub fn window_alone(window: &Window, with_pointer: bool) -> Result<RgbaImage, CaptureError> {
+    if hyprland::is_protected(&window.address) {
+        return Err(CaptureError::Protected);
+    }
+    let limit = wayland::limit(hyprland::asks_before_a_capture());
+    wayland::window_alone(&window.identifier, with_pointer, limit)
 }
 
 /// Why no capture can work here, known without making one. `None` when there
@@ -114,6 +166,11 @@ pub fn why_not() -> Option<CaptureError> {
 
 #[cfg(not(target_os = "linux"))]
 pub fn take(_with_pointer: bool) -> Result<Capture, CaptureError> {
+    Err(CaptureError::NotOnThisSystem)
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn window_alone(_window: &Window, _with_pointer: bool) -> Result<RgbaImage, CaptureError> {
     Err(CaptureError::NotOnThisSystem)
 }
 

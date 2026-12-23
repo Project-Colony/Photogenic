@@ -18,9 +18,17 @@ use wayland_protocols::ext::data_control::v1::server::{
     ext_data_control_offer_v1::{self, ExtDataControlOfferV1},
     ext_data_control_source_v1::{self, ExtDataControlSourceV1},
 };
+use wayland_protocols::wp::viewporter::server::{
+    wp_viewport::WpViewport,
+    wp_viewporter::{self, WpViewporter},
+};
 use wayland_protocols::xdg::xdg_output::zv1::server::{
     zxdg_output_manager_v1::{self, ZxdgOutputManagerV1},
     zxdg_output_v1::ZxdgOutputV1,
+};
+use wayland_protocols_wlr::layer_shell::v1::server::{
+    zwlr_layer_shell_v1::{self, ZwlrLayerShellV1},
+    zwlr_layer_surface_v1::{self, ZwlrLayerSurfaceV1},
 };
 use wayland_protocols_wlr::screencopy::v1::server::{
     zwlr_screencopy_frame_v1::{self, Flags, ZwlrScreencopyFrameV1},
@@ -29,11 +37,14 @@ use wayland_protocols_wlr::screencopy::v1::server::{
 use wayland_server::backend::{ClientData, ClientId, ObjectId};
 use wayland_server::protocol::{
     wl_buffer::WlBuffer,
-    wl_compositor::WlCompositor,
+    wl_callback::WlCallback,
+    wl_compositor::{self, WlCompositor},
     wl_output::{self, Transform, WlOutput},
+    wl_region::WlRegion,
     wl_seat::WlSeat,
     wl_shm::{self, WlShm},
     wl_shm_pool::{self, WlShmPool},
+    wl_surface::{self, WlSurface},
 };
 use wayland_server::{
     Client, DataInit, Dispatch, Display, DisplayHandle, GlobalDispatch, ListeningSocket, New,
@@ -62,7 +73,20 @@ pub enum Clipboard {
     Test(Vec<(&'static str, Vec<u8>)>),
 }
 
+/// What the programs did to the screens, in order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Event {
+    /// A surface over everything shows a picture of this size.
+    Laid(i32, i32),
+    /// It has none any more.
+    Lifted,
+    Captured,
+}
+
 pub struct State {
+    pub events: Vec<Event>,
+    /// Those who wait for the next picture of the screen.
+    callbacks: Vec<WlCallback>,
     screens: Vec<FakeScreen>,
     pub clipboard: Clipboard,
     devices: Vec<ExtDataControlDeviceV1>,
@@ -92,11 +116,15 @@ impl FakeDesktop {
         globals.create_global::<State, ZxdgOutputManagerV1, _>(3, ());
         globals.create_global::<State, ZwlrScreencopyManagerV1, _>(3, ());
         globals.create_global::<State, ExtDataControlManagerV1, _>(1, ());
+        globals.create_global::<State, ZwlrLayerShellV1, _>(4, ());
+        globals.create_global::<State, WpViewporter, _>(1, ());
         for index in 0..screens.len() {
             globals.create_global::<State, WlOutput, _>(4, index);
         }
 
         let state = Arc::new(Mutex::new(State {
+            events: Vec::new(),
+            callbacks: Vec::new(),
             screens,
             clipboard,
             devices: Vec::new(),
@@ -110,9 +138,12 @@ impl FakeDesktop {
                         .insert_client(stream, Arc::new(Anyone))
                         .unwrap();
                 }
-                display
-                    .dispatch_clients(&mut *shared.lock().unwrap())
-                    .unwrap();
+                let mut state = shared.lock().unwrap();
+                display.dispatch_clients(&mut *state).unwrap();
+                for callback in state.callbacks.drain(..) {
+                    callback.done(0);
+                }
+                drop(state);
                 display.flush_clients().unwrap();
                 thread::sleep(Duration::from_millis(1));
             }
@@ -245,8 +276,9 @@ impl Dispatch<ZwlrScreencopyFrameV1, usize> for State {
                 .pixels()
                 .flat_map(|pixel| [pixel[2], pixel[1], pixel[0], 0])
                 .collect();
-            let memory = buffer.data::<Arc<File>>().unwrap();
-            memory.write_all_at(&pixels, 0).unwrap();
+            let memory = buffer.data::<Memory>().unwrap();
+            memory.file.write_all_at(&pixels, 0).unwrap();
+            state.events.push(Event::Captured);
             frame.flags(Flags::empty());
             frame.ready(0, 0, 0);
         }
@@ -279,8 +311,130 @@ impl Dispatch<WlShmPool, Arc<File>> for State {
         _: &DisplayHandle,
         init: &mut DataInit<'_, Self>,
     ) {
-        if let wl_shm_pool::Request::CreateBuffer { id, .. } = request {
-            init.init(id, memory.clone());
+        if let wl_shm_pool::Request::CreateBuffer {
+            id, width, height, ..
+        } = request
+        {
+            let file = memory.clone();
+            init.init(
+                id,
+                Memory {
+                    file,
+                    width,
+                    height,
+                },
+            );
+        }
+    }
+}
+
+pub struct Memory {
+    file: Arc<File>,
+    width: i32,
+    height: i32,
+}
+
+impl Dispatch<WlCompositor, ()> for State {
+    fn request(
+        _: &mut Self,
+        _: &Client,
+        _: &WlCompositor,
+        request: Request<WlCompositor>,
+        _: &(),
+        _: &DisplayHandle,
+        init: &mut DataInit<'_, Self>,
+    ) {
+        match request {
+            wl_compositor::Request::CreateSurface { id } => {
+                init.init(id, Mutex::default());
+            }
+            wl_compositor::Request::CreateRegion { id } => {
+                init.init(id, ());
+            }
+            _ => {}
+        }
+    }
+}
+
+/// What a surface shows: the screen of the size of this buffer.
+type Shown = Mutex<Option<WlBuffer>>;
+
+impl Dispatch<WlSurface, Shown> for State {
+    fn request(
+        state: &mut Self,
+        _: &Client,
+        _: &WlSurface,
+        request: Request<WlSurface>,
+        shown: &Shown,
+        _: &DisplayHandle,
+        init: &mut DataInit<'_, Self>,
+    ) {
+        match request {
+            wl_surface::Request::Attach { buffer, .. } => *shown.lock().unwrap() = buffer,
+            wl_surface::Request::Frame { callback } => {
+                state.callbacks.push(init.init(callback, ()));
+            }
+            wl_surface::Request::Commit => {
+                if let Some(buffer) = shown.lock().unwrap().take() {
+                    let memory = buffer.data::<Memory>().unwrap();
+                    state.events.push(Event::Laid(memory.width, memory.height));
+                    buffer.release();
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<ZwlrLayerShellV1, ()> for State {
+    fn request(
+        state: &mut Self,
+        _: &Client,
+        _: &ZwlrLayerShellV1,
+        request: Request<ZwlrLayerShellV1>,
+        _: &(),
+        _: &DisplayHandle,
+        init: &mut DataInit<'_, Self>,
+    ) {
+        if let zwlr_layer_shell_v1::Request::GetLayerSurface { id, output, .. } = request {
+            let index = output.map_or(0, |output| *output.data::<usize>().unwrap());
+            let (width, height) = (state.screens[index].width, state.screens[index].height);
+            let surface: ZwlrLayerSurfaceV1 = init.init(id, ());
+            // A real one waits for the first commit, which comes next.
+            surface.configure(1, width as u32, height as u32);
+        }
+    }
+}
+
+impl Dispatch<ZwlrLayerSurfaceV1, ()> for State {
+    fn request(
+        _: &mut Self,
+        _: &Client,
+        _: &ZwlrLayerSurfaceV1,
+        _: zwlr_layer_surface_v1::Request,
+        _: &(),
+        _: &DisplayHandle,
+        _: &mut DataInit<'_, Self>,
+    ) {
+    }
+
+    fn destroyed(state: &mut Self, _: ClientId, _: &ZwlrLayerSurfaceV1, _: &()) {
+        state.events.push(Event::Lifted);
+    }
+}
+
+impl Dispatch<WpViewporter, ()> for State {
+    fn request(
+        _: &mut Self,
+        _: &Client,
+        _: &WpViewporter,
+        request: Request<WpViewporter>,
+        _: &(),
+        _: &DisplayHandle,
+        init: &mut DataInit<'_, Self>,
+    ) {
+        if let wp_viewporter::Request::GetViewport { id, .. } = request {
+            init.init(id, ());
         }
     }
 }
@@ -460,12 +614,16 @@ bind_only!(
     WlSeat,
     ZxdgOutputManagerV1,
     ZwlrScreencopyManagerV1,
-    ExtDataControlManagerV1
+    ExtDataControlManagerV1,
+    ZwlrLayerShellV1,
+    WpViewporter
 );
 ignore_requests!(
-    WlCompositor: (),
     WlSeat: (),
     WlOutput: usize,
-    WlBuffer: Arc<File>,
+    WlRegion: (),
+    WlCallback: (),
+    WpViewport: (),
+    WlBuffer: Memory,
     ZxdgOutputV1: ()
 );

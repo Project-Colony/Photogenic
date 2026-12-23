@@ -8,6 +8,7 @@
 //! In [`paint`], what the masks hide is overwritten before anything else, and
 //! only then are the objects laid on the picture, in their order.
 
+pub mod aim;
 pub mod card;
 mod mosaic;
 mod paint;

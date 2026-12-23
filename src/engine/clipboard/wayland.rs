@@ -5,18 +5,25 @@
 //! gets the picture through a pipe, offers it, says so, and ends when
 //! something else is copied. It must not stay in memory for any other reason,
 //! and a terminal that closes must not take it away.
+//!
+//! It also shows the notification of a capture without a window: a button of
+//! the notification needs a program that answers it, and this one is there.
 
-use super::{CopyError, PasteError};
+use super::{Announcement, Copy, CopyError, PasteError};
 use crate::engine::open;
+use crate::{i18n, notification, preferences};
 use image::RgbaImage;
+use serde::{Deserialize, Serialize};
+use std::fmt::Write as _;
 use std::io::{self, BufRead, BufReader, Read, Write};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::CommandExt;
-use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::path::{Path, PathBuf};
+use std::process::{ChildStdin, Command, Stdio};
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
-use wl_clipboard_rs::copy::{self, MimeType, Options, Source};
+use wl_clipboard_rs::copy::{self, MimeSource, MimeType, Options, Source};
 use wl_clipboard_rs::paste::{self, ClipboardType, Seat};
 
 /// The argument that makes Photogenic the process that keeps a copy.
@@ -25,18 +32,73 @@ pub const KEEPER: &str = "keep-copy";
 const LIMIT: Duration = Duration::from_secs(5);
 const PNG: &str = "image/png";
 const FILES: &str = "text/uri-list";
+/// What GNOME, and the file managers that follow it, read before the list.
+const GNOME_FILES: &str = "x-special/gnome-copied-files";
+const TEXT: &str = "text/plain;charset=utf-8";
 /// What the keeper answers. Anything else is an error message.
 const OFFERED: &str = "offered";
 const NOT_HERE: &str = "not on this desktop";
-/// The last bytes of every PNG.
-const END: &[u8] = b"IEND\xae\x42\x60\x82";
+/// How long a notification can still be answered once something else has been
+/// copied.
+const LAST_ANSWER: Duration = Duration::from_secs(30);
 
-/// Copies a picture given as PNG. It stays available once this program has
-/// ended. `Ok` means that the desktop shows it as the current copy.
+/// What is offered, and in which order the keeper reads it: the first line of
+/// its input is this list, with the length of each part.
+#[derive(Serialize, Deserialize)]
+struct Offer(Vec<(String, usize)>);
+
+/// A copy that a keeper offers.
+pub struct Kept(ChildStdin);
+
+impl Kept {
+    /// Has the keeper show a notification. Without this, dropping the copy
+    /// closes the pipe and the keeper has nothing to say.
+    pub fn announce(mut self, announcement: &Announcement) {
+        let said = serde_json::to_vec(announcement)
+            .map_err(io::Error::from)
+            .and_then(|line| self.0.write_all(&line));
+        if let Err(error) = said {
+            tracing::warn!("no notification: {error}");
+        }
+    }
+}
+
+fn parts<'a>(what: &Copy<'a>) -> Vec<(&'static str, std::borrow::Cow<'a, [u8]>)> {
+    match what {
+        Copy::Picture(png) => vec![(PNG, (*png).into())],
+        Copy::Text(text) => vec![(TEXT, text.as_bytes().into())],
+        Copy::File { path, png } => {
+            let address = address(path);
+            vec![
+                // First: it also answers for the older names of a text.
+                (TEXT, path.as_os_str().as_bytes().to_vec().into()),
+                (FILES, format!("{address}\r\n").into_bytes().into()),
+                (GNOME_FILES, format!("copy\n{address}").into_bytes().into()),
+                (PNG, (*png).into()),
+            ]
+        }
+    }
+}
+
+/// The path as an address: "file:///home/ada/a%20b.png".
+fn address(path: &Path) -> String {
+    let mut address = String::from("file://");
+    for byte in path.as_os_str().as_bytes() {
+        if byte.is_ascii_alphanumeric() || b"/-._~".contains(byte) {
+            address.push(char::from(*byte));
+        } else {
+            let _ = write!(address, "%{byte:02X}");
+        }
+    }
+    address
+}
+
+/// Copies something that stays available once this program has ended. `Ok`
+/// means that the desktop shows it as the current copy.
 ///
 /// After an error by time, the keeper cannot turn up later with an old copy:
 /// it ends when it finds nobody to answer to.
-pub fn copy(png: &[u8]) -> Result<(), CopyError> {
+pub fn copy(what: &Copy) -> Result<Kept, CopyError> {
     let failed = |error: io::Error| CopyError::Failed(error.to_string());
     // Not the name of the file: an update can have replaced it.
     let mut keeper = Command::new("/proc/self/exe")
@@ -57,18 +119,28 @@ pub fn copy(png: &[u8]) -> Result<(), CopyError> {
         return Err(CopyError::Failed("no pipe".to_string()));
     };
 
-    let png = png.to_vec();
+    let parts = parts(what);
+    let list = parts
+        .iter()
+        .map(|(name, part)| (name.to_string(), part.len()));
+    let mut sent =
+        serde_json::to_vec(&Offer(list.collect())).map_err(|error| failed(error.into()))?;
+    sent.push(b'\n');
+    for (_, part) in &parts {
+        sent.extend_from_slice(part);
+    }
+
     let id = keeper.id();
     let (sender, receiver) = mpsc::channel();
     // This thread lives as long as the keeper, to read its exit status: an
     // ended process stays in the list of the system until then.
     thread::spawn(move || {
-        let sent = input.write_all(&png);
-        drop((input, png));
+        let written = input.write_all(&sent);
+        drop(sent);
         let mut answer = String::new();
-        let read = sent.and_then(|()| BufReader::new(output).read_line(&mut answer));
-        let answer = read.map(|_| answer.trim().to_string());
-        let is_kept = matches!(&answer, Ok(answer) if answer == OFFERED);
+        let read = written.and_then(|()| BufReader::new(output).read_line(&mut answer));
+        let answer = read.map(|_| (answer.trim().to_string(), input));
+        let is_kept = matches!(&answer, Ok((answer, _)) if answer == OFFERED);
         if sender.send(answer).is_err() || !is_kept {
             // Nobody waits any more, or there is nothing to keep.
             let _ = keeper.kill();
@@ -76,14 +148,14 @@ pub fn copy(png: &[u8]) -> Result<(), CopyError> {
         let _ = keeper.wait();
     });
 
-    let answer = receiver
+    let (answer, input) = receiver
         .recv_timeout(LIMIT)
         .map_err(|_| CopyError::TimedOut)?
         .map_err(failed)?;
     match answer.as_str() {
         OFFERED => {
             tracing::info!("process {id} keeps the copy");
-            verify()
+            verify(parts[0].0).map(|()| Kept(input))
         }
         NOT_HERE => Err(CopyError::NotOnThisDesktop),
         "" => Err(CopyError::Failed("no answer".to_string())),
@@ -94,7 +166,7 @@ pub fn copy(png: &[u8]) -> Result<(), CopyError> {
 /// Wayland never says that a copy was accepted. The proof is to ask what is
 /// offered, as a program that pastes would. Several times: the keeper answers
 /// just before it hands its offer over.
-fn verify() -> Result<(), CopyError> {
+fn verify(expected: &str) -> Result<(), CopyError> {
     const TRIES: u32 = 12;
     const PAUSE: Duration = Duration::from_millis(40);
     let mut last = CopyError::TimedOut;
@@ -103,7 +175,7 @@ fn verify() -> Result<(), CopyError> {
             within_limit(|| paste::get_mime_types(ClipboardType::Regular, Seat::Unspecified))
                 .ok_or(CopyError::TimedOut)?;
         last = match types {
-            Ok(types) if types.contains(PNG) => return Ok(()),
+            Ok(types) if types.contains(expected) => return Ok(()),
             Ok(_) => CopyError::Failed("replaced at once".to_string()),
             Err(error) => CopyError::Failed(error.to_string()),
         };
@@ -112,21 +184,28 @@ fn verify() -> Result<(), CopyError> {
     Err(last)
 }
 
-/// The other side of [`copy`]: reads the picture from `input`, offers it,
-/// answers on `output`, and returns when something else is copied.
-pub fn keep(mut input: impl Read, mut output: impl Write) -> io::Result<()> {
-    let mut png = Vec::new();
-    input.read_to_end(&mut png)?;
-    // Whoever sends it can end in the middle, and the pipe does not say so.
-    if !png.ends_with(END) {
-        writeln!(output, "cut on the way")?;
-        return Err(io::ErrorKind::UnexpectedEof.into());
-    }
+/// The other side of [`copy`]: reads what to offer from `input`, offers it,
+/// answers on `output`, shows the notification that can follow on `input`, and
+/// returns when something else is copied.
+pub fn keep(input: impl Read + Send + 'static, mut output: impl Write) -> io::Result<()> {
+    let mut input = BufReader::new(input);
+    let sources = match sources(&mut input) {
+        Ok(sources) => sources,
+        Err(error) => {
+            writeln!(output, "cut on the way")?;
+            return Err(error);
+        }
+    };
 
+    let picture = sources.iter().find(|(name, _)| name == PNG);
+    let png = picture.map_or_else(Vec::new, |(_, png)| png.clone());
+    let sources = sources.into_iter().map(|(name, part)| MimeSource {
+        source: Source::Bytes(part.into()),
+        mime_type: MimeType::Specific(name),
+    });
     let mut options = Options::new();
     options.foreground(true);
-    let source = Source::Bytes(png.into());
-    let copy = match options.prepare_copy(source, MimeType::Specific(PNG.to_string())) {
+    let copy = match options.prepare_copy_multi(sources.collect()) {
         Ok(copy) => copy,
         Err(error) => {
             let answer = match &error {
@@ -142,7 +221,45 @@ pub fn keep(mut input: impl Read, mut output: impl Write) -> io::Result<()> {
     writeln!(output, "{OFFERED}")?;
     output.flush()?;
     drop(output);
-    copy.serve().map_err(io::Error::other)
+
+    let (sender, answered) = mpsc::channel::<()>();
+    thread::spawn(move || {
+        // Dropped at the end of this thread, whatever happens in it.
+        let _sender = sender;
+        let mut line = Vec::new();
+        if input.read_to_end(&mut line).is_ok()
+            && let Ok(announcement) = serde_json::from_slice::<Announcement>(&line)
+        {
+            // The words of the buttons are the only ones of this process.
+            let preferences =
+                preferences::file_path().and_then(|path| preferences::load(&path).ok());
+            if let Some(preferences) = preferences {
+                i18n::set_locale(preferences.language.locale());
+            }
+            notification::show_with_buttons(&announcement, &png);
+        }
+    });
+    let served = copy.serve().map_err(io::Error::other);
+    // A notification on the screen with buttons that do nothing would lie.
+    let _ = answered.recv_timeout(LAST_ANSWER);
+    served
+}
+
+/// Reads exactly what was announced: whoever sends it can end in the middle,
+/// and a pipe does not say so.
+fn sources(input: &mut impl BufRead) -> io::Result<Vec<(String, Vec<u8>)>> {
+    let mut list = Vec::new();
+    input.read_until(b'\n', &mut list)?;
+    let Offer(parts) = serde_json::from_slice(&list)?;
+    let read = |(name, length): (String, usize)| {
+        let mut part = Vec::new();
+        input.by_ref().take(length as u64).read_to_end(&mut part)?;
+        if part.len() < length {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        Ok((name, part))
+    };
+    parts.into_iter().map(read).collect()
 }
 
 /// The copied picture, or the copied file when it is one.
@@ -269,19 +386,41 @@ mod tests {
         if std::env::var_os("WAYLAND_DISPLAY").is_some() {
             return;
         }
-        let png = crate::engine::save::png(&RgbaImage::new(3, 3)).unwrap();
-        assert!(keep(&png[..], &mut answer).is_err());
+        let sent = b"[[\"image/png\",3]]\nabc";
+        assert!(keep(&sent[..], &mut answer).is_err());
         assert_eq!(answer, format!("{NOT_HERE}\n").as_bytes());
     }
 
     #[test]
     fn a_picture_cut_on_its_way_is_never_offered() {
-        let png = crate::engine::save::png(&RgbaImage::new(30, 30)).unwrap();
-        for length in [0, 12, png.len() - 1] {
+        for sent in ["", "[[\"image/png\",", "[[\"image/png\",3]]\nab"] {
             let mut answer = Vec::new();
-            assert!(keep(&png[..length], &mut answer).is_err());
+            assert!(keep(sent.as_bytes(), &mut answer).is_err());
             assert_eq!(answer, b"cut on the way\n");
         }
+    }
+
+    #[test]
+    fn a_copied_file_is_a_list_a_path_and_a_picture() {
+        let path = Path::new("/home/ada/Images/été 100%.png");
+        let file = Copy::File { path, png: b"png" };
+        let address = "file:///home/ada/Images/%C3%A9t%C3%A9%20100%25.png";
+        let written: Vec<_> = parts(&file)
+            .into_iter()
+            .map(|(name, part)| (name, String::from_utf8(part.into_owned()).unwrap()))
+            .collect();
+        assert_eq!(
+            written,
+            [
+                (TEXT, "/home/ada/Images/été 100%.png".to_string()),
+                (FILES, format!("{address}\r\n")),
+                (GNOME_FILES, format!("copy\n{address}")),
+                (PNG, "png".to_string()),
+            ]
+        );
+        assert_eq!(single_file(&written[1].1).as_deref(), Some(path));
+        // A program that prefers text must not get a path out of a picture.
+        assert_eq!(parts(&Copy::Picture(b"png")).len(), 1);
     }
 
     /// Runs [`paste_here`] on a desktop of its own, in another process: the

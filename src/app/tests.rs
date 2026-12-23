@@ -3,11 +3,16 @@
 
 use super::keys::Action;
 use super::*;
-use crate::engine::capture::Screen;
+use crate::cli::{Ending, Place, Request, USUAL_DELAY, What};
+use crate::engine::capture::{Capture, Screen, Window};
 use crate::engine::document::object::{Object, Shape};
+use crate::engine::finish::{Copied, Destination};
 use crate::engine::geometry::Frame;
+use crate::engine::span::tests::{capture as capture_of, screen};
 use crate::i18n::{Locale, set_locale};
 use crate::preferences::tests::Folder;
+use crate::quick;
+use crate::report::Ended;
 use iced::advanced::clipboard;
 use iced::advanced::graphics::text::font_system;
 use iced::advanced::renderer::{Headless, Style};
@@ -289,26 +294,37 @@ fn editing(folder: &Folder) -> Bench {
 }
 
 pub fn frozen(picture: Arc<RgbaImage>, windows: &[Frame]) -> Capture {
+    let (width, height) = picture.dimensions();
+    let windows = windows.iter().enumerate().map(|(index, frame)| Window {
+        frame: *frame,
+        program: "kitty".to_string(),
+        address: format!("0x{index}"),
+        identifier: index.to_string(),
+    });
+    let windows: Vec<_> = windows.collect();
     let screen = Screen {
         name: "DP-1".to_string(),
         picture,
         scale: 1.0,
-        windows: windows.to_vec(),
-        active_window: windows.first().copied(),
+        place: Rectangle::with_size(Size::new(width as f32, height as f32)),
+        active: (!windows.is_empty()).then_some(0),
+        windows,
+        is_taken: false,
     };
     Capture {
+        knows_windows: screen.active.is_some(),
         screens: vec![screen],
-        knows_windows: !windows.is_empty(),
     }
 }
 
 const TERMINAL: Frame = Frame::new(100, 80, 500, 300);
 
-fn choosing(folder: &Folder, is_quick: bool) -> Bench {
+fn choosing(folder: &Folder) -> Bench {
     let mut app = App::new(prefs(folder));
     app.window = Size::new(1160.0, 560.0);
-    let capture = Ok(frozen(blank(1160, 560), &[TERMINAL]));
-    drop(app.begin(Start::Region { capture, is_quick }));
+    app.last_frame = Some(folder.0.join("last-frame.json"));
+    let capture = frozen(blank(1160, 560), &[TERMINAL]);
+    drop(app.begin(Start::Choice(capture, None)));
     Bench::new(app)
 }
 
@@ -316,11 +332,11 @@ fn choosing(folder: &Folder, is_quick: bool) -> Bench {
 fn a_drag_on_the_frozen_screen_opens_that_region() {
     with_globals(|| {
         let folder = Folder::new("app-region");
-        let mut bench = choosing(&folder, false);
+        let mut bench = choosing(&folder);
         bench.drag(&[(200.0, 100.0), (300.0, 200.0), (500.0, 250.0)]);
         let desk = bench.app.desk().expect("the editor");
         let visible = desk.editor.document().visible();
-        assert_eq!(visible, Frame::new(200, 100, 300, 150));
+        assert_eq!(visible, Frame::new(200, 100, 301, 151));
         assert!(!desk.editor.document().has_unkept_work());
         bench.named(Named::Escape);
         assert!(bench.has_ended, "nothing was drawn, so nothing is asked");
@@ -335,23 +351,23 @@ fn a_click_takes_the_window_and_enter_the_screen() {
             let desk = bench.app.desk().expect("the editor");
             desk.editor.document().visible()
         };
-        let mut bench = choosing(&folder, false);
+        let mut bench = choosing(&folder);
         bench.click(300.0, 200.0);
         assert_eq!(visible(&bench), TERMINAL);
 
-        let mut bench = choosing(&folder, false);
+        let mut bench = choosing(&folder);
         bench.point_at(300.0, 200.0);
         bench.named(Named::Enter);
         assert_eq!(visible(&bench), Frame::new(0, 0, 1160, 560));
 
         // Without a mouse: Tab lights the window.
-        let mut bench = choosing(&folder, false);
+        let mut bench = choosing(&folder);
         bench.named(Named::Tab);
         bench.named(Named::Enter);
         assert_eq!(visible(&bench), TERMINAL);
 
         // Or two corners with the arrow keys.
-        let mut bench = choosing(&folder, false);
+        let mut bench = choosing(&folder);
         bench.named(Named::ArrowRight);
         bench.named(Named::Space);
         bench.hold(Modifiers::SHIFT);
@@ -361,7 +377,7 @@ fn a_click_takes_the_window_and_enter_the_screen() {
         }
         bench.hold(Modifiers::empty());
         bench.named(Named::Space);
-        assert_eq!(visible(&bench), Frame::new(581, 280, 30, 30));
+        assert_eq!(visible(&bench), Frame::new(581, 280, 31, 31));
     });
 }
 
@@ -795,10 +811,12 @@ fn a_file_that_fails_brings_the_picture_back_and_says_what_worked() {
         let error = crate::engine::finish::SaveError {
             path: folder.0.clone(),
             kind: std::io::ErrorKind::StorageFull,
+            is_taken: false,
         };
         let finished = Finished {
             copied: Some(Ok(())),
             saved: Some(Err(error)),
+            piped: None,
         };
         bench.update(Message::Finished(Arc::new(snapshot), Some(finished)));
         assert!(!bench.has_ended && bench.app.leaving.is_none());
@@ -815,7 +833,7 @@ fn a_file_that_fails_brings_the_picture_back_and_says_what_worked() {
 fn a_corner_of_a_region_moves_only_as_far_as_the_pointer() {
     with_globals(|| {
         let folder = Folder::new("app-region-corner");
-        let mut bench = choosing(&folder, false);
+        let mut bench = choosing(&folder);
         bench.drag(&[(200.0, 100.0), (300.0, 200.0), (500.0, 250.0)]);
         bench.settle();
         let shown = bench.app.motion.corners.target();
@@ -835,11 +853,15 @@ fn the_capture_keys_work_again_as_soon_as_nothing_is_left_to_choose() {
     with_globals(|| {
         let folder = Folder::new("app-lock");
         let lock = || crate::capture_lock::take_in(Some(&folder.0));
-        for start in [Start::Screen, Start::Window] {
+        for what in [What::Screen, What::Window] {
             let mut app = App::new(prefs(&folder));
             app.lock = lock();
             assert!(lock().is_none());
-            drop(app.begin(start(Ok(frozen(blank(1160, 560), &[TERMINAL])))));
+            let capture = frozen(blank(1160, 560), &[TERMINAL]);
+            let quick::Shot::Taken(taken) = quick::pick(what, false, &capture, None) else {
+                panic!("a part of the screen");
+            };
+            drop(app.begin(Start::Taken(taken)));
             assert!(app.desk().is_some());
             assert!(lock().is_some(), "the editor holds nothing");
         }
@@ -1071,5 +1093,326 @@ fn a_drag_that_starts_on_a_photo_draws_on_the_picture() {
         bench.click(1040.0, 440.0);
         let shown = bench.app.desk().unwrap().editor.document().frame();
         assert_eq!(shown, Frame::new(0, 0, 300, 180), "a click still opens it");
+    });
+}
+
+fn choosing_on(folder: &Folder, capture: Capture) -> Bench {
+    let mut app = App::new(prefs(folder));
+    app.window = Size::new(1160.0, 560.0);
+    app.last_frame = Some(folder.0.join("last-frame.json"));
+    drop(app.begin(Start::Choice(capture, None)));
+    Bench::new(app)
+}
+
+/// The part that is kept, in the pixels of its picture.
+fn kept(bench: &Bench) -> Frame {
+    let desk = bench.app.desk().expect("the editor");
+    desk.editor.document().visible()
+}
+
+fn region(bench: &Bench) -> &choosing::Choosing {
+    match &bench.app.stage {
+        Stage::Choosing(choosing) => choosing,
+        _ => panic!("the choice is over"),
+    }
+}
+
+#[test]
+fn a_size_is_typed_without_shift_on_a_french_keyboard() {
+    with_globals(|| {
+        let folder = Folder::new("app-size");
+        let mut bench = choosing(&folder);
+        bench.point_at(700.0, 300.0);
+        // 3, 0, 0, x, 2, 0, 0. The first one opens the field.
+        for (written, code) in [
+            ("\"", Code::Digit3),
+            ("à", Code::Digit0),
+            ("à", Code::Digit0),
+        ] {
+            bench.key(Key::Character(written.into()), code, Some(written));
+        }
+        bench.write("xéàà");
+        let field = region(&bench).field.clone().unwrap();
+        assert_eq!(field.text, "300x200");
+        assert!(
+            region(&bench).loupe(bench.app.window).is_none(),
+            "in the way"
+        );
+        bench.named(Named::Enter);
+        assert!(region(&bench).field.is_none());
+        bench.click(700.0, 300.0);
+        assert_eq!(kept(&bench), Frame::new(550, 200, 300, 200));
+
+        // What cannot be used is said, and Escape goes back one thing at a time.
+        let mut bench = choosing(&folder);
+        bench.key(Key::Character("9".into()), Code::Digit9, Some("9"));
+        bench.write("000x10");
+        bench.named(Named::Enter);
+        assert!(region(&bench).field.as_ref().unwrap().is_refused);
+        bench.named(Named::Escape);
+        assert!(region(&bench).field.is_none());
+        bench.update(Message::OpenSize);
+        bench.write("16:9");
+        bench.named(Named::Enter);
+        assert!(region(&bench).has_shape());
+        bench.named(Named::Escape);
+        assert!(!region(&bench).has_shape() && !bench.has_ended);
+        bench.named(Named::Escape);
+        assert!(bench.has_ended);
+    });
+}
+
+#[test]
+fn the_same_frame_is_taken_again_only_once_one_was_kept() {
+    with_globals(|| {
+        let folder = Folder::new("app-again");
+        let mut bench = choosing(&folder);
+        bench.write("r");
+        assert!(bench.app.notice.as_ref().unwrap().is_problem, "none yet");
+        bench.drag(&[(200.0, 100.0), (300.0, 200.0), (500.0, 250.0)]);
+        bench.named(Named::Escape);
+        assert!(bench.has_ended);
+        let last = folder.0.join("last-frame.json");
+        assert!(!last.exists(), "nothing was kept of this one");
+
+        let mut bench = choosing(&folder);
+        bench.drag(&[(200.0, 100.0), (300.0, 200.0), (500.0, 250.0)]);
+        // The crop can still change: the last one counts.
+        bench.settle();
+        let corner = bench.app.motion.corners.target();
+        let corner = (corner.x + corner.width, corner.y + corner.height);
+        bench.drag(&[corner, (corner.0 + 40.0, corner.1)]);
+        let wider = kept(&bench);
+        assert!(wider.width > 320);
+        bench.update(Message::Finish(Way::Save, After::Stay));
+        assert!(last.exists());
+
+        let mut bench = choosing(&folder);
+        bench.write("r");
+        assert_eq!(kept(&bench), wider);
+
+        // On a screen of another size, it would be something else.
+        let other = frozen(blank(800, 560), &[]);
+        let mut bench = choosing_on(&folder, other);
+        bench.write("r");
+        assert!(bench.app.notice.as_ref().unwrap().is_problem);
+        assert!(bench.app.desk().is_none(), "the user chooses");
+    });
+}
+
+/// The window shows the first screen. What happens on the second one comes
+/// from its sheet.
+#[test]
+fn a_region_goes_on_over_the_other_screen() {
+    with_globals(|| {
+        let folder = Folder::new("app-two");
+        let two = |scale: f32| {
+            capture_of(vec![
+                screen("DP-1", 0.0, 0.0, (1160, 560), 1.0, 40),
+                screen("DP-2", 1160.0, 0.0, (1000, 500), scale, 90),
+            ])
+        };
+        let mut bench = choosing_on(&folder, two(1.0));
+        bench.point_at(1000.0, 100.0);
+        bench.button(mouse::Button::Left, true);
+        // The button is held, so the window still hears of it out there.
+        bench.point_at(1259.0, 299.0);
+        assert_eq!(region(&bench).frame(), Frame::new(1000, 100, 260, 200));
+        let beside = region(&bench).marks(1);
+        assert_eq!(beside.stickers.len(), 1, "the loupe is over there");
+        assert!(region(&bench).loupe(bench.app.window).is_none());
+        bench.button(mouse::Button::Left, false);
+        assert_eq!(kept(&bench), Frame::new(1000, 100, 260, 200));
+        let whole = bench.app.desk().unwrap().editor.document().frame();
+        assert_eq!(whole, Frame::new(0, 0, 2160, 560));
+
+        // All of it on the other screen: only the picture of this one.
+        let mut bench = choosing_on(&folder, two(1.0));
+        for seen in [
+            Seen::Moved(1, Point::new(10.0, 20.0)),
+            Seen::Pressed,
+            Seen::Moved(1, Point::new(109.0, 69.0)),
+            Seen::Released,
+        ] {
+            bench.update(Message::Seen(seen));
+        }
+        assert_eq!(kept(&bench), Frame::new(10, 20, 100, 50));
+        assert_eq!(bench.app.origin.screens[0].0, "DP-1");
+        let report = bench.app.origin.screen_of(kept(&bench)).unwrap();
+        assert_eq!(report.0.0, "DP-2");
+
+        // Another scale: the region stops, and this is said.
+        let mut bench = choosing_on(&folder, two(1.25));
+        bench.point_at(1000.0, 100.0);
+        bench.button(mouse::Button::Left, true);
+        bench.point_at(1300.0, 200.0);
+        assert_eq!(region(&bench).frame(), Frame::new(1000, 100, 160, 101));
+        let said = bench.app.notice.as_ref().unwrap();
+        assert_eq!(said.text, t("choice_other_scale"));
+        bench.button(mouse::Button::Left, false);
+
+        // The keys go there too.
+        let mut bench = choosing_on(&folder, two(1.25));
+        bench.write("m");
+        bench.named(Named::Enter);
+        assert_eq!(kept(&bench), Frame::new(0, 0, 1000, 500));
+        assert_eq!(bench.app.desk().unwrap().editor.document().scale(), 1.25);
+    });
+}
+
+#[test]
+fn a_held_space_moves_the_region_and_the_other_button_leaves() {
+    with_globals(|| {
+        let folder = Folder::new("app-carry");
+        let mut bench = choosing(&folder);
+        bench.point_at(700.0, 420.0);
+        bench.button(mouse::Button::Left, true);
+        bench.point_at(799.0, 469.0);
+        bench.named(Named::Space);
+        bench.point_at(809.0, 474.0);
+        assert_eq!(region(&bench).frame(), Frame::new(710, 425, 100, 50));
+        bench.send(Event::Keyboard(keyboard::Event::KeyReleased {
+            key: Key::Named(Named::Space),
+            modified_key: Key::Named(Named::Space),
+            physical_key: Physical::Code(Code::Space),
+            location: Location::Standard,
+            modifiers: Modifiers::empty(),
+        }));
+        bench.point_at(819.0, 474.0);
+        assert_eq!(region(&bench).frame(), Frame::new(710, 425, 110, 50));
+
+        bench.button(mouse::Button::Right, true);
+        assert!(!region(&bench).is_drawing() && !bench.has_ended);
+        bench.button(mouse::Button::Left, false);
+        assert!(bench.app.desk().is_none(), "it was given up");
+        bench.button(mouse::Button::Right, true);
+        assert!(bench.has_ended);
+    });
+}
+
+#[test]
+fn a_later_choice_keeps_what_was_asked() {
+    with_globals(|| {
+        let folder = Folder::new("app-later");
+        let asked = Request {
+            json: true,
+            ending: Ending::Straight {
+                copy: true,
+                to: Place::Folder,
+            },
+            ..Request::new(What::Again)
+        };
+        let mut bench = choosing(&folder);
+        bench.app.request = Some(asked.clone());
+        bench.write("d");
+        assert!(bench.has_ended);
+        let later = Request {
+            what: What::Region,
+            delay: Some(USUAL_DELAY),
+            ..asked
+        };
+        assert_eq!(bench.app.outcome.take(), Some(Ended::Later(later)));
+    });
+}
+
+#[test]
+fn a_script_gets_the_region_in_its_file_without_the_editor() {
+    with_globals(|| {
+        let folder = Folder::new("app-output");
+        let file = folder.0.join("region.png");
+        let mut bench = choosing(&folder);
+        bench.app.request = Some(Request {
+            ending: Ending::Straight {
+                copy: false,
+                to: Place::File(file.clone()),
+            },
+            ..Request::new(What::Region)
+        });
+        bench.drag(&[(200.0, 100.0), (300.0, 200.0), (299.0, 149.0)]);
+        assert!(bench.has_ended);
+        let Some(Ended::Done(report)) = bench.app.outcome.take() else {
+            panic!("a report");
+        };
+        assert_eq!((report.width, report.height), (100, 50));
+        assert_eq!(report.path.as_deref(), Some(&*file));
+        // The region is inside of the only window.
+        assert_eq!(report.program.as_deref(), Some("kitty"));
+        assert_eq!(image::image_dimensions(&file).unwrap(), (100, 50));
+
+        // The name is taken now: the picture comes back, in the editor.
+        let mut bench = choosing(&folder);
+        bench.app.request = Some(Request {
+            ending: Ending::Straight {
+                copy: false,
+                to: Place::File(file),
+            },
+            ..Request::new(What::Region)
+        });
+        bench.drag(&[(200.0, 100.0), (300.0, 200.0), (299.0, 149.0)]);
+        assert!(!bench.has_ended && bench.app.leaving.is_none());
+        assert!(bench.app.notice.as_ref().unwrap().is_problem);
+        assert_eq!(bench.app.outcome.take(), None);
+        assert_eq!(kept(&bench), Frame::new(200, 100, 100, 50));
+    });
+}
+
+#[test]
+fn a_window_alone_has_no_place_to_take_again() {
+    with_globals(|| {
+        let folder = Folder::new("app-alone");
+        let mut bench = choosing(&folder);
+        bench.write("w");
+        assert!(bench.app.notice.as_ref().unwrap().is_problem, "none is lit");
+
+        let (window, origin, scale) = {
+            bench.point_at(300.0, 200.0);
+            region(&bench).window().expect("the terminal")
+        };
+        assert_eq!(window.program, "kitty");
+        // Half transparent, on the ground of the theme.
+        let glass = RgbaImage::from_pixel(40, 30, image::Rgba([255, 0, 0, 128]));
+        let answer = Some(Ok(Arc::new(glass)));
+        let alone = Message::Alone(answer, origin, scale, false);
+        bench.update(alone.clone());
+        assert_eq!(kept(&bench), Frame::new(0, 0, 40, 30));
+        assert_eq!(bench.app.notice.as_ref().unwrap().text, t("alone_is_now"));
+        bench.update(Message::Finish(Way::Save, After::Stay));
+        assert!(!folder.0.join("last-frame.json").exists());
+        let saved = std::fs::read_dir(&folder.0)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap();
+        let saved = image::open(saved.path()).unwrap().into_rgba8();
+        assert!(saved.pixels().all(|pixel| pixel.0[3] == 255));
+
+        // One that comes late does not replace what is on the table.
+        let mut bench = choosing(&folder);
+        bench.named(Named::Enter);
+        bench.update(alone);
+        assert_eq!(kept(&bench), Frame::new(0, 0, 1160, 560));
+    });
+}
+
+#[test]
+fn a_file_is_copied_without_a_second_one() {
+    with_globals(|| {
+        let folder = Folder::new("app-copy-file");
+        let mut bench = editing(&folder);
+        arrow(&mut bench);
+        let wanted = |bench: &Bench| {
+            let document = bench.app.desk().unwrap().editor.document();
+            let wanted = bench.app.wanted(Way::CopyFile, document).unwrap();
+            assert_eq!(wanted.copy, Some(Copied::File));
+            wanted.save.unwrap()
+        };
+        assert!(matches!(wanted(&bench), Destination::Folder { .. }));
+        bench.update(Message::Finish(Way::Save, After::Stay));
+        let Destination::Saved(path) = wanted(&bench) else {
+            panic!("the file that is there");
+        };
+        assert!(path.is_file());
+        bench.named(Named::Delete);
+        assert!(matches!(wanted(&bench), Destination::Folder { .. }));
     });
 }
