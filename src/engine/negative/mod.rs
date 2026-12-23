@@ -7,12 +7,13 @@
 mod drawer;
 mod form;
 mod seal;
+mod touch;
 
-pub use drawer::{Drawer, Found, private_file};
+pub use drawer::{Drawer, Found, Mark, private_file};
 pub use form::{FormError, from_bytes, to_bytes};
 #[cfg(test)]
 pub use seal::SHADES;
-pub use seal::seal;
+pub use seal::{Sealed, seal};
 
 #[cfg(test)]
 pub mod tests;

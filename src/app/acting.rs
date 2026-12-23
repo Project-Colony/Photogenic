@@ -3,7 +3,8 @@
 
 use super::keys::Action;
 use super::leftover::Earlier;
-use super::{After, App, FIELD, Message, Sheet, Stage, Way, desk::Desk, dialogs};
+use super::opening::Note;
+use super::{After, App, FIELD, LONG_NOTICE, Message, Sheet, Stage, Way, desk::Desk, dialogs};
 use crate::cli::{Request, USUAL_DELAY, What};
 use crate::engine::background;
 use crate::engine::capture::{self, CaptureError};
@@ -14,12 +15,13 @@ use crate::engine::editor::{Pointer, Tool};
 use crate::engine::finish::{Caption, Copied, Destination, Finished, Wanted, finish};
 use crate::engine::geometry::{Grip, distance_to_segment};
 use crate::engine::last_frame::LastFrame;
-use crate::engine::negative::Drawer;
+use crate::engine::negative::{Drawer, Mark};
 use crate::engine::render::{aim, flatten};
 use crate::engine::span::{Origin, Taken};
 use crate::engine::view::Zoom;
 use crate::i18n::{t, t_with};
 use crate::layer::Seen;
+use crate::on_screen;
 use crate::quick;
 use crate::report::Ended;
 use crate::screens;
@@ -31,7 +33,7 @@ use iced::time::{Duration, Instant};
 use iced::widget::operation;
 use iced::{Point, Rectangle, Size, Task, Vector};
 use image::RgbaImage;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// How much a notch of the wheel enlarges.
@@ -343,7 +345,7 @@ impl App {
                     self.prefs.tool = desk.editor.tool();
                     return Task::none();
                 }
-                return self.end(Way::Done, After::Close);
+                return self.end(Way::Done, self.way_out());
             }
             Action::AsPhoto => return self.open_frame(),
             Action::Album => return self.open_table(),
@@ -356,12 +358,7 @@ impl App {
                     return Task::none();
                 }
                 if self.cross.take().is_none() {
-                    let is_untouched = !desk.editor.document().has_unkept_work();
-                    if self.came_from_table && is_untouched {
-                        self.stage = Stage::Home { problem: None };
-                        return self.open_table();
-                    }
-                    return self.close();
+                    return self.leave(self.way_out());
                 }
             }
             Action::Undo => desk.editor.undo(),
@@ -732,6 +729,16 @@ impl App {
         .map(|(grip, _)| grip)
     }
 
+    /// Where the end of the work leads: a photo that was taken from the table goes
+    /// back to it.
+    pub fn way_out(&self) -> After {
+        if self.came_from_table {
+            After::Table
+        } else {
+            After::Close
+        }
+    }
+
     /// Closes the window, or asks what to do with the work.
     fn close(&mut self) -> Task<Message> {
         if matches!(self.sheet, Some(Sheet::Question(After::Close))) {
@@ -775,6 +782,13 @@ impl App {
                 self.session_folder = None;
                 iced::exit()
             }
+            After::Table => {
+                self.save_tool();
+                self.end_work();
+                self.stage = Stage::Home { problem: None };
+                self.motion.flight.jump(0.0);
+                self.open_table()
+            }
             After::Open(path) => self.open(path),
             After::Show(shown) => {
                 self.page = None;
@@ -783,21 +797,25 @@ impl App {
                 if let Some(desk) = self.desk_mut() {
                     desk.table.view.start_from_the_top();
                 }
+                let note = match shown.note {
+                    Some(Note::Problem(note)) => self.warn(t(note).to_string()),
+                    Some(Note::Fact(note)) => self.say_for(t(note).to_string(), LONG_NOTICE),
+                    None => Task::none(),
+                };
                 if shown.work.is_some() {
                     // Kept until the new window has written it again.
                     self.recovery.source.clone_from(&shown.work);
-                    return self.load_photos(false);
+                    return Task::batch([self.load_photos(false), note]);
                 }
                 if let Some(file) = &shown.file {
+                    let document = Arc::new(shown.document.snapshot());
+                    self.saved = Some((document.clone(), file.clone()));
                     self.earlier.push(Earlier {
                         file: Some(file.clone()),
-                        document: Arc::new(shown.document.snapshot()),
+                        document,
                     });
                 }
-                match shown.note {
-                    Some(note) => self.warn(note.to_string()),
-                    None => Task::none(),
-                }
+                note
             }
         }
     }
@@ -847,11 +865,21 @@ impl App {
         let keeps = self.prefs.captures.keep_negatives;
         let work = {
             let document = document.clone();
+            // The file that is there already has its negative.
+            let keeps = keeps && !matches!(wanted.save, Some(Destination::Saved(_)));
             move || {
+                let to_bin = wanted.bin.iter();
+                let marks = drawer.iter().flat_map(|drawer| {
+                    let to_bin = to_bin.clone();
+                    to_bin.map(|photo| drawer.mark(photo))
+                });
+                let marks: Vec<_> = marks.collect();
                 let finished = finish(&flatten(&document), wanted);
                 if let Some(drawer) = drawer {
-                    keep_negatives(&drawer, &document, &finished, keeps);
+                    keep_negatives(&drawer, &document, &finished, keeps, &marks);
                 }
+                let gone = finished.binned.iter().flatten();
+                on_screen::take_away(gone.map(|binned| binned.photo.clone()).collect());
                 finished
             }
         };
@@ -871,6 +899,12 @@ impl App {
             return quick::wanted(request, captures, &self.origin);
         }
         let usual = || quick::usual(captures, &self.origin);
+        // A second file of the same picture would only be in the way.
+        let saved = self.saved.as_ref().filter(|(saved, path)| {
+            saved.has_same_picture(document) && saved.is_same_work(document) && path.is_file()
+        });
+        let saved = saved.map(|(_, path)| path);
+        let there = |path: &PathBuf| Destination::Saved(path.clone());
         let copy = match way {
             Way::Done | Way::Copy | Way::Photo(_) => Some(Copied::Picture),
             Way::CopyFile => Some(Copied::File),
@@ -884,15 +918,16 @@ impl App {
             _ => None,
         };
         let save = match way {
-            Way::Done | Way::Photo(_) if captures.keep_files => Some(usual()?),
+            Way::Done if captures.keep_files => Some(saved.map(there).or_else(usual)?),
+            Way::Photo(_) if captures.keep_files => {
+                // The white frame goes beside it: not in the folder of another
+                // program.
+                let folder = captures.folder();
+                let is_ours = |path: &&PathBuf| path.parent() == folder.as_deref();
+                Some(saved.filter(is_ours).map(there).or_else(usual)?)
+            }
             Way::Save => Some(usual()?),
-            // A second file of the same picture would only be in the way.
-            Way::CopyFile => Some(match &self.saved {
-                Some((saved, path)) if saved.is_same_work(document) && path.is_file() => {
-                    Destination::Saved(path.clone())
-                }
-                _ => usual()?,
-            }),
+            Way::CopyFile => Some(saved.map(there).or_else(usual)?),
             Way::SaveAs(path) => Some(Destination::File(path)),
             Way::Done | Way::Copy | Way::Photo(_) | Way::Tidy => None,
         };
@@ -913,6 +948,14 @@ impl App {
         let problems = finished
             .as_ref()
             .map_or_else(|| vec![t("finish_failed").to_string()], Finished::problems);
+        // The question comes back with the next end: the user has asked for
+        // something that is not done. Also when nobody knows what was done.
+        let leaves_a_file = finished
+            .as_ref()
+            .is_none_or(|finished| finished.leaves_a_file);
+        if leaves_a_file {
+            self.has_answered = false;
+        }
         let finished = finished.unwrap_or_default();
         let copied = finished.is_copied();
         let is_lost = matches!(finished.saved, Some(Err(_)));
@@ -938,13 +981,21 @@ impl App {
         }
         let files = file.as_ref().map(|file| Some(file.clone()));
         let copies = copied.then_some(None);
-        for file in files.into_iter().chain(copies) {
-            self.earlier.push(Earlier {
-                file,
-                document: document.clone(),
-            });
+        // Another picture can be on the table by now.
+        let is_here = self
+            .desk()
+            .is_some_and(|desk| desk.editor.document().has_same_picture(document));
+        for file in files.into_iter().chain(copies).filter(|_| is_here) {
+            // A file never changes: what it showed first counts.
+            let is_known = file.is_some() && self.earlier.iter().any(|known| known.file == file);
+            if !is_known {
+                self.earlier.push(Earlier {
+                    file,
+                    document: document.clone(),
+                });
+            }
         }
-        if let Some(file) = &file {
+        if let Some(file) = file.as_ref().filter(|_| is_here) {
             self.saved = Some((document.clone(), file.clone()));
         }
         let shown = file.as_deref().map(dialogs::short);
@@ -963,25 +1014,31 @@ impl App {
             let saved = shown.map(|path| t_with("saved_to", &[("path", &path)]));
             let keys = screens::shifted("key_s");
             let elsewhere = is_lost.then(|| t_with("save_elsewhere", &[("keys", &keys)]));
-            let text = problems.into_iter().chain(elsewhere);
+            // The reason is there when the bin itself has refused it.
+            let waits = leaves_a_file && finished.binned.is_empty();
+            let waits = waits.then(|| t("first_waits").to_string());
+            let text = problems.into_iter().chain(elsewhere).chain(waits);
             let text: Vec<_> = text.chain(copied).chain(saved).collect();
             return Task::batch([self.warn(text.join("\n")), self.load_photos(is_new)]);
         }
-        if self.leaving.is_some() {
-            if self.finishing > 0 {
-                return Task::none();
-            }
-            return self
-                .leaving
-                .take()
-                .map_or_else(Task::none, |after| self.go(after));
+        if self.leaving.is_some() && self.finishing > 0 {
+            return Task::none();
+        }
+        let left = self.leaving.take();
+        // Only the table says what became of the photo: the others leave.
+        if let Some(after) = left.as_ref().filter(|after| !matches!(after, After::Table)) {
+            return self.go(after.clone());
         }
         let said = match shown {
-            Some(path) if copied => self.say(t_with("file_copied", &[("path", &path)])),
-            Some(path) => self.say(t_with("saved_to", &[("path", &path)])),
-            None => self.say(t("copied").to_string()),
+            Some(path) if copied && left.is_none() => t_with("file_copied", &[("path", &path)]),
+            Some(path) => t_with("saved_to", &[("path", &path)]),
+            None => t("copied").to_string(),
         };
-        Task::batch([said, self.load_photos(is_new)])
+        let next = match left {
+            Some(after) => self.go(after),
+            None => self.load_photos(is_new),
+        };
+        Task::batch([next, self.say(said)])
     }
 
     /// A new capture. This window would be on it, so another Photogenic takes
@@ -1034,10 +1091,27 @@ impl App {
     }
 
     pub(super) fn erase_negatives(&mut self) -> Task<Message> {
-        if let Some(drawer) = &self.drawer {
-            drawer.erase_all();
+        if let Some(page) = &mut self.page {
+            page.asks_to_erase = false;
         }
-        self.measure_drawer()
+        let Some(drawer) = self.drawer.clone() else {
+            return Task::none();
+        };
+        let work = move || {
+            drawer.erase_all();
+            drawer.size()
+        };
+        Task::perform(background::run(work), Message::Erased)
+    }
+
+    /// `size` is what is left.
+    pub(super) fn are_erased(&mut self, size: Option<(usize, u64)>) -> Task<Message> {
+        self.drawer_size = size;
+        if size.is_some_and(|(count, _)| count == 0) {
+            self.say(t("negatives_erased").to_string())
+        } else {
+            self.warn(t("negatives_not_erased").to_string())
+        }
     }
 
     fn browse(&self) -> Task<Message> {
@@ -1069,15 +1143,23 @@ impl App {
 }
 
 /// Keeps what can still be changed in a photo that was just saved, and nothing
-/// of the ones that went to the bin with their secret.
-fn keep_negatives(drawer: &Drawer, document: &Document, finished: &Finished, keeps: bool) {
+/// of the ones that went to the bin with their secret. `marks` are theirs, taken
+/// before they went.
+fn keep_negatives(
+    drawer: &Drawer,
+    document: &Document,
+    finished: &Finished,
+    keeps: bool,
+    marks: &[Mark],
+) {
     if let Some(file) = finished.file().filter(|_| keeps)
         && let Err(error) = drawer.keep(file, document)
     {
         tracing::warn!("this photo cannot be changed later: {error}");
     }
-    for binned in finished.binned.iter().flatten() {
-        drawer.forget(&binned.photo);
+    let gone = finished.binned.iter().zip(marks);
+    for (_, mark) in gone.filter(|(binned, _)| binned.is_ok()) {
+        drawer.forget(mark);
     }
 }
 

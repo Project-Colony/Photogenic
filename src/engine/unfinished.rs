@@ -7,7 +7,7 @@
 //! hides is not in it.
 
 use super::document::Document;
-use super::negative::{FormError, from_bytes, private_file, seal, to_bytes};
+use super::negative::{FormError, Sealed, from_bytes, private_file, seal, to_bytes};
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -118,7 +118,7 @@ fn name_of(path: &Path) -> std::borrow::Cow<'_, str> {
     path.file_name().unwrap_or_default().to_string_lossy()
 }
 
-pub fn open(path: &Path) -> Result<Document, FormError> {
+pub fn open(path: &Path) -> Result<Sealed, FormError> {
     let bytes = fs::read(path).map_err(|error| {
         tracing::warn!("the unfinished work cannot be read: {error}");
         FormError::Damaged
@@ -159,7 +159,7 @@ mod tests {
         drop(bench);
         let works = left_behind(&folder.0);
         assert_eq!(works.len(), 1);
-        let work = open(&works[0]).unwrap();
+        let work = open(&works[0]).unwrap().document;
         assert!(work.has_unkept_work(), "closing it asks first");
         assert_eq!(
             work.objects().len(),

@@ -49,8 +49,7 @@ impl App {
         let shows = |earlier: &&Earlier| document.hides_more_than(&earlier.document);
         let earlier: Vec<_> = self.earlier.iter().filter(shows).collect();
         let files = earlier.iter().filter_map(|earlier| earlier.file.clone());
-        let mut files: Vec<_> = files.filter(|file| file.is_file()).collect();
-        files.dedup();
+        let files: Vec<_> = files.filter(|file| file.is_file()).collect();
         let was_copied = earlier.iter().any(|earlier| earlier.file.is_none());
         if self.has_answered || files.is_empty() && !was_copied {
             return false;

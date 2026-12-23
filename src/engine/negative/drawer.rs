@@ -3,10 +3,11 @@
 //!
 //! The name of a negative has two parts: where its photo was saved, and the
 //! bytes of the photo. The second one finds it again, also after the photo was
-//! moved. The first one tells that a photo was changed by another program.
+//! moved. The first one tells that a photo was changed by another program. What
+//! erases a negative goes by both.
 
 use super::form::{FormError, from_bytes, to_bytes};
-use super::seal::seal;
+use super::seal::{Sealed, seal};
 use crate::NAME;
 use crate::engine::document::Document;
 use colony_ui::paths;
@@ -17,11 +18,18 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 const EXTENSION: &str = "negative";
-/// The one of a photo that is in the bin, until the next start of the program.
+/// The one of a photo that is in the bin. Its name also has the second when it
+/// went there.
 const IN_THE_BIN: &str = "binned";
+/// Empty: all that was drawn on this photo is in its pixels.
+const FLAT: &str = "flat";
 const HALF_WRITTEN: &str = "part";
 /// How long a negative is kept.
 const LIFE: Duration = Duration::from_secs(30 * 86_400);
+/// How long it waits for a photo that is in the bin. Other windows start in the
+/// meantime, each with [`Drawer::tidy`]: only time tells that nobody will bring
+/// the photo back.
+const LIFE_IN_THE_BIN: Duration = Duration::from_secs(86_400);
 /// How much they can take together, in bytes.
 const ROOM: u64 = 500_000_000;
 /// Longer than any disk takes to write one.
@@ -35,12 +43,50 @@ pub struct Drawer {
 /// What there is for a photo.
 pub enum Found {
     Nothing,
-    Negative(Box<Document>),
+    Negative(Box<Sealed>),
+    /// Everything that was drawn is in its pixels: a mask or the crop cut it.
+    Flat,
     /// Another program has changed the photo since.
     Changed,
     /// A newer Photogenic kept it.
     Newer,
     Damaged,
+}
+
+/// What the negatives of a photo are known by. To take while the photo is still
+/// at its place.
+#[derive(Debug, Clone)]
+pub struct Mark {
+    place: String,
+    /// `None` for a photo that cannot be read.
+    content: Option<String>,
+}
+
+/// The name of a file of the drawer, without what says its kind.
+struct Name {
+    place: String,
+    content: String,
+    /// For one in the bin: the seconds since 1970.
+    since: Option<u64>,
+}
+
+impl Name {
+    fn read(stem: &str) -> Option<Self> {
+        let (name, since) = match stem.split_once('.') {
+            Some((name, since)) => (name, since.parse().ok()),
+            None => (stem, None),
+        };
+        let (place, content) = name.split_once('-')?;
+        Some(Self {
+            place: place.to_string(),
+            content: content.to_string(),
+            since,
+        })
+    }
+
+    fn is_of(&self, mark: &Mark) -> bool {
+        self.place == mark.place || Some(&self.content) == mark.content.as_ref()
+    }
 }
 
 impl Drawer {
@@ -55,24 +101,29 @@ impl Drawer {
     }
 
     /// Keeps what can still be changed in `document`, which was saved as
-    /// `photo`. Nothing is written when there is nothing to change.
+    /// `photo`. Nothing is written when nothing was drawn.
     pub fn keep(&self, photo: &Path, document: &Document) -> io::Result<()> {
         if document.objects().is_empty() {
             return Ok(());
         }
         let sealed = seal(document);
-        if sealed.objects().is_empty() {
+        let is_flat = sealed.document.objects().is_empty();
+        if is_flat && !sealed.has_laid {
             return Ok(());
         }
         let name = format!("{}-{}", place(photo), content(&fs::read(photo)?));
-        self.write(&name, &to_bytes(&sealed)?)
+        if is_flat {
+            self.write(&name, FLAT, &[])
+        } else {
+            self.write(&name, EXTENSION, &to_bytes(&sealed)?)
+        }
     }
 
     /// The bytes have their name only once they are all there: a program that
     /// is stopped leaves the older negatives as they were.
-    fn write(&self, name: &str, bytes: &[u8]) -> io::Result<()> {
+    fn write(&self, name: &str, kind: &str, bytes: &[u8]) -> io::Result<()> {
         make_private_folder(&self.folder)?;
-        let path = self.folder.join(name).with_extension(EXTENSION);
+        let path = self.folder.join(name).with_extension(kind);
         let part = path.with_extension(format!("{}.{HALF_WRITTEN}", std::process::id()));
         let written = private_file(&part)
             .and_then(|mut file| {
@@ -89,57 +140,90 @@ impl Drawer {
     /// The negative of `photo`, which has these `bytes`.
     pub fn find(&self, photo: &Path, bytes: &[u8]) -> Found {
         let (place, content) = (place(photo), content(bytes));
-        let mut was_changed = false;
-        for (path, name) in self.named(EXTENSION) {
-            if name.ends_with(&content) {
-                let read = fs::read(&path).map_err(|error| {
-                    tracing::warn!("a negative cannot be read: {error}");
-                    FormError::Damaged
-                });
-                return match read.and_then(|bytes| from_bytes(&bytes, true)) {
-                    Ok(document) => Found::Negative(Box::new(document)),
-                    Err(FormError::Newer) => Found::Newer,
-                    Err(FormError::Damaged) => Found::Damaged,
-                };
-            }
-            was_changed |= name.starts_with(&place);
+        let with_these_bytes = |kind| {
+            self.named(kind)
+                .find(|(_, name)| name.content == content)
+                .map(|(path, _)| path)
+        };
+        let negative = with_these_bytes(EXTENSION).or_else(|| {
+            // A photo that is there is not in the bin: something else has put it
+            // back, or it is a copy of the one that went.
+            let path = with_these_bytes(IN_THE_BIN)?;
+            let back = without_time(&path).with_extension(EXTENSION);
+            fs::rename(&path, &back).is_ok().then_some(back)
+        });
+        if let Some(path) = negative {
+            let read = fs::read(&path).map_err(|error| {
+                tracing::warn!("a negative cannot be read: {error}");
+                FormError::Damaged
+            });
+            return match read.and_then(|bytes| from_bytes(&bytes, true)) {
+                Ok(sealed) => Found::Negative(Box::new(sealed)),
+                Err(FormError::Newer) => Found::Newer,
+                Err(FormError::Damaged) => Found::Damaged,
+            };
         }
-        if was_changed {
+        if with_these_bytes(FLAT).is_some() {
+            return Found::Flat;
+        }
+        if self.named(EXTENSION).any(|(_, name)| name.place == place) {
             Found::Changed
         } else {
             Found::Nothing
         }
     }
 
-    /// The photo is in the bin. Its negative goes at the next start: until then
-    /// the photo can come back with it.
-    pub fn set_aside(&self, photo: &Path) {
-        self.rename(photo, EXTENSION, IN_THE_BIN);
+    /// Whether what was drawn on a photo with these `bytes` can be changed.
+    pub fn has(&self, bytes: &[u8]) -> bool {
+        // Most drawers are empty, and most photos are large.
+        let mut names = self.named(EXTENSION).map(|(_, name)| name).peekable();
+        names.peek().is_some() && {
+            let content = content(bytes);
+            names.any(|name| name.content == content)
+        }
+    }
+
+    pub fn mark(&self, photo: &Path) -> Mark {
+        // The photo is only read when there is something to compare it with.
+        let is_empty = self.entries().next().is_none();
+        let bytes = (!is_empty).then(|| fs::read(photo));
+        Mark {
+            place: place(photo),
+            content: bytes.and_then(Result::ok).map(|bytes| content(&bytes)),
+        }
+    }
+
+    /// The photo is in the bin. Its negative waits there for some time: the photo
+    /// can come back with it.
+    pub fn set_aside(&self, photo: &Mark) {
+        self.set_aside_at(photo, SystemTime::now());
+    }
+
+    fn set_aside_at(&self, photo: &Mark, now: SystemTime) {
+        let kind = format!("{}.{IN_THE_BIN}", seconds(now));
+        for (path, _) in self.of(photo, EXTENSION) {
+            rename(&path, &path.with_extension(&kind));
+        }
     }
 
     /// The photo is back from the bin.
-    pub fn bring_back(&self, photo: &Path) {
-        self.rename(photo, IN_THE_BIN, EXTENSION);
-    }
-
-    fn rename(&self, photo: &Path, from: &str, to: &str) {
-        let place = place(photo);
-        for (path, name) in self.named(from) {
-            if name.starts_with(&place)
-                && let Err(error) = fs::rename(&path, path.with_extension(to))
-            {
-                tracing::warn!("a negative stays where it is: {error}");
-            }
+    pub fn bring_back(&self, photo: &Mark) {
+        for (path, _) in self.of(photo, IN_THE_BIN) {
+            rename(&path, &without_time(&path).with_extension(EXTENSION));
         }
     }
 
     /// Erases the negatives of `photo` at once.
-    pub fn forget(&self, photo: &Path) {
-        let place = place(photo);
-        let all = self.named(EXTENSION).chain(self.named(IN_THE_BIN));
-        for (path, _) in all.filter(|(_, name)| name.starts_with(&place)) {
-            erase(&path);
+    pub fn forget(&self, photo: &Mark) {
+        for kind in [EXTENSION, IN_THE_BIN, FLAT] {
+            for (path, _) in self.of(photo, kind) {
+                erase(&path);
+            }
         }
+    }
+
+    fn of(&self, photo: &Mark, kind: &str) -> impl Iterator<Item = (PathBuf, Name)> {
+        self.named(kind).filter(|(_, name)| name.is_of(photo))
     }
 
     /// Erases what is too old at `now`, then the oldest ones until the rest fits
@@ -158,8 +242,13 @@ impl Drawer {
             let written = details.modified().unwrap_or(now);
             let age = now.duration_since(written).unwrap_or_default();
             let is_over = match path.extension().and_then(|extension| extension.to_str()) {
-                Some(EXTENSION) => age > LIFE,
-                Some(IN_THE_BIN) => true,
+                Some(EXTENSION | FLAT) => age > LIFE,
+                Some(IN_THE_BIN) => {
+                    let since = name_of(&path).and_then(|name| name.since);
+                    let waited = since.map(|since| seconds(now).saturating_sub(since));
+                    let is_awaited = waited.is_some_and(|time| time < LIFE_IN_THE_BIN.as_secs());
+                    age > LIFE || !is_awaited
+                }
                 Some(HALF_WRITTEN) => age > ABANDONED,
                 // Not ours.
                 _ => continue,
@@ -201,14 +290,34 @@ impl Drawer {
     }
 
     /// The files with this extension, each with its name.
-    fn named(&self, extension: &str) -> impl Iterator<Item = (PathBuf, String)> + use<> {
+    fn named(&self, extension: &str) -> impl Iterator<Item = (PathBuf, Name)> + use<> {
         let extension = extension.to_string();
         self.entries().filter_map(move |entry| {
             let path = entry.path();
             let is_one = path.extension()?.to_str()? == extension;
-            let name = path.file_stem()?.to_str()?.to_string();
+            let name = name_of(&path)?;
             is_one.then_some((path, name))
         })
+    }
+}
+
+fn name_of(path: &Path) -> Option<Name> {
+    Name::read(path.file_stem()?.to_str()?)
+}
+
+/// The path of one in the bin without its extension, nor the time before it.
+fn without_time(path: &Path) -> PathBuf {
+    path.with_extension("").with_extension("")
+}
+
+fn seconds(time: SystemTime) -> u64 {
+    let since = time.duration_since(SystemTime::UNIX_EPOCH);
+    since.unwrap_or_default().as_secs()
+}
+
+fn rename(from: &Path, to: &Path) {
+    if let Err(error) = fs::rename(from, to) {
+        tracing::warn!("a negative stays where it is: {error}");
     }
 }
 
@@ -343,7 +452,7 @@ mod tests {
         drawer.keep(&first, &drawn()).unwrap();
         let second = photo(&folder, "b.png", b"two");
         let part = drawer.folder.join("abc-def.77.part");
-        fs::write(&part, &to_bytes(&drawn()).unwrap()[..100]).unwrap();
+        fs::write(&part, &to_bytes(&seal(&drawn())).unwrap()[..100]).unwrap();
 
         assert!(is_found(&drawer, &first) && !is_found(&drawer, &second));
         assert_eq!(fs::read(&second).unwrap(), b"two");
@@ -398,7 +507,7 @@ mod tests {
     }
 
     #[test]
-    fn a_negative_waits_for_its_photo_in_the_bin_until_the_next_start() {
+    fn a_negative_waits_a_day_for_its_photo_in_the_bin() {
         let folder = Folder::new("drawer-bin");
         let drawer = drawer(&folder);
         let (first, second) = (
@@ -408,17 +517,58 @@ mod tests {
         for path in [&first, &second] {
             drawer.keep(path, &drawn()).unwrap();
         }
-        drawer.set_aside(&first);
-        assert!(!is_found(&drawer, &first) && is_found(&drawer, &second));
-        drawer.bring_back(&first);
-        assert!(is_found(&drawer, &first));
+        let mark = drawer.mark(&first);
+        let (now, hour) = (SystemTime::now(), Duration::from_secs(3_600));
+        drawer.set_aside_at(&mark, now);
+        assert_eq!(drawer.size().0, 1);
+        // Every window that starts does this: a capture, a photo that is opened.
+        drawer.tidy(now + hour);
+        drawer.bring_back(&mark);
+        assert!(drawer.size().0 == 2 && is_found(&drawer, &first));
 
-        drawer.set_aside(&first);
-        drawer.tidy(SystemTime::now());
-        drawer.bring_back(&first);
+        drawer.set_aside_at(&mark, now);
+        drawer.tidy(now + hour * 25);
+        drawer.bring_back(&mark);
         assert!(!is_found(&drawer, &first) && is_found(&drawer, &second));
-        drawer.forget(&second);
+        drawer.forget(&drawer.mark(&second));
         assert!(files(&drawer).is_empty());
+    }
+
+    /// The name of a photo changes, or its folder. Its negative still goes with
+    /// it: it shows what a mask was laid on since.
+    #[test]
+    fn a_photo_that_was_renamed_takes_its_negative_along() {
+        let folder = Folder::new("drawer-renamed");
+        let drawer = drawer(&folder);
+        let saved = photo(&folder, "a.png", b"one");
+        drawer.keep(&saved, &drawn()).unwrap();
+        let renamed = folder.0.join("b.png");
+        fs::rename(&saved, &renamed).unwrap();
+
+        let mark = drawer.mark(&renamed);
+        drawer.set_aside(&mark);
+        assert_eq!(drawer.size().0, 0);
+        // Another program has put it back from the bin.
+        assert!(is_found(&drawer, &renamed) && drawer.size().0 == 1);
+        drawer.set_aside(&mark);
+        drawer.forget(&mark);
+        assert!(files(&drawer).is_empty());
+    }
+
+    #[test]
+    fn a_photo_with_everything_in_its_pixels_is_known() {
+        use crate::engine::document::object::{Cover, Ink, Mask, Shape};
+        let folder = Folder::new("drawer-flat");
+        let drawer = drawer(&folder);
+        let path = photo(&folder, "a.png", b"one");
+        let mut document = drawn();
+        let mask = Mask::new(document.frame().to_rectangle(), Cover::Block);
+        document.add(Shape::Mask(mask), Ink::default());
+        drawer.keep(&path, &document).unwrap();
+        assert!(matches!(drawer.find(&path, b"one"), Found::Flat));
+        assert!(drawer.size().0 == 0 && !drawer.has(b"one"));
+        let file = &files(&drawer)[0];
+        assert_eq!(file.metadata().unwrap().len(), 0, "nothing of the picture");
     }
 
     #[test]

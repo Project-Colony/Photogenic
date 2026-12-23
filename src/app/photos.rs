@@ -2,6 +2,7 @@
 
 use super::{App, Message};
 use crate::dates;
+use crate::engine::negative::Drawer;
 use crate::engine::photos::{self, Photo as File};
 use crate::engine::render::{card, flatten, text};
 use crate::engine::{background, unfinished};
@@ -26,6 +27,15 @@ pub struct Photo {
     pub path: PathBuf,
     pub handle: Handle,
     pub kind: Kind,
+    /// What was drawn on it can still be changed.
+    pub is_changeable: bool,
+}
+
+/// The small photo of a file.
+#[derive(Debug, Clone)]
+pub struct Developed {
+    pub handle: Handle,
+    pub is_changeable: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,9 +56,9 @@ impl App {
             return Task::done(Message::Photos(Some(Vec::new()), false));
         };
         let (font, locale) = (ui_font(), i18n::locale());
-        let works = self.left_behind();
+        let (works, drawer) = (self.left_behind(), self.drawer.clone());
         Task::perform(
-            background::run(move || develop(&folder, &works, font, locale)),
+            background::run(move || develop(&folder, &works, drawer.as_ref(), font, locale)),
             move |photos| Message::Photos(photos, is_new),
         )
     }
@@ -65,7 +75,13 @@ impl App {
 
 /// A file that cannot be read is left out: it is not the place to say so, and a
 /// click on it could do nothing.
-fn develop(folder: &Path, works: &[PathBuf], font: Font, locale: Locale) -> Vec<Photo> {
+fn develop(
+    folder: &Path,
+    works: &[PathBuf],
+    drawer: Option<&Drawer>,
+    font: Font,
+    locale: Locale,
+) -> Vec<Photo> {
     let today = ZonedDateTime::now().date();
     let found = photos::all(folder).unwrap_or_else(|error| {
         tracing::warn!("cannot list {}: {error}", folder.display());
@@ -75,9 +91,10 @@ fn develop(folder: &Path, works: &[PathBuf], font: Font, locale: Locale) -> Vec<
         let time = path.metadata().ok()?.modified().ok()?;
         let caption = dates::caption(photos::local(time)?, today, locale);
         Some(Photo {
-            handle: develop_one(path, &caption, font, PHOTO_SCALE)?,
+            handle: develop_one(path, &caption, font, PHOTO_SCALE, None)?.handle,
             path: path.clone(),
             kind: Kind::Unfinished,
+            is_changeable: true,
         })
     });
     let works: Vec<_> = works.collect();
@@ -86,14 +103,14 @@ fn develop(folder: &Path, works: &[PathBuf], font: Font, locale: Locale) -> Vec<
     // One at a time: five large files at once would fill the memory.
     let files = found
         .iter()
-        .filter_map(|file| of_the_pile(file, 0, font, locale, today))
+        .filter_map(|file| of_the_pile(file, 0, drawer, font, locale, today))
         .take(room);
     let mut photos: Vec<_> = works.into_iter().chain(files).collect();
     if hidden > 0
         && let Some(last) = photos.last_mut()
         && last.kind == Kind::File
         && let Some(file) = found.iter().find(|file| file.path == last.path)
-        && let Some(more) = of_the_pile(file, hidden, font, locale, today)
+        && let Some(more) = of_the_pile(file, hidden, None, font, locale, today)
     {
         *last = more;
     }
@@ -101,9 +118,16 @@ fn develop(folder: &Path, works: &[PathBuf], font: Font, locale: Locale) -> Vec<
 }
 
 /// `more` is how many photos are behind this one.
-fn of_the_pile(file: &File, more: usize, font: Font, locale: Locale, today: Date) -> Option<Photo> {
+fn of_the_pile(
+    file: &File,
+    more: usize,
+    drawer: Option<&Drawer>,
+    font: Font,
+    locale: Locale,
+    today: Date,
+) -> Option<Photo> {
     let (width, height) = inside(PHOTO_SCALE);
-    let mut picture = photos::thumbnail(&file.path, width, height).ok()?;
+    let (mut picture, bytes) = photos::thumbnail(&file.path, width, height).ok()?;
     let mut caption = dates::caption(file.taken, today, locale);
     if more > 0 {
         caption = i18n::t_in(locale, "photos_all").to_string();
@@ -121,6 +145,7 @@ fn of_the_pile(file: &File, more: usize, font: Font, locale: Locale, today: Date
         } else {
             Kind::File
         },
+        is_changeable: drawer.is_some_and(|drawer| drawer.has(&bytes)),
     })
 }
 
@@ -146,15 +171,25 @@ fn inside(unit: f32) -> (u32, u32) {
 
 /// The photo of a file, or of unfinished work, `unit` pixels in a point. `None`
 /// when it cannot be read.
-pub fn develop_one(path: &Path, caption: &str, font: Font, unit: f32) -> Option<Handle> {
+pub fn develop_one(
+    path: &Path,
+    caption: &str,
+    font: Font,
+    unit: f32,
+    drawer: Option<&Drawer>,
+) -> Option<Developed> {
     let (width, height) = inside(unit);
-    let picture = if unfinished::is_unfinished(path) {
-        let work = unfinished::open(path).ok()?;
-        photos::middle_of(&flatten(&work), width, height)
+    let (picture, is_changeable) = if unfinished::is_unfinished(path) {
+        let work = unfinished::open(path).ok()?.document;
+        (photos::middle_of(&flatten(&work), width, height), true)
     } else {
-        photos::thumbnail(path, width, height).ok()?
+        let (picture, bytes) = photos::thumbnail(path, width, height).ok()?;
+        (picture, drawer.is_some_and(|drawer| drawer.has(&bytes)))
     };
-    Some(handle(&card::card(&picture, caption, font, unit)))
+    Some(Developed {
+        handle: handle(&card::card(&picture, caption, font, unit)),
+        is_changeable,
+    })
 }
 
 fn handle(picture: &RgbaImage) -> Handle {
@@ -203,7 +238,7 @@ mod tests {
             let folder = Folder::new("pile");
             save(&folder, ["a.png", "b.png"].map(String::from));
             std::fs::write(folder.0.join("broken.png"), "not a picture").unwrap();
-            let develop = |folder: &Path| develop(folder, &[], ui_font(), Locale::En);
+            let develop = |folder: &Path| develop(folder, &[], None, ui_font(), Locale::En);
             assert_eq!(kinds(&develop(&folder.0)), [Kind::File; 2]);
             assert!(develop(&folder.0.join("missing")).is_empty());
         });
@@ -220,7 +255,8 @@ mod tests {
             drop(bench);
             let left = unfinished::left_behind(&works.0);
 
-            let develop = |works: &[PathBuf]| develop(&folder.0, works, ui_font(), Locale::En);
+            let develop =
+                |works: &[PathBuf]| develop(&folder.0, works, None, ui_font(), Locale::En);
             assert_eq!(kinds(&develop(&[])), [Kind::File; 5]);
             save(&folder, (6..=9).map(|number| format!("{number}.png")));
             let row = develop(&[]);

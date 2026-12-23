@@ -145,7 +145,16 @@ fn photos_of<'a>(
         }),
         cursor: table.cursor,
         chosen: &table.chosen,
-        open: t("photo_open"),
+        open: Box::new(|photo| {
+            if album.photos.get(photo).is_some_and(is_work) {
+                t("photo_resume")
+            } else if table.is_changeable(photo) {
+                t("photo_change")
+            } else {
+                t("photo_open")
+            }
+        }),
+        is_left_out: Box::new(|photo| table.is_left_out(photo)),
         on_pick: Message::Pick,
         on_let_go: Message::LetGo,
         ink: look.glass_ink,

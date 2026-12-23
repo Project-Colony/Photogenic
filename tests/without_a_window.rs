@@ -171,23 +171,28 @@ fn keepers(folder: &Folder) -> usize {
         .count()
 }
 
-/// Asks for a photo on the screen, and reads the answer.
-fn on_the_screen(folder: &Folder, runtime: &Path, photo: &Path) -> (Child, String) {
+/// Asks for photos on the screen, and reads the answer.
+fn on_the_screen(folder: &Folder, runtime: &Path, photos: &[PathBuf]) -> (Child, String) {
     let mut shower = command(folder, runtime, &["keep-on-screen"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
-    let request = format!(
-        "{{\"photo\":\"{}\",\"caption\":\"14:07\",\"dyslexia\":false,\"at\":null}}\n",
-        photo.display()
-    );
+    let photos: Vec<_> = photos
+        .iter()
+        .map(|photo| format!(r#"{{"path":"{}","caption":"14:07"}}"#, photo.display()))
+        .collect();
     let mut input = shower.stdin.take().unwrap();
-    input.write_all(request.as_bytes()).unwrap();
+    writeln!(
+        input,
+        r#"{{"switch":{{"photos":[{}],"dyslexia":false}}}}"#,
+        photos.join(",")
+    )
+    .unwrap();
     let mut answer = String::new();
     let output = shower.stdout.take().unwrap();
     BufReader::new(output).read_line(&mut answer).unwrap();
-    (shower, answer.trim().to_string())
+    (shower, answer.trim().trim_matches('"').to_string())
 }
 
 /// One process shows them all, and ends with the last one.
@@ -199,49 +204,99 @@ fn photos_stay_on_the_screen_until_they_are_asked_for_again() {
         vec![screen("DP-1", 0, picture(800, 600))],
         Clipboard::Empty,
     );
-    let photos = [("a.png", 200, 100), ("b.png", 90, 300)].map(|(name, width, height)| {
+    let photo = |name: String, width, height| {
         let path = folder.0.join(name);
         picture(width, height).save(&path).unwrap();
         path
-    });
-    let ask = |photo: &Path| on_the_screen(&folder, &desktop.runtime, photo);
-    let sees = |event: Event| {
+    };
+    let many: Vec<_> = (0..9)
+        .map(|rank| photo(format!("{rank}.png"), 200 + rank, 100))
+        .collect();
+    let ask = |photos: &[PathBuf]| on_the_screen(&folder, &desktop.runtime, photos);
+    let count = |event: fn(&Event) -> bool| {
+        let state = desktop.state.lock().unwrap();
+        state.events.iter().filter(|seen| event(seen)).count()
+    };
+    let waits = |what: &str, is_true: &dyn Fn() -> bool| {
         let start = Instant::now();
-        while !desktop.state.lock().unwrap().events.contains(&event) {
-            assert!(start.elapsed() < Duration::from_secs(10), "no {event:?}");
+        while !is_true() {
+            assert!(start.elapsed() < Duration::from_secs(10), "{what}");
             thread::sleep(Duration::from_millis(10));
         }
     };
+    let is_lifted = |event: &Event| *event == Event::Lifted;
 
-    let (mut first, answer) = ask(&photos[0]);
-    assert_eq!(answer, "\"Shown\"");
+    // A whole folder by mistake: nothing is shown, and nobody stays.
+    let (mut none, answer) = ask(&many);
+    assert_eq!(answer, "Full");
+    assert!(none.wait().unwrap().success());
+
+    let (mut first, answer) = ask(&many[..1]);
+    assert_eq!(answer, "Shown");
     // The picture, its frame of 1.2 times 9 points, and the space around.
-    sees(Event::Laid(200 + 2 * 21, 100 + 2 * 10 + 11 + 35));
-    let (mut second, answer) = ask(&photos[1]);
-    assert_eq!(answer, "\"Shown\"");
-    assert!(second.wait().unwrap().success(), "the first one shows it");
+    let framed = Event::Laid(200 + 2 * 21, 100 + 2 * 10 + 11 + 35);
+    waits("the photo", &|| {
+        desktop.state.lock().unwrap().events.contains(&framed)
+    });
+    // One of these is there already: the others come beside it.
+    let (mut second, answer) = ask(&many[..5]);
+    assert_eq!(answer, "Shown");
+    assert!(second.wait().unwrap().success(), "the first one shows them");
     assert!(first.try_wait().unwrap().is_none());
+    assert_eq!(count(is_lifted), 0);
+    assert_eq!(ask(&many[4..]).1, "Full");
 
-    let (_, answer) = ask(&folder.0.join("missing.png"));
-    assert_eq!(answer, "\"Unreadable\"");
-    let (_, answer) = ask(&photos[0]);
-    assert_eq!(answer, "\"TakenAway\"");
-    sees(Event::Lifted);
+    // The missing one is said, and the other one is there.
+    let missing = folder.0.join("missing.png");
+    assert_eq!(ask(&[missing, many[5].clone()]).1, "Unreadable");
+    // All of these are there.
+    assert_eq!(ask(&many[1..6]).1, "TakenAway");
+    waits("five photos away", &|| count(is_lifted) == 5);
     assert!(first.try_wait().unwrap().is_none());
-    let (_, answer) = ask(&photos[1]);
-    assert_eq!(answer, "\"TakenAway\"");
+    assert_eq!(ask(&many[..1]).1, "TakenAway");
     assert!(first.wait().unwrap().success());
 
     // Another one starts again, and one without a desktop says so.
-    let (mut third, answer) = ask(&photos[0]);
-    assert_eq!(answer, "\"Shown\"");
+    let (mut third, answer) = ask(&many[..1]);
+    assert_eq!(answer, "Shown");
     third.kill().unwrap();
     third.wait().unwrap();
     let nowhere = folder.0.join("nowhere");
     fs::create_dir(&nowhere).unwrap();
-    let (mut none, answer) = on_the_screen(&folder, &nowhere, &photos[0]);
-    assert_eq!(answer, "\"NotHere\"");
+    let (mut none, answer) = on_the_screen(&folder, &nowhere, &many[..1]);
+    assert_eq!(answer, "NotHere");
     assert!(none.wait().unwrap().success());
+}
+
+/// The process stays for hours: it keeps what it shows, and not the whole files.
+#[test]
+fn large_photos_on_the_screen_do_not_stay_in_memory() {
+    let folder = Folder::new("on-screen-large");
+    let desktop = FakeDesktop::start(
+        &folder.0,
+        vec![screen("DP-1", 0, picture(1920, 1080))],
+        Clipboard::Empty,
+    );
+    let large = picture(3840, 2160);
+    let photos: Vec<_> = (0..8)
+        .map(|rank| folder.0.join(format!("{rank}.png")))
+        .collect();
+    large.save(&photos[0]).unwrap();
+    for photo in &photos[1..] {
+        fs::copy(&photos[0], photo).unwrap();
+    }
+    let (mut wall, answer) = on_the_screen(&folder, &desktop.runtime, &photos);
+    assert_eq!(answer, "Shown");
+    thread::sleep(Duration::from_millis(500));
+    let status = fs::read_to_string(format!("/proc/{}/status", wall.id())).unwrap();
+    let line = status.lines().find(|line| line.starts_with("VmRSS"));
+    let kilobytes = line.and_then(|line| line.split_whitespace().nth(1));
+    let megabytes = kilobytes.unwrap().parse::<u64>().unwrap() / 1024;
+    // The eight files take 253 MB once they are read.
+    assert!(megabytes < 200, "{megabytes} MB");
+    println!("eight photos on the screen take {megabytes} MB");
+    wall.kill().unwrap();
+    wall.wait().unwrap();
 }
 
 #[test]

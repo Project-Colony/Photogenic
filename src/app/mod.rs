@@ -20,7 +20,7 @@ pub mod tests;
 
 use crate::capture_lock::CaptureLock;
 use crate::cli::Request;
-use crate::engine::album::Album;
+use crate::engine::album::{Album, is_among};
 use crate::engine::background;
 use crate::engine::bin::{BinError, Binned};
 use crate::engine::capture::{self, CaptureError};
@@ -76,8 +76,8 @@ pub const PAGE: &str = "page";
 
 /// How long a message that asks for nothing stays.
 const NOTICE: Duration = Duration::from_secs(4);
-/// The same for the first one, which has to be read.
-const FIRST_NOTICE: Duration = Duration::from_secs(12);
+/// The same for one that has to be read.
+const LONG_NOTICE: Duration = Duration::from_secs(12);
 const QUICK: Duration = Duration::from_millis(160);
 const FLIGHT: Duration = Duration::from_millis(280);
 /// From the picture to the corners of the viewfinder.
@@ -249,6 +249,8 @@ pub struct Page {
     pub category: usize,
     /// The open sections, by key.
     pub expanded: HashSet<String>,
+    /// What can still be changed in the photos is about to be erased.
+    pub asks_to_erase: bool,
 }
 
 impl Page {
@@ -257,6 +259,7 @@ impl Page {
         Self {
             category,
             expanded: HashSet::from([screens::preferences::LANGUAGE_SECTION.to_string()]),
+            asks_to_erase: false,
         }
     }
 }
@@ -287,7 +290,7 @@ pub enum Sheet {
     /// An earlier photo shows what a mask hides now.
     Leftover(Arc<leftover::Leftover>),
     /// These photos are about to go to the bin.
-    Bin(Arc<[PathBuf]>),
+    Bin(Arc<album::ToBin>),
     /// The picture in a white frame, with a line to type.
     Photo,
 }
@@ -296,6 +299,8 @@ pub enum Sheet {
 pub enum After {
     Stay,
     Close,
+    /// Back to the table of the photos.
+    Table,
     Open(PathBuf),
     Show(Arc<opening::Shown>),
 }
@@ -384,12 +389,12 @@ pub enum Message {
     Framed(Option<Handle>),
 
     OpenTable,
-    TableRead(Option<Arc<Album>>),
+    TableRead(Option<Arc<Album>>, Vec<Option<SystemTime>>),
     /// What the folders look like from outside.
     Glanced(usize, Vec<Option<SystemTime>>),
     /// How far, and the height that can be seen.
     TableScrolled(f32, f32),
-    Developed(File, f32, Option<Handle>),
+    Developed(File, f32, Option<photos::Developed>),
     Pick(usize, Pick),
     LetGo,
     TypeSearch(String),
@@ -399,7 +404,8 @@ pub enum Message {
     PutBack(Vec<Result<PathBuf, BinError>>),
     /// With its middle there in the window.
     KeepOnScreen(PathBuf, Option<Point>),
-    Kept(on_screen::Answer),
+    /// How many photos that was for.
+    Kept(on_screen::Answer, usize),
 
     /// The hand has been still for a moment.
     KeepWork,
@@ -421,7 +427,12 @@ pub enum Message {
     FolderPicked(Option<PathBuf>),
     AddFolder,
     FolderAdded(Option<PathBuf>),
+    /// Whether it is on the table already, by another of its names.
+    FolderKnown(PathBuf, bool),
+    /// True for the question, false to keep everything.
+    AskToErase(bool),
     EraseNegatives,
+    Erased(Option<(usize, u64)>),
     DrawerSize(Option<(usize, u64)>),
     ShowFolder,
     CopyShortcuts(String),
@@ -561,15 +572,10 @@ impl App {
         !self.prefs.welcomed && self.cannot_capture.is_none() && !has_problem
     }
 
-    /// Whether the program starts on the table: there is something to lay on it,
-    /// and nobody has asked not to show it.
+    /// Whether the program starts on the table: nobody has asked not to show it.
+    /// Without a photo to lay on it, the first screen comes back.
     fn lays_the_table(&self) -> bool {
-        let captures = &self.prefs.captures;
-        let has_files = |folder: &PathBuf| {
-            let entries = folder.read_dir();
-            entries.is_ok_and(|mut entries| entries.next().is_some())
-        };
-        captures.show_last && !self.is_welcoming() && captures.folders().iter().any(has_files)
+        self.prefs.captures.show_last && !self.is_welcoming()
     }
 
     /// What is too old goes, away from the window.
@@ -828,13 +834,13 @@ impl App {
             Message::Framed(frame) => self.frame_drawn(frame),
 
             Message::OpenTable => return self.open_table(),
-            Message::TableRead(album) => return self.table_read(album),
+            Message::TableRead(album, stamps) => return self.table_read(album, stamps),
             Message::Glanced(number, stamps) => return self.glanced(number, &stamps),
             Message::TableScrolled(scroll, sight) => {
                 let table = &mut self.table_of_photos;
                 (table.scroll, table.sight) = (scroll, sight);
             }
-            Message::Developed(photo, unit, handle) => self.developed(photo, unit, handle),
+            Message::Developed(photo, unit, developed) => self.developed(photo, unit, developed),
             Message::Pick(photo, pick) => return self.pick(photo, pick),
             Message::LetGo => return self.act(Action::LetGo),
             Message::TypeSearch(text) => return self.type_search(text),
@@ -852,7 +858,7 @@ impl App {
             Message::Binned(moved) => return self.are_binned(moved),
             Message::PutBack(back) => return self.are_back(back),
             Message::KeepOnScreen(path, at) => return self.keep_on_screen(path, at),
-            Message::Kept(answer) => return self.is_kept(answer),
+            Message::Kept(answer, count) => return self.is_kept(answer, count),
             Message::KeepWork => return self.keep_work(),
             Message::WorkKept(written, is_there) => self.work_kept(written, is_there),
             Message::Photos(photos, is_new) => {
@@ -897,6 +903,7 @@ impl App {
             Message::Category(category) => {
                 if let Some(page) = &mut self.page {
                     page.category = category;
+                    page.asks_to_erase = false;
                 }
                 return operation::snap_to(PAGE, iced::widget::scrollable::RelativeOffset::START);
             }
@@ -940,15 +947,34 @@ impl App {
             Message::AddFolder => return self.add_folder(),
             Message::FolderAdded(folder) => {
                 let back = self.after_dialog();
-                let known = self.prefs.captures.folders();
-                let Some(folder) = folder.filter(|folder| !known.contains(folder)) else {
+                let Some(folder) = folder else {
                     return back;
                 };
-                let saved = self.change_preferences(|prefs| {
+                let known = self.prefs.captures.folders();
+                let work = {
+                    let folder = folder.clone();
+                    move || is_among(&folder, &known)
+                };
+                let asked = Task::perform(background::run(work), move |is_known| {
+                    Message::FolderKnown(folder.clone(), is_known.unwrap_or_default())
+                });
+                return Task::batch([back, asked]);
+            }
+            Message::FolderKnown(folder, is_known) => {
+                if is_known {
+                    let path = dialogs::short(&folder);
+                    return self.say(t_with("others_known", &[("path", &path)]));
+                }
+                return self.change_preferences(|prefs| {
                     prefs.captures.others.push(folder.clone());
                 });
-                return Task::batch([back, saved]);
             }
+            Message::AskToErase(asks) => {
+                if let Some(page) = &mut self.page {
+                    page.asks_to_erase = asks;
+                }
+            }
+            Message::Erased(size) => return self.are_erased(size),
             Message::EraseNegatives => return self.erase_negatives(),
             Message::DrawerSize(size) => self.drawer_size = size,
             Message::ShowFolder => return self.show_folder(),
@@ -1178,7 +1204,7 @@ impl App {
         }
         self.prefs.knows_menu = true;
         self.note(|prefs| prefs.knows_menu = true);
-        self.say_for(t("menu_exists").to_string(), FIRST_NOTICE)
+        self.say_for(t("menu_exists").to_string(), LONG_NOTICE)
     }
 
     /// Where the four corners of the viewfinder go, and whether they are being

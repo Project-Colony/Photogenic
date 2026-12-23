@@ -55,8 +55,8 @@ pub fn with_bytes(path: &Path) -> Result<(RgbaImage, Vec<u8>), OpenError> {
 
 /// The same for the photos of the pile, which nobody asked to open: a file
 /// that would take a lot of memory is refused.
-pub fn small_file(path: &Path) -> Result<RgbaImage, OpenError> {
-    file_up_to(path, 40_000_000).map(|(picture, _)| picture)
+pub fn small_file(path: &Path) -> Result<(RgbaImage, Vec<u8>), OpenError> {
+    file_up_to(path, 40_000_000)
 }
 
 fn file_up_to(path: &Path, max_pixels: u64) -> Result<(RgbaImage, Vec<u8>), OpenError> {

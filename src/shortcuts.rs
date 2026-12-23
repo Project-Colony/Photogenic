@@ -145,12 +145,18 @@ pub fn lines_for(desktop: Desktop, program: &Path) -> String {
     lines.join("\n")
 }
 
-/// The frozen screen has to be there at once: Hyprland would make it appear
-/// little by little. Everything works without this line, and nobody could try it
-/// in the older file, where a wrong one puts an error on the screen.
+/// The frozen screen has to be there at once, and a photo on the screen has to
+/// follow the hand: Hyprland would do both little by little. Everything works
+/// without this line, and nobody could try it in the older file, where a wrong
+/// one puts an error on the screen.
 fn rule(desktop: Desktop) -> Option<String> {
     let line = "hl.layer_rule({ match = { namespace = \"^photogenic$\" }, no_anim = true })";
-    (desktop == Desktop::HyprlandLua).then(|| line.to_string())
+    has_rule(desktop).then(|| line.to_string())
+}
+
+/// Whether the lines end with the one that is not a key.
+pub fn has_rule(desktop: Desktop) -> bool {
+    desktop == Desktop::HyprlandLua
 }
 
 /// One word for a shell.

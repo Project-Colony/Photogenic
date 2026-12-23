@@ -153,7 +153,7 @@ fn whatever_is_done_nothing_leaks_and_everything_comes_back() {
 
         let stored = [document, &other].map(|document| to_bytes(&seal(document)).unwrap());
         assert!(stored[0] == stored[1], "session {seed}: the negative tells");
-        let again = from_bytes(&stored[0], true).unwrap();
+        let again = from_bytes(&stored[0], true).unwrap().document;
         let shades = flatten(&again).into_raw().into_iter();
         let shades = shades.zip(finished.as_raw());
         let most = shades.map(|(a, b)| a.abs_diff(*b)).max().unwrap();

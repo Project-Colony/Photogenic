@@ -509,8 +509,18 @@ fn pile<'a>(app: &App, look: &Look, places: &Places) -> Element<'a, Message> {
             open: match photo.kind {
                 Kind::Unfinished => t("photo_resume").to_string(),
                 Kind::AndMore(_) => t("key_g").to_string(),
-                Kind::File if IS_HERE => t("photo_open_or_keep").to_string(),
-                Kind::File => t("photo_open").to_string(),
+                Kind::File => {
+                    let open = if photo.is_changeable {
+                        t("photo_change")
+                    } else {
+                        t("photo_open")
+                    };
+                    if IS_HERE {
+                        format!("{open}{}", t("photo_or_keep"))
+                    } else {
+                        open.to_string()
+                    }
+                }
             },
             on_press: match photo.kind {
                 Kind::AndMore(_) => Message::OpenTable,

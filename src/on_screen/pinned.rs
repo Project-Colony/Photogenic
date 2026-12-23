@@ -65,8 +65,8 @@ pub struct Pinned {
 
 impl Pinned {
     /// `screens` has at least one, the one in use first. `rank` is how many
-    /// photos are there already: the next one leaves them in sight. `cuts_drags`
-    /// on Hyprland.
+    /// photos lie in the corner already: the next one leaves them in sight.
+    /// `cuts_drags` on Hyprland.
     pub fn new(
         pixels: (u32, u32),
         screens: Vec<Screen>,
@@ -90,16 +90,36 @@ impl Pinned {
             cuts_drags,
         };
         let size = pinned.size();
-        let (screen, step) = (pinned.area(), 30.0 * (rank % 8) as f32);
-        pinned.corner = match at {
-            Some((x, y)) => Point::new(x - size.width / 2.0, y - size.height / 2.0),
-            None => Point::new(
-                screen.width - size.width - 40.0 - step,
-                screen.height - size.height - 60.0 - step,
-            ),
-        };
+        let (screen, step) = (pinned.area(), 30.0 * rank as f32);
+        pinned.corner = Point::new(
+            screen.width - size.width - 40.0 - step,
+            screen.height - size.height - 60.0 - step,
+        );
+        if let Some(at) = at {
+            pinned.corner = pinned.around(at);
+        }
         pinned.keep_in_sight();
         pinned
+    }
+
+    /// Its corner when its middle is there.
+    fn around(&self, (x, y): (f32, f32)) -> Point {
+        let size = self.size();
+        Point::new(x - size.width / 2.0, y - size.height / 2.0)
+    }
+
+    /// Taken by a hand in the window, and let go there on the first one of
+    /// `screens`. It keeps its size.
+    pub fn lay(&mut self, at: (f32, f32), screens: Vec<Screen>) {
+        (self.screens, self.screen) = (screens, 0);
+        (self.held, self.is_pointed_at) = (None, false);
+        self.corner = self.around(at);
+        self.keep_in_sight();
+    }
+
+    /// Whether a picture of this size is still the one that was laid.
+    pub fn is_for(&self, pixels: (u32, u32)) -> bool {
+        self.pixels == pixels
     }
 
     /// The size of the picture inside the frame, `scale` pixels in a point.
@@ -333,6 +353,25 @@ mod tests {
             .collect();
         assert!(corners[0].x > corners[1].x && corners[1].y > corners[2].y);
         assert!(corners[0].x + corners[0].width as i32 <= 1920);
+    }
+
+    #[test]
+    fn a_photo_that_is_laid_elsewhere_keeps_its_size() {
+        let mut photo = pinned();
+        photo.see(at(100.0, 80.0), Instant::now());
+        photo.see(Seen::Turned(2.0), Instant::now());
+        let before = photo.part();
+        let mut screens = screens();
+        screens.reverse();
+        photo.lay((1000.0, 700.0), screens);
+        let after = photo.part();
+        assert_eq!(photo.screen(), "DP-2");
+        assert_eq!((before.width, before.height), (after.width, after.height));
+        let middle = (
+            after.x + after.width as i32 / 2,
+            after.y + after.height as i32 / 2,
+        );
+        assert_eq!(middle, (1000, 700));
     }
 
     #[test]

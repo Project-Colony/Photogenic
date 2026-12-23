@@ -107,8 +107,10 @@ fn time_in(name: &str) -> Option<DateTime> {
 
 /// The middle of `photo`, exactly as large as asked. It is made from the
 /// finished file, where nothing hidden is left, and kept nowhere.
-pub fn thumbnail(photo: &Path, width: u32, height: u32) -> Result<RgbaImage, OpenError> {
-    Ok(middle_of(&open::small_file(photo)?, width, height))
+/// With the bytes of the file, for who has to know it again.
+pub fn thumbnail(photo: &Path, width: u32, height: u32) -> Result<(RgbaImage, Vec<u8>), OpenError> {
+    let (picture, bytes) = open::small_file(photo)?;
+    Ok((middle_of(&picture, width, height), bytes))
 }
 
 pub fn middle_of(picture: &RgbaImage, width: u32, height: u32) -> RgbaImage {
@@ -196,7 +198,7 @@ mod tests {
                 image::Rgba([if is_middle { 255 } else { 0 }, 0, 0, 255])
             });
             picture.save(&path).unwrap();
-            let small = thumbnail(&path, 150, 90).unwrap();
+            let (small, _) = thumbnail(&path, 150, 90).unwrap();
             assert_eq!(small.dimensions(), (150, 90));
             assert_eq!(small.get_pixel(75, 45).0, [255, 0, 0, 255], "{width}");
         }

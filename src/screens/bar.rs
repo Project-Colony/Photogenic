@@ -4,7 +4,7 @@
 use super::places::{BAR, FOLDED, Places};
 use super::{command, shifted};
 use crate::app::desk::Desk;
-use crate::app::{Action, App, Message, Sheet};
+use crate::app::{Action, After, App, Message, Sheet};
 use crate::engine::document::area::Kind;
 use crate::engine::document::arrow::Heads;
 use crate::engine::document::badge::Count;
@@ -117,12 +117,13 @@ pub fn view<'a>(app: &App, desk: &Desk, look: &Look, places: &Places) -> Element
     .height(DISC * unit)
     .on_press(Message::Act(Action::Accept))
     .on_more(Message::Sheet(Sheet::Endings));
-    let explained = if desk.editor.has_new_crop() {
-        "done_keeps_the_crop"
-    } else if app.prefs.captures.keep_files {
-        "done_copies_and_saves"
-    } else {
-        "done_copies"
+    let goes_back = matches!(app.way_out(), After::Table);
+    let explained = match (app.prefs.captures.keep_files, goes_back) {
+        _ if desk.editor.has_new_crop() => "done_keeps_the_crop",
+        (true, false) => "done_copies_and_saves",
+        (false, false) => "done_copies",
+        (true, true) => "done_copies_and_saves_back",
+        (false, true) => "done_copies_back",
     };
     let done = hint(look, done, t(explained), t("key_enter"), beside(places));
 

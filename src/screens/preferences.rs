@@ -9,6 +9,7 @@ use crate::dates;
 use crate::i18n::{self, t, t_with};
 use crate::logging;
 use crate::preferences::{Captures, Language};
+use crate::shortcuts;
 use crate::ui::look::{mix, typography};
 use crate::ui::reach::Reach;
 use crate::ui::{Look, Press, Status, glass};
@@ -257,12 +258,19 @@ fn captures<'a>(app: &App, look: &Look) -> Element<'a, Message> {
         let words = [("count", &*count), ("size", &dates::size(size, locale))];
         t_with("negatives_size", &words)
     };
-    let mut kept = row![glass::words(look, kept, 13.0, look.muted)]
-        .spacing(14)
-        .align_y(Vertical::Center);
-    if count > 0 {
-        kept = kept.push(action(t("negatives_erase"), Message::EraseNegatives));
-    }
+    let asks = count > 0 && app.page.as_ref().is_some_and(|page| page.asks_to_erase);
+    let kept = if asks {
+        // For good, so it is not done by the first press.
+        row![
+            glass::words(look, t("negatives_erase_question"), 13.0, look.heading),
+            action(t("negatives_erase_now"), Message::EraseNegatives),
+            action(t("bin_keep"), Message::AskToErase(false)),
+        ]
+    } else {
+        let erase = action(t("negatives_erase"), Message::AskToErase(true));
+        row![glass::words(look, kept, 13.0, look.muted)].push((count > 0).then_some(erase))
+    };
+    let kept = kept.spacing(14).align_y(Vertical::Center).wrap();
     let others = captures.others.iter().map(|folder| {
         let mut without = captures.clone();
         without.others.retain(|other| other != folder);
@@ -361,9 +369,9 @@ fn switch<'a>(
 }
 
 fn shortcuts_page<'a>(app: &App, look: &Look) -> Element<'a, Message> {
-    let shortcuts = app.shortcuts();
+    let bindings = app.shortcuts();
     let lines = container(
-        text(shortcuts.clone())
+        text(bindings.clone())
             .size(look.sz(12.0))
             .font(look.typo.regular)
             .color(look.heading),
@@ -383,7 +391,7 @@ fn shortcuts_page<'a>(app: &App, look: &Look) -> Element<'a, Message> {
             "shortcuts_copy"
         }),
     )
-    .on_press(Message::CopyShortcuts(shortcuts));
+    .on_press(Message::CopyShortcuts(bindings));
     let sentence = |words: String| glass::words(look, words, 12.0, look.muted);
     let title = |key| glass::bold(look, t(key), 13.0, look.heading);
     let page =
@@ -400,6 +408,9 @@ fn shortcuts_page<'a>(app: &App, look: &Look) -> Element<'a, Message> {
             .push(sentence(super::home::where_to_paste(app.desktop)))
             .push(lines)
             .push(copy)
+            .push(
+                shortcuts::has_rule(app.desktop).then(|| sentence(t("shortcuts_rule").to_string())),
+            )
     };
     // All of them: another screen can come.
     let choice = keys_of_the_choice(app.desktop.knows_windows(), 2);

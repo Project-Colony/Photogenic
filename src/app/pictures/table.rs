@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::app::leftover::Earlier;
+use crate::engine::negative::Drawer;
 use crate::engine::negative::tests::drawn;
 use crate::engine::unfinished;
 
@@ -18,6 +19,7 @@ fn table_pictures() {
         the_pile(studio, &months);
         questions(studio);
         keeping(studio);
+        from_the_table(studio);
         readme(studio, &months);
     });
 }
@@ -184,6 +186,10 @@ fn the_bin(studio: &Studio, months: &Folder) {
     let words = format!("{} {}", t("binned_one"), t("binned_undo"));
     let _ = bench.app.say(words.replace("{keys}", "Ctrl+Z"));
     studio.save(bench, "97b-bin-done");
+    let mut bench = laid(studio, months, DESIGN);
+    bench.command("a");
+    bench.write("p");
+    studio.save(bench, "97c-too-many-for-the-screen");
 }
 
 /// The pile with work left by a program that has stopped, and a long folder.
@@ -234,6 +240,16 @@ fn questions(studio: &Studio) {
     studio.save(first(false, true), "99-first-photo-question");
     studio.save(first(true, true), "99b-first-photo-and-copy");
     studio.save(first(true, false), "99c-first-copy-only");
+    // Both files were there before the mask, and are kept since.
+    let mut bench = first(false, true);
+    let mut leftover = match &bench.app.sheet {
+        Some(Sheet::Leftover(leftover)) => (**leftover).clone(),
+        _ => panic!("a question"),
+    };
+    leftover.files.push(studio.folder.0.join("4.png"));
+    leftover.way = None;
+    bench.app.sheet = Some(Sheet::Leftover(Arc::new(leftover)));
+    studio.save(bench, "99e-first-photos-at-the-end");
     let mut bench = first(true, true);
     bench.update(Message::Resized(
         window::Id::unique(),
@@ -280,8 +296,60 @@ fn keeping(studio: &Studio) {
     bench.update(Message::Resized(window::Id::unique(), SCREEN));
     studio.save(bench, "101-preferences-captures");
     let mut bench = studio.main();
+    bench.update(Message::TogglePreferences);
+    bench.update(Message::Category(3));
+    bench.app.drawer_size = Some((42, 61_300_000));
+    bench.update(Message::AskToErase(true));
+    bench.update(Message::Resized(window::Id::unique(), SCREEN));
+    studio.save(bench, "101b-preferences-erase");
+    let mut bench = studio.main();
+    bench.app.desktop = crate::shortcuts::Desktop::HyprlandLua;
+    bench.app.cannot_capture = None;
+    bench.update(Message::ShowKeys);
+    bench.update(Message::Resized(window::Id::unique(), SCREEN));
+    studio.save(bench, "101c-preferences-keys");
+    let mut bench = studio.main();
     bench.update(Message::Sheet(Sheet::Endings));
     studio.save(bench, "102-endings");
+}
+
+/// A photo that was drawn on: found again, changed, and back to the table.
+fn from_the_table(studio: &Studio) {
+    let folder = Folder::new("changeable-photos");
+    let drawer = Drawer::new(folder.0.join("negatives"));
+    let with_drawer = || {
+        let mut app = studio.app(DESIGN);
+        app.prefs.captures.folder = Some(folder.0.clone());
+        app.drawer = Some(drawer.clone());
+        app
+    };
+    let path = folder.0.join("2026-12-23-101500-firefox.png");
+    let document = drawn();
+    crate::engine::render::flatten(&document)
+        .save(&path)
+        .unwrap();
+    drawer.keep(&path, &document).unwrap();
+    let mut bench = studio.bench(with_drawer());
+    let open = bench.app.open_table();
+    bench.run(open);
+    bench.point_at(250.0, 200.0);
+    studio.save(bench, "104-can-be-changed");
+
+    let mut bench = studio.bench(with_drawer());
+    let open = bench.app.open_table();
+    bench.run(open);
+    bench.named(Named::Home);
+    bench.named(Named::Enter);
+    let _ = bench.app.say(t("negative_partly").to_string());
+    bench.tool(Tool::Arrow);
+    bench.drag(&[(300.0, 200.0), (380.0, 260.0), (460.0, 280.0)]);
+    bench.named(Named::Escape);
+    bench.named(Named::Escape);
+    studio.save(bench, "105-back-to-the-table");
+
+    let mut bench = studio.main();
+    let _ = bench.app.say(t("negative_partly").to_string());
+    studio.save(bench, "106-partly-in-the-picture");
 }
 
 fn readme(studio: &Studio, months: &Folder) {

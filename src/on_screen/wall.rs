@@ -4,8 +4,8 @@
 //! held: they hand their photo over through a socket, and end. Both are in the
 //! folder of the session, which only the user can open.
 
-use super::pinned::{Do, Pinned};
-use super::{Answer, Request};
+use super::pinned::{Do, Pinned, Screen};
+use super::{Answer, MOST, Photo, Request};
 use crate::engine::capture;
 use crate::engine::open;
 use crate::engine::render::{card, text};
@@ -35,8 +35,12 @@ const LIMIT: Duration = Duration::from_secs(10);
 /// A screen that is switched off and on again is away for about this long.
 const SCREEN_AWAY: Duration = Duration::from_millis(700);
 
-/// Shows a photo, or takes it away when it is there. Waits for the answer: call
-/// it from a thread.
+/// How many times larger than it is shown a photo is kept: the wheel can go on
+/// for a while before the file is read again.
+const TO_GROW: u32 = 2;
+
+/// Shows some photos, or takes them away. Waits for the answer: call it from a
+/// thread.
 pub fn ask(request: &Request) -> Answer {
     if cfg!(test) {
         // The tests of the window are not Photogenic: they cannot start it.
@@ -71,6 +75,19 @@ pub fn ask(request: &Request) -> Answer {
         tracing::warn!("no photo on the screen: {error}");
         Answer::Failed
     })
+}
+
+/// Takes these photos away if they are there. Nothing is started for that.
+pub fn take_away(photos: Vec<PathBuf>) {
+    let Some(folder) = std::env::var_os("XDG_RUNTIME_DIR").filter(|_| !photos.is_empty()) else {
+        return;
+    };
+    let socket = PathBuf::from(folder).join(SOCKET);
+    if socket.exists()
+        && let Err(error) = hand_over(&socket, &Request::TakeAway(photos))
+    {
+        tracing::info!("no photo is on the screen: {error}");
+    }
 }
 
 fn send(mut to: impl Write, what: &impl serde::Serialize) -> io::Result<()> {
@@ -169,8 +186,14 @@ struct Wall {
 /// A photo on the wall.
 struct Hung {
     id: usize,
-    request: Request,
+    photo: Photo,
+    dyslexia: bool,
+    /// Its place in the corner, kept for it also when it is elsewhere.
+    rank: usize,
+    /// Smaller than the file: this process stays for hours, with several of them.
     picture: RgbaImage,
+    /// The file has more pixels than `picture`.
+    can_be_read_again: bool,
     pinned: Pinned,
     layers: Layers,
     /// The photo in its frame, as it was drawn last, and how.
@@ -179,31 +202,97 @@ struct Hung {
 
 impl Wall {
     fn ask(&mut self, request: Request) -> Answer {
-        let is_same = |hung: &Hung| hung.request.photo == request.photo;
-        if let Some(place) = self.photos.iter().position(is_same) {
-            self.photos.remove(place);
+        match request {
+            Request::Switch { photos, dyslexia } => self.switch(photos, dyslexia),
+            Request::Lay {
+                photo,
+                dyslexia,
+                at,
+            } => self.lay_at(photo, dyslexia, at),
+            Request::TakeAway(paths) => {
+                self.photos.retain(|hung| !paths.contains(&hung.photo.path));
+                Answer::TakenAway
+            }
+        }
+    }
+
+    fn place_of(&self, photo: &Path) -> Option<usize> {
+        self.photos.iter().position(|hung| hung.photo.path == photo)
+    }
+
+    fn switch(&mut self, photos: Vec<Photo>, dyslexia: bool) -> Answer {
+        let (here, new): (Vec<_>, Vec<_>) = photos
+            .into_iter()
+            .partition(|photo| self.place_of(&photo.path).is_some());
+        if new.is_empty() {
+            // Not by their captions: what was "today" yesterday is not any more.
+            let is_one = |hung: &Hung| here.iter().any(|photo| photo.path == hung.photo.path);
+            self.photos.retain(|hung| !is_one(hung));
             return Answer::TakenAway;
         }
-        let picture = match open::file(&request.photo) {
-            Ok(picture) => picture,
-            Err(_) => return Answer::Unreadable,
-        };
+        if self.photos.len() + new.len() > MOST {
+            return Answer::Full;
+        }
         let screens = capture::screens();
         if screens.is_empty() {
             return Answer::NotHere;
         }
-        let rank = self.photos.len();
+        let answers: Vec<_> = new
+            .into_iter()
+            .map(|photo| self.hang(photo, dyslexia, None, &screens))
+            .collect();
+        let problem = answers.into_iter().find(|answer| *answer != Answer::Shown);
+        problem.unwrap_or(Answer::Shown)
+    }
+
+    fn lay_at(&mut self, photo: Photo, dyslexia: bool, at: (f32, f32)) -> Answer {
+        let screens = capture::screens();
+        if screens.is_empty() {
+            return Answer::NotHere;
+        }
+        if let Some(place) = self.place_of(&photo.path) {
+            self.photos[place].pinned.lay(at, screens);
+            return if self.lay_again(place) {
+                Answer::Shown
+            } else {
+                Answer::NotHere
+            };
+        }
+        if self.photos.len() == MOST {
+            return Answer::Full;
+        }
+        self.hang(photo, dyslexia, Some(at), &screens)
+    }
+
+    fn hang(
+        &mut self,
+        photo: Photo,
+        dyslexia: bool,
+        at: Option<(f32, f32)>,
+        screens: &[Screen],
+    ) -> Answer {
+        let Ok(picture) = open::file(&photo.path) else {
+            return Answer::Unreadable;
+        };
+        // The first place in the corner that is free.
+        let is_free = |rank: &usize| self.photos.iter().all(|hung| hung.rank != *rank);
+        let rank = (0..MOST).find(is_free).unwrap_or_default();
         let is_hyprland = std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some();
-        let pinned = Pinned::new(picture.dimensions(), screens, request.at, rank, is_hyprland);
+        let screens = screens.to_vec();
+        let pinned = Pinned::new(picture.dimensions(), screens, at, rank, is_hyprland);
         self.count += 1;
         let id = self.count;
         let Some(layers) = lay(id, &pinned, &self.events) else {
             return Answer::NotHere;
         };
+        let (picture, can_be_read_again) = kept(picture, pinned.inside(1));
         self.photos.push(Hung {
             id,
-            request,
+            photo,
+            dyslexia,
+            rank,
             picture,
+            can_be_read_again,
             pinned,
             layers,
             drawn: None,
@@ -230,7 +319,7 @@ impl Wall {
                     self.photos.remove(place);
                 } else {
                     hung.pinned.set_screens(screens);
-                    self.lay_again(place);
+                    let _ = self.lay_again(place);
                 }
                 return;
             }
@@ -243,11 +332,11 @@ impl Wall {
                 hung.layers.put(0, hung.pinned.part());
                 hung.paint();
             }
-            Do::ChangeScreen => self.lay_again(place),
+            Do::ChangeScreen => drop(self.lay_again(place)),
             Do::OpenInEditor => {
                 let program = programs::photogenic()
                     .arg("--")
-                    .arg(&hung.request.photo)
+                    .arg(&hung.photo.path)
                     .spawn();
                 if let Ok(mut program) = program {
                     thread::spawn(move || program.wait());
@@ -257,17 +346,32 @@ impl Wall {
         }
     }
 
-    /// On another screen, or on the same one that has come back.
-    fn lay_again(&mut self, place: usize) {
+    /// On another screen, or on the same one that has come back. False when the
+    /// desktop has no place for it any more: it is gone.
+    fn lay_again(&mut self, place: usize) -> bool {
         self.count += 1;
         let hung = &mut self.photos[place];
         // What the old surface still says is not for the new one.
         hung.id = self.count;
-        match lay(hung.id, &hung.pinned, &self.events) {
+        let layers = lay(hung.id, &hung.pinned, &self.events);
+        let is_there = layers.is_some();
+        match layers {
             Some(layers) => hung.layers = layers,
             None => drop(self.photos.remove(place)),
         }
+        is_there
     }
+}
+
+/// `picture` as it is kept when `inside` of it is shown, and whether it is
+/// smaller than it was.
+fn kept(picture: RgbaImage, (width, height): (u32, u32)) -> (RgbaImage, bool) {
+    let (width, height) = (width * TO_GROW, height * TO_GROW);
+    if width >= picture.width() || height >= picture.height() {
+        return (picture, false);
+    }
+    let small = image::imageops::thumbnail(&picture, width, height);
+    (small, true)
 }
 
 /// An empty surface: the picture comes once the desktop has said how many pixels
@@ -291,12 +395,16 @@ impl Hung {
     fn paint(&mut self) {
         let scale = self.pinned.scale;
         let inside = self.pinned.inside(scale);
+        if self.can_be_read_again && inside.0 > self.picture.width() {
+            self.read_again(inside);
+        }
         if self.drawn.as_ref().is_none_or(|(size, _)| *size != inside) {
             let photo = photo(
                 &self.picture,
                 inside,
                 self.pinned.unit(scale),
-                &self.request,
+                &self.photo.caption,
+                self.dyslexia,
             );
             self.drawn = Some((inside, Arc::new(photo)));
         }
@@ -323,10 +431,27 @@ impl Hung {
         };
         self.layers.show(0, marks);
     }
+
+    /// The hand makes the photo larger than what is kept of it. When its file is
+    /// gone, or is another picture now, what is kept has to do.
+    fn read_again(&mut self, inside: (u32, u32)) {
+        let whole = open::file(&self.photo.path).ok();
+        let whole = whole.filter(|picture| self.pinned.is_for(picture.dimensions()));
+        match whole {
+            Some(whole) => (self.picture, self.can_be_read_again) = kept(whole, inside),
+            None => self.can_be_read_again = false,
+        }
+    }
 }
 
 /// The photo in its frame, its picture `inside` pixels large.
-fn photo(picture: &RgbaImage, inside: (u32, u32), unit: f32, request: &Request) -> RgbaImage {
+fn photo(
+    picture: &RgbaImage,
+    inside: (u32, u32),
+    unit: f32,
+    caption: &str,
+    dyslexia: bool,
+) -> RgbaImage {
     static FONTS: OnceLock<()> = OnceLock::new();
     FONTS.get_or_init(text::load_fonts);
     let (width, height) = inside;
@@ -337,8 +462,8 @@ fn photo(picture: &RgbaImage, inside: (u32, u32), unit: f32, request: &Request) 
         // Larger than it is: its pixels stay squares.
         image::imageops::resize(picture, width, height, image::imageops::FilterType::Nearest)
     };
-    let font = text::caption_font(request.dyslexia);
-    card::card(&resized, &request.caption, font, unit)
+    let font = text::caption_font(dyslexia);
+    card::card(&resized, caption, font, unit)
 }
 
 /// The same picture for every photo, as long as the size does not change.

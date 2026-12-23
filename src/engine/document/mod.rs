@@ -290,9 +290,15 @@ impl Document {
     /// To call once a copy or a save of `finished`, a [`Self::snapshot`], has
     /// worked. It can be the one of another picture, shown in the meantime.
     pub fn mark_kept(&mut self, finished: &Self) {
-        if Arc::ptr_eq(&self.picture, &finished.picture) {
+        if self.has_same_picture(finished) {
             self.kept = finished.state.clone();
         }
+    }
+
+    /// Whether `other` is a [`Self::snapshot`] of this one, whatever was drawn
+    /// since.
+    pub fn has_same_picture(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.picture, &other.picture)
     }
 
     /// Whether `other`, a [`Self::snapshot`], has the same objects and the same

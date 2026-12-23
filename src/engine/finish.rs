@@ -70,6 +70,8 @@ pub struct Finished {
     /// The same picture in its white frame.
     pub photo: Option<Result<PathBuf, SaveError>>,
     pub binned: Vec<Result<Binned, BinError>>,
+    /// A file that had to go to the bin is still where it was.
+    pub leaves_a_file: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -199,6 +201,8 @@ pub fn finish(picture: &RgbaImage, wanted: Wanted) -> Finished {
     if finished.problems().is_empty() {
         finished.binned = wanted.bin.iter().map(|file| bin::put_in(file)).collect();
     }
+    let binned = finished.binned.iter().filter(|binned| binned.is_ok());
+    finished.leaves_a_file = binned.count() < wanted.bin.len();
     if let Some(kept) = kept.filter(|_| wanted.announce && finished.problems().is_empty()) {
         let file = finished.file();
         kept.announce(&Announcement {
@@ -226,6 +230,7 @@ fn failed(wanted: &Wanted, kind: io::ErrorKind) -> Finished {
             })
         }),
         piped: wanted.pipe.then_some(Err(kind)),
+        leaves_a_file: !wanted.bin.is_empty(),
         ..Finished::default()
     }
 }

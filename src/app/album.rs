@@ -2,10 +2,10 @@
 //! what the keys and the pointer do to them.
 
 use super::keys::Action;
-use super::photos::develop_one;
+use super::photos::{Developed, develop_one};
 use super::{After, App, Message, Sheet, Stage};
 use crate::dates;
-use crate::engine::album::{Album, Query};
+use crate::engine::album::{Album, Query, stamp};
 use crate::engine::bin::{self, BinError, Binned};
 use crate::engine::photos::Photo;
 use crate::engine::{background, clipboard, open, save, unfinished};
@@ -33,7 +33,7 @@ const AT_ONCE: usize = 4;
 /// How often the folders are looked at while the table is open.
 const GLANCE: Duration = Duration::from_secs(2);
 /// The most names that the question of the bin lists.
-pub const LISTED: usize = 200;
+const LISTED: usize = 200;
 
 pub struct Table {
     /// It covers the rest. Otherwise it only remembers where it was.
@@ -60,10 +60,39 @@ pub struct Table {
     pub developed: usize,
 }
 
+/// The photos that are about to go to the bin, once the user has read this.
+pub struct ToBin {
+    pub paths: Vec<PathBuf>,
+    /// The bytes of all of them.
+    pub size: u64,
+    /// The names of the first ones, and when they were taken.
+    pub lines: Vec<[String; 2]>,
+    /// One of them is work without a file, which the bin cannot keep.
+    pub has_work: bool,
+}
+
+impl ToBin {
+    /// Read once: a whole folder can be chosen, and the window is drawn again
+    /// each time the pointer moves.
+    fn new(photos: &[&Photo]) -> Self {
+        let lines = photos.iter().take(LISTED).map(|photo| {
+            let when = photo.taken.strftime("%d/%m/%Y %H:%M").to_string();
+            [screens::table::name_of(photo), when]
+        });
+        let mut paths = photos.iter().map(|photo| &photo.path);
+        Self {
+            size: photos.iter().map(|photo| photo.size).sum(),
+            lines: lines.collect(),
+            paths: paths.clone().cloned().collect(),
+            has_work: paths.any(|path| unfinished::is_unfinished(path)),
+        }
+    }
+}
+
 /// A photo as it is drawn on the table.
 struct Print {
     /// `None` for a file that cannot be read.
-    handle: Option<Handle>,
+    developed: Option<Developed>,
     /// The file as it was then: another program can write it again.
     modified: SystemTime,
     size: u64,
@@ -125,7 +154,23 @@ impl Table {
     /// The picture to draw for a photo, `None` while it is being read.
     pub fn print(&self, place: usize) -> Option<Option<Handle>> {
         let print = self.prints.get(&self.photos().get(place)?.path)?;
-        Some(print.handle.clone())
+        Some(print.developed.as_ref().map(|photo| photo.handle.clone()))
+    }
+
+    /// Whether what was drawn on a photo in sight can still be changed.
+    pub fn is_changeable(&self, place: usize) -> bool {
+        let photo = self.photos().get(place);
+        let print = photo.and_then(|photo| self.prints.get(&photo.path));
+        let developed = print.and_then(|print| print.developed.as_ref());
+        developed.is_some_and(|photo| photo.is_changeable)
+    }
+
+    /// Whether a search is for other photos than this one.
+    pub fn is_left_out(&self, place: usize) -> bool {
+        let search = self.search.as_ref();
+        search.is_some_and(|search| {
+            !search.text.trim().is_empty() && search.found.binary_search(&place).is_err()
+        })
     }
 
     /// The photos of the parts of the table that can be seen, and of `more` times
@@ -203,28 +248,35 @@ impl App {
             return Task::none();
         }
         let folders = self.prefs.captures.folders();
-        self.table_of_photos.stamps = stamps(&folders);
         let works = self.left_behind();
         Task::perform(
             background::run(move || {
-                let mut album = Album::read(&folders);
+                let (mut album, stamps) = Album::read(&folders);
                 if !works.is_empty() {
                     album.photos.extend(works.into_iter().filter_map(work));
                     crate::engine::photos::sort(&mut album.photos);
                     album = Album::new(album.photos);
                 }
-                Arc::new(album)
+                (Arc::new(album), stamps)
             }),
-            Message::TableRead,
+            |read| {
+                let (album, stamps) = read.unzip();
+                Message::TableRead(album, stamps.unwrap_or_default())
+            },
         )
     }
 
-    pub(super) fn table_read(&mut self, album: Option<Arc<Album>>) -> Task<Message> {
+    pub(super) fn table_read(
+        &mut self,
+        album: Option<Arc<Album>>,
+        stamps: Vec<Option<SystemTime>>,
+    ) -> Task<Message> {
         let Some(album) = album else {
             return self.warn(t("table_unreadable").to_string());
         };
         let table = &mut self.table_of_photos;
         let is_first = table.album.is_none();
+        table.stamps = stamps;
         if album.is_empty() && matches!(self.stage, Stage::Home { .. }) {
             // The first screen says how to start.
             table.is_open = false;
@@ -308,6 +360,7 @@ impl App {
     fn develop(&mut self, unit: f32) -> Task<Message> {
         let unit = (unit * self.scale_factor).clamp(0.6, 3.0);
         let font = ui_font();
+        let drawer = self.drawer.clone();
         let table = &mut self.table_of_photos;
         let Some(album) = table.album.clone() else {
             return Task::none();
@@ -336,15 +389,16 @@ impl App {
             let photo = photo.clone();
             let read = photo.clone();
             let caption = dates::time(photo.taken);
-            let work = move || develop_one(&read.path, &caption, font, unit);
-            tasks.push(Task::perform(background::run(work), move |handle| {
-                Message::Developed(photo.clone(), unit, handle.flatten())
+            let drawer = drawer.clone();
+            let work = move || develop_one(&read.path, &caption, font, unit, drawer.as_ref());
+            tasks.push(Task::perform(background::run(work), move |developed| {
+                Message::Developed(photo.clone(), unit, developed.flatten())
             }));
         }
         Task::batch(tasks)
     }
 
-    pub(super) fn developed(&mut self, photo: Photo, unit: f32, handle: Option<Handle>) {
+    pub(super) fn developed(&mut self, photo: Photo, unit: f32, developed: Option<Developed>) {
         let table = &mut self.table_of_photos;
         table.developing.remove(&photo.path);
         #[cfg(test)]
@@ -352,7 +406,7 @@ impl App {
             table.developed += 1;
         }
         let print = Print {
-            handle,
+            developed,
             modified: photo.modified,
             size: photo.size,
             unit,
@@ -524,10 +578,9 @@ impl App {
             Action::CopyFile => return self.copy_picked(true),
             Action::Keep => return self.keep_picked(),
             Action::Delete => {
-                let picked = table.picked_photos().into_iter();
-                let picked: Vec<_> = picked.map(|photo| photo.path.clone()).collect();
+                let picked = table.picked_photos();
                 if !picked.is_empty() {
-                    self.sheet = Some(Sheet::Bin(picked.into()));
+                    self.sheet = Some(Sheet::Bin(Arc::new(ToBin::new(&picked))));
                 }
             }
             Action::Undo => return self.put_back(),
@@ -599,31 +652,23 @@ impl App {
         })
     }
 
-    fn keep_picked(&mut self) -> Task<Message> {
-        let picked = self.table_of_photos.picked_photos().into_iter();
-        let paths: Vec<_> = picked.map(|photo| photo.path.clone()).collect();
-        Task::batch(
-            paths
-                .into_iter()
-                .map(|path| self.keep_on_screen(path, None)),
-        )
-    }
-
     /// The user has read the list and said yes.
-    pub(super) fn put_in_bin(&mut self, paths: Arc<[PathBuf]>) -> Task<Message> {
+    pub(super) fn put_in_bin(&mut self, asked: Arc<ToBin>) -> Task<Message> {
         self.sheet = None;
         let drawer = self.drawer.clone();
         let work = move || {
-            let (works, photos): (Vec<_>, Vec<_>) = paths
+            let (works, photos): (Vec<_>, Vec<_>) = asked
+                .paths
                 .iter()
                 .partition(|path| unfinished::is_unfinished(path));
             for work in works {
                 unfinished::discard(work);
             }
             let moved = photos.into_iter().map(|photo| {
+                let mark = drawer.as_ref().map(|drawer| (drawer, drawer.mark(photo)));
                 let binned = bin::put_in(photo)?;
-                if let Some(drawer) = &drawer {
-                    drawer.set_aside(photo);
+                if let Some((drawer, mark)) = mark {
+                    drawer.set_aside(&mark);
                 }
                 Ok(binned)
             });
@@ -676,7 +721,7 @@ impl App {
             let back = last.iter().map(|binned| {
                 let back = bin::put_back(binned)?;
                 if let Some(drawer) = &drawer {
-                    drawer.bring_back(&binned.photo);
+                    drawer.bring_back(&drawer.mark(&back));
                 }
                 Ok(back)
             });
@@ -733,9 +778,7 @@ fn sorted<T>(done: Vec<Result<T, BinError>>) -> (Vec<T>, Vec<String>) {
 
 fn stamps(folders: &[PathBuf]) -> Vec<Option<SystemTime>> {
     let folders = folders.iter();
-    folders
-        .map(|folder| folder.metadata().ok()?.modified().ok())
-        .collect()
+    folders.map(|folder| stamp(folder)).collect()
 }
 
 /// Unfinished work has its place among the photos, at the time it stopped.

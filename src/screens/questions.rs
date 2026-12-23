@@ -2,12 +2,11 @@
 
 use super::panels::over_everything;
 use super::places::Places;
-use crate::app::album::LISTED;
+use crate::app::album::ToBin;
 use crate::app::as_photo::{CAPTION, ratio};
 use crate::app::leftover::Leftover;
 use crate::app::{self, After, App, Message, Way};
 use crate::dates;
-use crate::engine::photos::Photo;
 use crate::i18n::{self, t, t_with};
 use crate::ui::Look;
 use crate::ui::glass::{Weight, bold, button, panel, words};
@@ -16,7 +15,6 @@ use iced::widget::{
     Column, Row, column, container, image, pin, scrollable, space, stack, text_input,
 };
 use iced::{Color, Element, Length, Padding, Point, Size};
-use std::path::{Path, PathBuf};
 
 type Answers = Vec<(&'static str, Weight, Message)>;
 
@@ -65,6 +63,15 @@ pub fn about_work<'a>(
             },
             "question_close_anyway",
         ),
+        After::Table => (
+            "question_table",
+            if is_kept {
+                "question_copy_and_save"
+            } else {
+                "question_copy"
+            },
+            "question_table_anyway",
+        ),
         After::Open(_) | After::Show(_) => (
             "question_replace",
             if is_kept {
@@ -94,71 +101,60 @@ pub fn about_the_first<'a>(
     look: &Look,
     places: &Places,
 ) -> Element<'a, Message> {
-    let sentence = |words: String| crate::ui::glass::words(look, words, 13.0, look.glass_muted);
-    let mut details = Vec::new();
-    let has_files = !leftover.files.is_empty();
-    if has_files {
-        let several = leftover.files.len() > 1;
-        let key = if several { "first_files" } else { "first_file" };
-        details.push(sentence(t(key).to_string()).into());
-        for file in &leftover.files {
-            details.push(words(look, app::short(file), 13.0, look.glass_ink).into());
-        }
-    }
-    let key = if leftover.was_copied {
-        "first_copied"
-    } else {
-        "first_history"
-    };
-    details.push(sentence(t(key).to_string()).into());
-
+    let sentence = |key| words(look, t(key), 13.0, look.glass_muted).into();
     let ends = leftover.way.is_some();
-    let answers = if has_files {
-        let to_bin = if ends { "first_bin_done" } else { "first_bin" };
-        let keep = if ends {
-            "first_keep_done"
-        } else {
-            "first_keep"
-        };
-        vec![
-            (to_bin, Weight::Main, Message::AnswerLeftover(true)),
-            (keep, Weight::Other, Message::AnswerLeftover(false)),
-            ("question_back", Weight::Other, Message::CloseSheet),
-        ]
-    } else {
-        let done = if ends { "first_done" } else { "first_close" };
-        vec![
-            (done, Weight::Main, Message::AnswerLeftover(false)),
-            ("question_back", Weight::Other, Message::CloseSheet),
-        ]
+    let no = ("question_back", Weight::Other, Message::CloseSheet);
+    let (title, details, answers) = match &leftover.files[..] {
+        // No file shows it, and nothing can be done from here.
+        [] => {
+            let go_on = if ends { "first_done" } else { "first_close" };
+            (
+                "first_copy_title",
+                vec![sentence("first_copy_only")],
+                vec![(go_on, Weight::Main, Message::AnswerLeftover(false)), no],
+            )
+        }
+        files => {
+            let one_or = |one, several| if files.len() == 1 { one } else { several };
+            let mut details = vec![sentence(one_or("first_file", "first_files"))];
+            let names = files.iter().map(|file| app::short(file));
+            details.extend(names.map(|name| words(look, name, 13.0, look.glass_ink).into()));
+            details.push(sentence(if leftover.was_copied {
+                "first_copied"
+            } else {
+                "first_history"
+            }));
+            let (to_bin, keep) = if ends {
+                (
+                    one_or("first_bin_done", "firsts_bin_done"),
+                    one_or("first_keep_done", "firsts_keep_done"),
+                )
+            } else {
+                (
+                    one_or("first_bin", "firsts_bin"),
+                    one_or("first_keep", "firsts_keep"),
+                )
+            };
+            let answers = vec![
+                (to_bin, Weight::Main, Message::AnswerLeftover(true)),
+                (keep, Weight::Other, Message::AnswerLeftover(false)),
+                no,
+            ];
+            (one_or("first_title", "firsts_title"), details, answers)
+        }
     };
-    ask(look, places, t("first_title"), details, answers)
+    ask(look, places, t(title), details, answers)
 }
 
-/// Every photo that would go to the bin, by its name.
-pub fn about_the_bin<'a>(
-    paths: &[PathBuf],
-    photos: &[Photo],
-    look: &Look,
-    places: &Places,
-) -> Element<'a, Message> {
+/// The photos that would go to the bin, by their names.
+pub fn about_the_bin<'a>(photos: &ToBin, look: &Look, places: &Places) -> Element<'a, Message> {
     let locale = i18n::locale();
-    let known = |path: &Path| photos.iter().find(|photo| photo.path == path);
-    let size: u64 = paths
-        .iter()
-        .filter_map(|path| known(path).map(|photo| photo.size))
-        .sum();
-    let count = dates::count(paths.len(), locale);
-    let title = match paths.len() {
+    let total = photos.paths.len();
+    let title = match total {
         1 => t("bin_one").to_string(),
-        _ => t_with("bin_several", &[("count", &count)]),
+        _ => t_with("bin_several", &[("count", &dates::count(total, locale))]),
     };
-    let lines = paths.iter().take(LISTED).map(|path| {
-        let photo = known(path);
-        let name = photo.map_or_else(|| app::short(path), super::table::name_of);
-        let when = photo.map_or_else(String::new, |photo| {
-            photo.taken.strftime("%d/%m/%Y %H:%M").to_string()
-        });
+    let lines = photos.lines.iter().map(|[name, when]| {
         Row::new()
             .push(words(look, name, 13.0, look.glass_ink).width(Length::Fill))
             .push(words(look, when, 13.0, look.glass_muted))
@@ -166,28 +162,25 @@ pub fn about_the_bin<'a>(
             .into()
     });
     let mut list = Column::with_children(lines).spacing(look.px(5.0));
-    if paths.len() > LISTED {
-        let more = dates::count(paths.len() - LISTED, locale);
-        let more = t_with("and_more", &[("count", &more)]);
+    let more = total - photos.lines.len();
+    if more > 0 {
+        let more = t_with("and_more", &[("count", &dates::count(more, locale))]);
         list = list.push(words(look, more, 13.0, look.glass_muted));
     }
     let list = container(scrollable(
         container(list).padding(Padding::ZERO.right(look.px(16.0))),
     ))
     .max_height((places.window.height - look.px(230.0)).clamp(40.0, look.px(260.0)));
-    let has_work = paths
-        .iter()
-        .any(|path| crate::engine::unfinished::is_unfinished(path));
-    let detail = match paths.len() {
+    let detail = match total {
         1 => "bin_detail_one",
         _ => "bin_detail",
     };
-    let detail = t_with(detail, &[("size", &dates::size(size, locale))]);
+    let detail = t_with(detail, &[("size", &dates::size(photos.size, locale))]);
     let mut details = vec![
         list.into(),
         words(look, detail, 13.0, look.glass_muted).into(),
     ];
-    if has_work {
+    if photos.has_work {
         details.push(words(look, t("bin_work"), 13.0, look.glass_error).into());
     }
     let answers = vec![

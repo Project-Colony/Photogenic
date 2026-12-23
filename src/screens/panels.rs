@@ -32,9 +32,7 @@ pub fn sheet<'a>(
         (Sheet::Endings, Some(_)) => bar::endings(look, places),
         (Sheet::Question(after), _) => questions::about_work(app, after, look, places),
         (Sheet::Leftover(leftover), _) => questions::about_the_first(leftover, look, places),
-        (Sheet::Bin(paths), _) => {
-            questions::about_the_bin(paths, app.table_of_photos.photos(), look, places)
-        }
+        (Sheet::Bin(photos), _) => questions::about_the_bin(photos, look, places),
         (Sheet::Photo, _) => questions::as_photo(app, look, places),
         (Sheet::Help, _) => help(app, look, places),
         (Sheet::Menu(at), Some(desk)) => menu(desk, *at, look, places),
@@ -60,7 +58,7 @@ fn kept<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
 
 /// Without the keys of what this system does not have.
 fn here(lines: Vec<(String, &'static str)>) -> Vec<(String, &'static str)> {
-    let is_here = |(_, does): &(String, &'static str)| IS_HERE || *does != "photo_keep";
+    let is_here = |(_, does): &(String, &'static str)| IS_HERE || *does != "help_keep";
     lines.into_iter().filter(is_here).collect()
 }
 
@@ -132,11 +130,11 @@ pub fn keys_of_the_editor() -> [Keys; 5] {
         Keys {
             title: "help_program",
             lines: here(vec![
-                (command("key_o"), "home_open"),
-                (command("key_v"), "home_paste"),
-                (t("key_g").to_string(), "photos_all"),
-                (t("key_p_on_photo").to_string(), "photo_keep"),
-                (command("key_comma"), "settings_title"),
+                (command("key_o"), "help_open"),
+                (command("key_v"), "help_paste"),
+                (t("key_g").to_string(), "help_album"),
+                (t("key_p_on_photo").to_string(), "help_keep"),
+                (command("key_comma"), "help_preferences"),
                 (t("key_tab").to_string(), "help_tab"),
                 ("F1".to_string(), "help_keys"),
             ]),
@@ -145,12 +143,12 @@ pub fn keys_of_the_editor() -> [Keys; 5] {
 }
 
 fn keys_of_the_first_screen(can_capture: bool) -> Keys {
-    let capture = can_capture.then(|| (command("key_n"), "home_capture"));
+    let capture = can_capture.then(|| (command("key_n"), "help_capture"));
     let others = vec![
-        (t("key_g").to_string(), "photos_all"),
-        (command("key_o"), "home_open"),
-        (command("key_v"), "home_paste"),
-        (command("key_comma"), "settings_title"),
+        (t("key_g").to_string(), "help_album"),
+        (command("key_o"), "help_open"),
+        (command("key_v"), "help_paste"),
+        (command("key_comma"), "help_preferences"),
         (t("key_tab").to_string(), "help_tab"),
         ("F11".to_string(), "help_full"),
         (t("key_escape").to_string(), "help_close"),
@@ -179,7 +177,7 @@ pub fn keys_of_the_table() -> [Keys; 3] {
             lines: vec![
                 (t("key_space").to_string(), "help_table_space"),
                 (
-                    format!("{}, {}", command("key_click"), shift_and("key_click")),
+                    format!("{}, {}", command("key_a_click"), shift_and("key_click")),
                     "help_table_more",
                 ),
                 (shift_and("key_arrows"), "help_table_extend"),
@@ -193,10 +191,10 @@ pub fn keys_of_the_table() -> [Keys; 3] {
                 (t("key_enter").to_string(), "help_table_open"),
                 (t("key_c").to_string(), "help_table_copy"),
                 (shifted("key_c"), "help_table_copy_files"),
-                (t("key_p").to_string(), "photo_keep"),
-                (t("key_delete").to_string(), "photo_bin"),
+                (t("key_p").to_string(), "help_keep"),
+                (t("key_delete").to_string(), "help_table_bin"),
                 (command("key_z"), "help_table_back"),
-                (command("key_n"), "home_capture"),
+                (command("key_n"), "help_capture"),
             ]),
         },
     ]

@@ -142,6 +142,15 @@ impl Area {
         (start < end).then(|| [from + (to - from) * start, from + (to - from) * end])
     }
 
+    /// The ellipse in the area as straight lines, back to its first point.
+    pub fn ellipse(&self) -> impl Iterator<Item = Point> {
+        let (middle, half) = (self.area.center(), self.area.size() * 0.5);
+        (0..=SEGMENTS).map(move |step| {
+            let turn = f32::from(step) / f32::from(SEGMENTS) * std::f32::consts::TAU;
+            middle + Vector::new(half.width * turn.cos(), half.height * turn.sin())
+        })
+    }
+
     /// Whether it is at `point`. A shape without a ground is only its line, or
     /// nothing inside it could be caught. `reach` has half of the line in it.
     pub fn is_at(&self, point: Point, reach: f32) -> bool {
@@ -159,13 +168,10 @@ impl Area {
             Kind::Outline | Kind::Spotlight => edge(),
             Kind::Full | Kind::Highlight => self.area.expand(reach).contains(point),
             Kind::Ellipse => {
-                let (middle, half) = (self.area.center(), self.area.size() * 0.5);
-                let at = |step: u8| {
-                    let turn = f32::from(step) / f32::from(SEGMENTS) * std::f32::consts::TAU;
-                    middle + Vector::new(half.width * turn.cos(), half.height * turn.sin())
-                };
-                (0..SEGMENTS)
-                    .any(|step| distance_to_segment(point, at(step), at(step + 1)) <= reach)
+                let points: Vec<_> = self.ellipse().collect();
+                points
+                    .windows(2)
+                    .any(|ends| distance_to_segment(point, ends[0], ends[1]) <= reach)
             }
             Kind::CallOut => {
                 let is_on_link = |[a, b]: [Point; 2]| distance_to_segment(point, a, b) <= reach;

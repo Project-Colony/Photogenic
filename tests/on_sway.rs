@@ -143,29 +143,42 @@ fn a_known_screen_is_captured_copied_and_waited_for() {
     // The corners of the countdown were over the same desktop.
     assert!(sway.screen(&["--delay", "1"]) == ground);
 
-    // A photo stays on the screen, over the ground, until it is asked for again.
+    // A photo stays on the screen, over the ground, where the hand has put it,
+    // until it is taken away.
     let photo = sway.folder.join("photo.png");
     let blue = Rgba([10, 20, 230, 255]);
     RgbaImage::from_pixel(120, 80, blue).save(&photo).unwrap();
-    let keep = || {
+    let ask = |request: String| {
         let mut shower = sway.command(env!("CARGO_BIN_EXE_photogenic"), &["keep-on-screen"]);
         let mut shower = shower
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .spawn()
             .unwrap();
-        let path = photo.display();
-        let request =
-            format!(r#"{{"photo":"{path}","caption":"","dyslexia":false,"at":[320.0,200.0]}}"#);
         let mut input = shower.stdin.take().unwrap();
         writeln!(input, "{request}").unwrap();
         shower
     };
-    let mut first = keep();
-    wait_for("photo on the screen", || {
-        (*sway.screen(&[]).get_pixel(320, 200) == blue).then_some(())
-    });
-    assert!(keep().wait().unwrap().success());
+    let path = photo.display();
+    let lay = |x: u32, y: u32| {
+        let photo = format!(r#"{{"path":"{path}","caption":""}}"#);
+        ask(format!(
+            r#"{{"lay":{{"photo":{photo},"dyslexia":false,"at":[{x},{y}]}}}}"#
+        ))
+    };
+    let shows = |x, y| {
+        wait_for("photo on the screen", || {
+            (*sway.screen(&[]).get_pixel(x, y) == blue).then_some(())
+        });
+    };
+    let mut first = lay(320, 200);
+    shows(320, 200);
+    assert!(lay(120, 100).wait().unwrap().success());
+    shows(120, 100);
+    let screen = sway.screen(&[]);
+    assert!(screen.get_pixel(320, 200) == ground.get_pixel(320, 200));
+    let mut gone = ask(format!(r#"{{"take_away":["{path}"]}}"#));
+    assert!(gone.wait().unwrap().success());
     assert!(first.wait().unwrap().success(), "it was the last one");
     assert!(sway.screen(&[]) == ground);
 

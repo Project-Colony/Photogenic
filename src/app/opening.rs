@@ -3,7 +3,7 @@
 use super::{App, Message};
 use crate::engine::background;
 use crate::engine::document::Document;
-use crate::engine::negative::{Drawer, FormError, Found};
+use crate::engine::negative::{Drawer, FormError, Found, Sealed};
 use crate::engine::{open, unfinished};
 use crate::i18n::t;
 use iced::Task;
@@ -18,8 +18,23 @@ pub struct Shown {
     pub file: Option<PathBuf>,
     /// The file of the work that a stopped program has left.
     pub work: Option<PathBuf>,
-    /// Why nothing can be changed in it, when something was drawn on it once.
-    pub note: Option<&'static str>,
+    /// Why something that was drawn on it once cannot be changed.
+    pub note: Option<Note>,
+}
+
+/// The key of a sentence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Note {
+    /// As it has to be.
+    Fact(&'static str),
+    Problem(&'static str),
+}
+
+impl Note {
+    /// A mask or the crop took something else with it.
+    fn of(sealed: &Sealed) -> Option<Self> {
+        sealed.has_laid.then_some(Self::Fact("negative_partly"))
+    }
 }
 
 impl Shown {
@@ -48,11 +63,11 @@ impl App {
 fn read(path: &Path, drawer: Option<&Drawer>) -> Result<Shown, String> {
     if unfinished::is_unfinished(path) {
         return match unfinished::open(path) {
-            Ok(document) => Ok(Shown {
-                document,
+            Ok(sealed) => Ok(Shown {
+                note: Note::of(&sealed),
+                document: sealed.document,
                 file: None,
                 work: Some(path.to_path_buf()),
-                note: None,
             }),
             Err(FormError::Newer) => Err(t("work_newer").to_string()),
             Err(FormError::Damaged) => {
@@ -65,18 +80,19 @@ fn read(path: &Path, drawer: Option<&Drawer>) -> Result<Shown, String> {
     let (picture, bytes) = open::with_bytes(path).map_err(|problem| problem.message())?;
     let found = drawer.map_or(Found::Nothing, |drawer| drawer.find(path, &bytes));
     let note = match found {
-        Found::Negative(document) => {
+        Found::Negative(sealed) => {
             return Ok(Shown {
-                document: *document,
+                note: Note::of(&sealed),
+                document: sealed.document,
                 file: Some(path.to_path_buf()),
                 work: None,
-                note: None,
             });
         }
         Found::Nothing => None,
-        Found::Changed => Some(t("negative_changed")),
-        Found::Newer => Some(t("negative_newer")),
-        Found::Damaged => Some(t("negative_damaged")),
+        Found::Flat => Some(Note::Fact("negative_flat")),
+        Found::Changed => Some(Note::Problem("negative_changed")),
+        Found::Newer => Some(Note::Problem("negative_newer")),
+        Found::Damaged => Some(Note::Problem("negative_damaged")),
     };
     Ok(Shown {
         document: Document::new(Arc::new(picture), 1.0),

@@ -2,7 +2,15 @@
 
 use super::photos::{self, Photo};
 use jiff::civil::Date;
-use std::path::PathBuf;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, Instant, SystemTime};
+
+/// How long the folders have to answer, all together. A disk of the network can
+/// hang for ever.
+const PATIENCE: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Default, PartialEq)]
 pub struct Album {
@@ -25,20 +33,29 @@ pub struct Group {
 }
 
 impl Album {
-    /// Reads `folders` in place. One that cannot be read is left out, and its
-    /// photos are missing: the log says why.
-    pub fn read(folders: &[PathBuf]) -> Self {
-        let mut all = Vec::new();
-        for folder in folders {
-            match photos::all(folder) {
-                Ok(photos) => all.extend(photos),
+    /// Reads `folders` in place, and says what [`stamp`] each one had. One that
+    /// cannot be read is left out, and its photos are missing: the log says why.
+    pub fn read(folders: &[PathBuf]) -> (Self, Vec<Option<SystemTime>>) {
+        let answers = in_each(folders, |folder| {
+            (stamp(folder), real(folder), photos::all(folder))
+        });
+        let (mut all, mut stamps, mut known) = (Vec::new(), Vec::new(), HashSet::new());
+        for (folder, answer) in folders.iter().zip(answers) {
+            let Some((stamp, real, photos)) = answer else {
+                tracing::warn!("{} does not answer", folder.display());
+                stamps.push(None);
+                continue;
+            };
+            stamps.push(stamp);
+            match photos {
+                // The same folder can be there twice, by two of its names.
+                Ok(photos) if known.insert(real) => all.extend(photos),
+                Ok(_) => {}
                 Err(error) => tracing::warn!("cannot list {}: {error}", folder.display()),
             }
         }
-        // The same folder can be there twice, by two of its names.
         photos::sort(&mut all);
-        all.dedup_by(|a, b| a.path == b.path);
-        Self::new(all)
+        (Self::new(all), stamps)
     }
 
     /// `photos` are in order.
@@ -63,6 +80,45 @@ impl Album {
             .map(|(place, _)| place)
             .collect()
     }
+}
+
+/// When something was last added to or taken from a folder.
+pub fn stamp(folder: &Path) -> Option<SystemTime> {
+    folder.metadata().ok()?.modified().ok()
+}
+
+/// Whether `folder` is one of `known`, maybe by another of its names.
+pub fn is_among(folder: &Path, known: &[PathBuf]) -> bool {
+    let known = in_each(known, real);
+    let real = real(folder);
+    known.into_iter().flatten().any(|known| known == real)
+}
+
+/// The path of a folder without links.
+fn real(folder: &Path) -> PathBuf {
+    folder
+        .canonicalize()
+        .unwrap_or_else(|_| folder.to_path_buf())
+}
+
+/// What `look` says of each folder, `None` for one that takes too long. Each has
+/// a thread of its own: one that hangs does not hold the others.
+fn in_each<T: Send + 'static>(folders: &[PathBuf], look: fn(&Path) -> T) -> Vec<Option<T>> {
+    let answers: Vec<_> = folders
+        .iter()
+        .cloned()
+        .map(|folder| {
+            let (sender, answer) = mpsc::channel();
+            thread::spawn(move || sender.send(look(&folder)));
+            answer
+        })
+        .collect();
+    let end = Instant::now() + PATIENCE;
+    let left = || end.saturating_duration_since(Instant::now());
+    let answers = answers.into_iter();
+    answers
+        .map(|answer| answer.recv_timeout(left()).ok())
+        .collect()
 }
 
 fn groups(photos: &[Photo], key: impl Fn(&Photo) -> Date) -> Vec<Group> {
@@ -206,7 +262,6 @@ fn plain(words: &str) -> String {
 pub mod tests {
     use super::*;
     use jiff::civil::date as day;
-    use std::time::SystemTime;
 
     pub fn photo(name: &str, taken: Date) -> Photo {
         Photo {
@@ -244,6 +299,38 @@ pub mod tests {
             .collect();
         assert_eq!(months, [(0, 3, 300), (3, 1, 100), (4, 1, 100), (5, 1, 100)]);
         assert!(Album::default().is_empty() && Album::new(Vec::new()).days.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_with_two_names_shows_its_photos_once() {
+        let folder = crate::preferences::tests::Folder::new("album-link");
+        let real = folder.0.join("captures");
+        std::fs::create_dir(&real).unwrap();
+        std::fs::write(real.join("a.png"), "").unwrap();
+        let link = folder.0.join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let missing = folder.0.join("missing");
+
+        let (album, stamps) = Album::read(&[link.clone(), missing.clone(), real.clone()]);
+        assert_eq!(album.photos.len(), 1);
+        assert_eq!(album.photos[0].path, link.join("a.png"));
+        assert!(stamps[0].is_some() && stamps[1].is_none() && stamps[0] == stamps[2]);
+        assert!(is_among(&link, &[missing.clone(), real]));
+        assert!(!is_among(&folder.0, &[missing, link]));
+    }
+
+    #[test]
+    fn a_folder_that_never_answers_does_not_hold_the_others() {
+        let folders = ["quick", "stuck"].map(PathBuf::from);
+        let start = Instant::now();
+        let answers = in_each(&folders, |folder| {
+            if folder.ends_with("stuck") {
+                thread::sleep(PATIENCE * 20);
+            }
+        });
+        assert_eq!(answers, [Some(()), None]);
+        assert!(start.elapsed() < PATIENCE * 2);
     }
 
     #[test]

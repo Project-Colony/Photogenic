@@ -4,6 +4,7 @@
 //! The JSON has shapes of its own and not the ones of the document, so that a
 //! change in the program cannot change by accident what older files mean.
 
+use super::seal::Sealed;
 use crate::engine::document::Document;
 use crate::engine::document::area::{Area, Enlarged, Kind};
 use crate::engine::document::arrow::{Arrow, Heads, Tie};
@@ -42,6 +43,9 @@ struct Header {
     version: u32,
     /// Pixels of the picture in one point.
     scale: f32,
+    /// Something else was drawn, and is in the picture.
+    #[serde(default)]
+    laid: bool,
     objects: Vec<Stored>,
 }
 
@@ -88,12 +92,11 @@ enum StoredShape {
     },
 }
 
-/// `document` has to come from [`super::seal`]: a mask is left out, and with it
-/// what it was there for.
-pub fn to_bytes(document: &Document) -> io::Result<Vec<u8>> {
+pub fn to_bytes(Sealed { document, has_laid }: &Sealed) -> io::Result<Vec<u8>> {
     let header = Header {
         version: VERSION,
         scale: document.scale(),
+        laid: *has_laid,
         objects: document.objects().iter().filter_map(stored).collect(),
     };
     let mut bytes = serde_json::to_vec(&header)?;
@@ -103,7 +106,7 @@ pub fn to_bytes(document: &Document) -> io::Result<Vec<u8>> {
 }
 
 /// `is_kept` when the photo itself is a file.
-pub fn from_bytes(bytes: &[u8], is_kept: bool) -> Result<Document, FormError> {
+pub fn from_bytes(bytes: &[u8], is_kept: bool) -> Result<Sealed, FormError> {
     let first = &bytes[..bytes.len().min(LONGEST_LINE)];
     let end = first.iter().position(|byte| *byte == b'\n');
     let (line, png) = bytes.split_at(end.ok_or(FormError::Damaged)?);
@@ -124,12 +127,10 @@ pub fn from_bytes(bytes: &[u8], is_kept: bool) -> Result<Document, FormError> {
     if !is_sound {
         return Err(FormError::Damaged);
     }
-    Ok(Document::with_objects(
-        Arc::new(picture),
-        header.scale,
-        objects,
-        is_kept,
-    ))
+    Ok(Sealed {
+        document: Document::with_objects(Arc::new(picture), header.scale, objects, is_kept),
+        has_laid: header.laid,
+    })
 }
 
 fn stored(object: &Object) -> Option<Stored> {
@@ -161,6 +162,7 @@ fn stored(object: &Object) -> Option<Stored> {
             count: badge.count,
             set: badge.set,
         },
+        // A sealed picture has none: they are in its pixels.
         Shape::Mask(_) => return None,
     };
     Some(Stored {

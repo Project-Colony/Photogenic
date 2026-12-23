@@ -1,5 +1,6 @@
 //! A document without what its masks and its crop hide.
 
+use super::touch::{Traces, has_words_out_of};
 use crate::engine::document::Document;
 use crate::engine::document::area::Kind;
 use crate::engine::document::object::{Object, Shape};
@@ -13,59 +14,77 @@ use std::sync::Arc;
 /// nobody sees; an object that is missing or elsewhere differs by more.
 pub const SHADES: u8 = 64;
 
+/// A picture that keeps nothing of what is hidden in it.
+pub struct Sealed {
+    pub document: Document,
+    /// Something that was drawn, and that can be seen, went into the pixels.
+    pub has_laid: bool,
+}
+
 /// The same picture, with the masks and the crop in its pixels. The other
-/// objects stay as they are.
+/// objects stay as they are, but for these:
 ///
-/// An object that a mask covers has to go into the pixels too, or it would come
-/// back above the mask. What is below it goes with it.
-pub fn seal(document: &Document) -> Document {
+/// - What the crop has left outside is not there any more.
+/// - What a mask covers goes into the pixels too, or it would come back above the
+///   mask. So does a text that the crop cuts: its words would tell the rest.
+/// - What touches one of those goes with it, or it could end up on the wrong side
+///   of it.
+pub fn seal(document: &Document) -> Sealed {
     let finished = flatten(document);
     let sealed = lay(document);
-    let is_the_same = sealed.objects().is_empty() || is_close(&flatten(&sealed), &finished);
+    let is_the_same =
+        sealed.document.objects().is_empty() || is_close(&flatten(&sealed.document), &finished);
     if is_the_same {
         return sealed;
     }
     // Better a photo that cannot be changed than one that is not the same.
     tracing::info!("the objects of this photo go into its pixels");
-    with_objects(document, finished, Vec::new())
+    Sealed {
+        document: with_objects(document, finished, Vec::new()),
+        has_laid: true,
+    }
 }
 
-fn lay(document: &Document) -> Document {
-    let objects = document.objects();
-    let below = laid_below(document);
-    // The lights are under every object, so they go first.
-    let stays = |(place, object): &(usize, &Object)| {
-        *place >= below && !is_mask(object) && (below == 0 || !is_light(object))
+fn lay(document: &Document) -> Sealed {
+    let fates = fates(document);
+    let of = |fate: Fate| -> Vec<Object> {
+        let objects = document.objects().iter().zip(&fates);
+        objects
+            .filter(|(_, other)| **other == fate)
+            .map(|(object, _)| object.clone())
+            .collect()
     };
-    let (kept, laid): (Vec<_>, Vec<_>) = objects.iter().enumerate().partition(stays);
-
-    let laid = laid.into_iter().map(|(_, object)| object.clone());
     let mut ground = Document::with_objects(
         document.picture().clone(),
         document.scale(),
-        laid.collect(),
+        of(Fate::Laid),
         true,
     );
     ground.set_edges(document.has_edges());
+    count_the_same(&mut ground, document);
     let ground = ground.cropped_to(document.visible());
-    let kept = kept.into_iter().map(|(_, object)| object.clone());
-    let mut sealed = with_objects(document, flatten(&ground), kept.collect());
+    let mut sealed = with_objects(document, flatten(&ground), of(Fate::Stays));
+    count_the_same(&mut sealed, document);
+    Sealed {
+        document: sealed,
+        has_laid: ground.objects().iter().any(is_drawn),
+    }
+}
 
-    // The numbers count the badges that are left: these go on from the same.
-    let mut badges: Vec<_> = sealed
-        .objects()
-        .iter()
+/// The numbers count the badges that are left: these keep the ones of `whole`.
+fn count_the_same(document: &mut Document, whole: &Document) {
+    let objects = document.objects().iter();
+    let mut badges: Vec<_> = objects
         .filter(|object| matches!(object.shape, Shape::Number(_)))
         .map(|object| object.id)
         .collect();
     badges.sort_unstable();
     for badge in badges {
-        let number = document.number(badge);
-        if sealed.number(badge) != number {
-            sealed.set_number(badge, number);
+        let number = whole.number(badge);
+        if document.number(badge) != number {
+            document.set_number(badge, number);
         }
     }
-    sealed
 }
 
 fn is_mask(object: &Object) -> bool {
@@ -82,38 +101,97 @@ fn reads(object: &Object) -> bool {
     matches!(&object.shape, Shape::Area(area) if kinds.contains(&area.kind))
 }
 
-/// How many objects go into the pixels, from the first one on: up to the
-/// highest mask that covers something. An object above them that touches one of
-/// them goes too: it could look different on pixels that have changed.
-fn laid_below(document: &Document) -> usize {
-    let objects = document.objects();
-    let area = |object: &Object| object.bounds(document.scale()).expand(1.0);
-    let is_drawn = |object: &&Object| !is_mask(object) && !is_light(object);
-    let touches = |object: &Object, others: &[Object]| {
-        let mut others = others.iter().filter(is_drawn);
-        others.any(|other| area(other).intersects(&area(object)))
+/// Not a mask, which hides, nor a light, which lies under every object.
+fn is_drawn(object: &Object) -> bool {
+    !is_mask(object) && !is_light(object)
+}
+
+/// What becomes of an object.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Fate {
+    Stays,
+    /// It goes into the pixels.
+    Laid,
+    /// The crop has left it outside.
+    Gone,
+}
+
+fn fates(document: &Document) -> Vec<Fate> {
+    let (objects, scale) = (document.objects(), document.scale());
+    let visible = document.visible().to_rectangle();
+    let is_cropped = document.visible() != document.frame();
+    let masks: Vec<_> = objects
+        .iter()
+        .enumerate()
+        .filter_map(|(place, object)| match &object.shape {
+            Shape::Mask(mask) => Some((place, mask.frame(document.frame()).to_rectangle())),
+            _ => None,
+        })
+        .collect();
+    let traces: Vec<_> = objects
+        .iter()
+        .map(|object| is_drawn(object).then(|| Traces::of(object, scale)))
+        .collect();
+    let mut fates: Vec<_> = objects
+        .iter()
+        .zip(&traces)
+        .enumerate()
+        .map(|(place, (object, traces))| {
+            let Some(traces) = traces else {
+                return if is_mask(object) {
+                    Fate::Laid
+                } else {
+                    Fate::Stays
+                };
+            };
+            if !traces.are_in(visible) {
+                return Fate::Gone;
+            }
+            let mut above = masks.iter().filter(|(mask, _)| *mask > place);
+            let is_covered = above.any(|(_, mask)| traces.are_in(*mask));
+            if is_covered || is_cropped && has_words_out_of(object, scale, visible) {
+                Fate::Laid
+            } else {
+                Fate::Stays
+            }
+        })
+        .collect();
+
+    let laid = |fates: &[Fate]| -> Vec<&Traces> {
+        let laid = traces.iter().zip(fates);
+        let laid = laid.filter(|(_, fate)| **fate == Fate::Laid);
+        laid.filter_map(|(traces, _)| traces.as_ref()).collect()
     };
-    let highest = |of: &dyn Fn(usize, &Object) -> bool| {
-        let place = objects
-            .iter()
-            .enumerate()
-            .rposition(|(place, object)| of(place, object));
-        place.map_or(0, |place| place + 1)
-    };
-    let mut below = highest(&|place, object| is_mask(object) && touches(object, &objects[..place]));
-    let has_lights = objects.iter().any(is_light);
-    loop {
-        let next = highest(&|place, object| {
-            place >= below
-                && is_drawn(&object)
-                && (touches(object, &objects[..below])
-                    || (below > 0 && has_lights && reads(object)))
-        });
-        if next <= below {
-            return below;
-        }
-        below = next;
+    let mut new = laid(&fates);
+    if new.is_empty() {
+        return fates;
     }
+    // The lights are under what goes into the pixels, so they go too. What reads
+    // the picture without them would then see it in the dark.
+    let has_lights = objects.iter().any(is_light);
+    for (object, fate) in objects.iter().zip(&mut fates) {
+        if is_light(object) || has_lights && reads(object) && *fate == Fate::Stays {
+            *fate = Fate::Laid;
+        }
+    }
+    new = laid(&fates);
+    // Then all that touches them, and what touches that.
+    while !new.is_empty() {
+        let mut next = Vec::new();
+        for (traces, fate) in traces.iter().zip(&mut fates) {
+            if let Some(traces) = traces
+                && *fate == Fate::Stays
+                && new
+                    .iter()
+                    .any(|laid| traces.touch(laid) || traces.show_again(laid))
+            {
+                *fate = Fate::Laid;
+                next.push(traces);
+            }
+        }
+        new = next;
+    }
+    fates
 }
 
 /// `objects` on `picture`, which is the visible part of `document`.

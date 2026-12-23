@@ -119,7 +119,8 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     ("keys_are_there", "F1: all the keys"),
     ("photo_open", "Open"),
-    ("photo_open_or_keep", "Open, or P to keep it on the screen"),
+    ("photo_change", "Open and change"),
+    ("photo_or_keep", ", or P to keep it on the screen"),
     ("photo_unfinished", "Unfinished work"),
     ("photo_resume", "Go on with it"),
     ("photos_all", "All the photos"),
@@ -127,10 +128,13 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("photos", "{count} photos, {size}"),
     ("photo_keep", "Keep on the screen, or take away"),
     ("photo_bin", "Move to the bin"),
-    ("table_search", "Find a date or a program"),
+    ("table_search", "Find a date or a name"),
     ("table_search_keys", "or just type"),
     ("table_search_example", "12/11, november, firefox"),
-    ("table_nothing_found", "no photo"),
+    (
+        "table_nothing_found",
+        "no photo with this date or this name",
+    ),
     ("table_found", "{place} of {count}"),
     ("table_let_go", "Choose nothing"),
     (
@@ -153,6 +157,14 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     (
         "negative_changed",
         "Another program has changed this photo since you drew on it. What you drew is now part of the picture.",
+    ),
+    (
+        "negative_partly",
+        "A part of what you drew is now in the picture itself: a mask or the crop cut it. The rest can still be changed.",
+    ),
+    (
+        "negative_flat",
+        "What you drew is in the picture itself, because a mask or the crop cut it. It can no longer be changed.",
     ),
     (
         "negative_newer",
@@ -200,6 +212,18 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     // An earlier photo without the mask
     ("first_title", "The first photo still shows what you masked"),
     (
+        "first_copy_title",
+        "A copy without the mask may still exist",
+    ),
+    (
+        "first_copy_only",
+        "You copied the picture before the mask. A clipboard history may have kept that copy. Photogenic does not touch it.",
+    ),
+    (
+        "first_waits",
+        "The first photo is still where it was. Photogenic will ask you again when you finish.",
+    ),
+    (
         "first_file",
         "This file was saved before the mask, and anybody can read it:",
     ),
@@ -215,12 +239,20 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "first_copied",
         "You also copied the picture before the mask. A clipboard history may have kept that copy. Photogenic does not touch it.",
     ),
-    ("first_bin_done", "Finish, and move it to the bin"),
-    ("first_keep_done", "Finish, and keep it"),
-    ("first_bin", "Move it to the bin and close"),
-    ("first_keep", "Keep it and close"),
+    ("first_bin_done", "Finish, and bin the first one"),
+    ("first_keep_done", "Finish, and keep the first one"),
+    ("first_bin", "Bin the first one"),
+    ("first_keep", "Keep the first one"),
+    (
+        "firsts_title",
+        "The first photos still show what you masked",
+    ),
+    ("firsts_bin_done", "Finish, and bin the first ones"),
+    ("firsts_keep_done", "Finish, and keep the first ones"),
+    ("firsts_bin", "Bin the first ones"),
+    ("firsts_keep", "Keep the first ones"),
     ("first_done", "Finish"),
-    ("first_close", "Close"),
+    ("first_close", "Go on"),
     // Kept on the screen
     (
         "pin_shown",
@@ -230,7 +262,20 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "pin_shown_behind",
         "On the screen, under this window. You will see it once this one is closed.",
     ),
+    (
+        "pin_shown_several",
+        "On the screen. The wheel changes the size of a photo, a middle click removes it.",
+    ),
+    (
+        "pin_shown_behind_several",
+        "On the screen, under this window. You will see them once this one is closed.",
+    ),
     ("pin_taken_away", "Taken off the screen."),
+    ("pin_taken_away_several", "Taken off the screen."),
+    (
+        "pin_full",
+        "At most {most} photos stay on the screen. Choose fewer, or take some away first.",
+    ),
     (
         "pin_not_here",
         "This desktop has no place for a photo above the windows. It works on Hyprland, Sway and niri.",
@@ -240,13 +285,17 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "This photo can no longer be opened. Check that its file is still there.",
     ),
     (
+        "pin_unreadable_one",
+        "One of these photos can no longer be opened. Check that its file is still there.",
+    ),
+    (
         "pin_failed",
         "The photo could not be shown on the screen. Try again.",
     ),
     // Sent as a photo
     ("ending_photo", "Send as a photo..."),
     ("photo_caption", "A line, or nothing"),
-    ("photo_send", "Copy and close"),
+    ("photo_send", "Copy and finish"),
     (
         "photo_sent_and_saved",
         "Enter copies this photo, and saves it next to the plain picture.",
@@ -299,6 +348,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("key_right_click", "Right click"),
     ("key_double_click", "Double click"),
     ("key_click", "Click"),
+    ("key_a_click", "click"),
     ("key_same", "The same key"),
     ("key_badge", "Drag from a number"),
     ("key_click_badge", "Click on it"),
@@ -370,6 +420,14 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "Copy, save and close. Right click for more",
     ),
     ("done_copies", "Copy and close. Right click for more"),
+    (
+        "done_copies_and_saves_back",
+        "Copy, save and go back to the photos. Right click for more",
+    ),
+    (
+        "done_copies_back",
+        "Copy and go back to the photos. Right click for more",
+    ),
     ("done_keeps_the_crop", "Keep this crop, then go on"),
     ("ending_copy", "Copy without closing"),
     ("ending_copy_file", "Copy as a file"),
@@ -431,6 +489,10 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "Open another picture without keeping this one?",
     ),
     (
+        "question_table",
+        "Go back to the photos without keeping this?",
+    ),
+    (
         "question_detail",
         "What you have drawn is neither copied nor saved.",
     ),
@@ -440,6 +502,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("question_copy", "Copy"),
     ("question_close_anyway", "Close without keeping"),
     ("question_replace_anyway", "Open without keeping"),
+    ("question_table_anyway", "Go back without keeping"),
     ("question_back", "Keep drawing"),
     // Help
     ("help_title", "Keys"),
@@ -523,7 +586,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("help_table_ends", "the newest, the oldest"),
     (
         "help_table_type",
-        "go to a date or a program: 12/11, firefox",
+        "go to a date or to a part of a name: 12/11, firefox",
     ),
     ("help_table_search", "the same, also when a photo is chosen"),
     ("help_table_space", "choose the photo, or not"),
@@ -540,6 +603,13 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     ("help_table_copy_files", "copy the files"),
     ("help_table_back", "put back what went to the bin"),
+    ("help_table_bin", "move to the bin"),
+    ("help_capture", "take a capture"),
+    ("help_keep", "keep on the screen, or take away"),
+    ("help_album", "all the photos"),
+    ("help_open", "open a picture"),
+    ("help_paste", "paste a picture"),
+    ("help_preferences", "the preferences"),
     ("help_copy", "copy without closing"),
     ("help_copy_file", "save, then copy the file"),
     ("help_save", "save without closing"),
@@ -639,15 +709,32 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     ("others_add", "Add a folder"),
     ("others_remove", "Remove from the table"),
+    (
+        "others_known",
+        "This folder is on the table already: {path}",
+    ),
     ("negatives_title", "Photos that can still be changed"),
     ("negatives_keep", "Keep what you draw on a photo"),
     (
         "negatives_keep_desc",
-        "Its arrows, texts and numbers can be changed again for 30 days. Masks and crops are final. This takes 500 MB at most, in a folder that only you can open.",
+        "Its arrows, texts and numbers can be changed again for 30 days. Masks and crops are final. This takes 500 MB at most, in a folder that the other accounts of the computer cannot open.",
     ),
     ("negatives_none", "None for now."),
     ("negatives_size", "{count} for now, {size}."),
     ("negatives_erase", "Erase everything"),
+    (
+        "negatives_erase_question",
+        "Nothing that you drew on your photos will be changeable any more. The photos themselves stay.",
+    ),
+    ("negatives_erase_now", "Erase"),
+    (
+        "negatives_erased",
+        "Erased. The photos themselves are as they were.",
+    ),
+    (
+        "negatives_not_erased",
+        "A part could not be erased. The details are in the log, see Preferences, About.",
+    ),
     ("preferences_cat_keys", "Keys"),
     (
         "shortcuts_desc",
@@ -661,6 +748,10 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     (
         "shortcuts_capture_window",
         "With Alt, it is the active window.",
+    ),
+    (
+        "shortcuts_rule",
+        "The last line turns the animations of Hyprland off for Photogenic. Without it, the frozen screen appears little by little, and a photo kept on the screen lags behind the hand.",
     ),
     // Preferences, beyond the shared Colony labels
     ("preferences_section_language", "Language"),

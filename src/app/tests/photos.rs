@@ -95,8 +95,15 @@ fn a_photo_changed_elsewhere_opens_flat_with_a_sentence() {
         let path = save(&mut bench);
         bench.update(Message::TogglePreferences);
         assert!(bench.app.drawer_size.unwrap().0 > 0);
+        // For good, so it asks first. Another category is a no.
+        let asks = |bench: &Bench| bench.app.page.as_ref().unwrap().asks_to_erase;
+        bench.update(Message::AskToErase(true));
+        assert!(asks(&bench));
+        bench.update(Message::Category(0));
+        assert!(!asks(&bench) && bench.app.drawer_size.unwrap().0 > 0);
         bench.update(Message::EraseNegatives);
         assert_eq!(bench.app.drawer_size, Some((0, 0)));
+        assert!(said(&bench).starts_with("Erased"));
         bench.update(Message::TogglePreferences);
         open(&mut bench, &path);
         assert!(bench.objects().is_empty());
@@ -196,6 +203,100 @@ fn a_mask_on_a_saved_photo_asks_about_the_first_file() {
     });
 }
 
+/// The files of the drawer.
+#[cfg(target_os = "linux")]
+fn negatives(folder: &Folder) -> usize {
+    let entries = fs::read_dir(folder.0.join("negatives"));
+    entries.map_or(0, Iterator::count)
+}
+
+/// The names of photos change: what goes with one is found by its content.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_renamed_photo_goes_with_its_negative() {
+    with_globals(|| {
+        // Masked after it was renamed: nothing of it stays.
+        let folder = Folder::new("photo-renamed");
+        let mut bench = drawing(&folder);
+        arrow(&mut bench);
+        let first = save(&mut bench);
+        let renamed = folder.0.join("renamed.png");
+        fs::rename(&first, &renamed).unwrap();
+        open(&mut bench, &renamed);
+        assert_eq!(bench.objects().len(), 1);
+        mask(&mut bench);
+        save(&mut bench);
+        bench.command("w");
+        bench.named(Named::Enter);
+        assert!(bench.has_ended && !renamed.exists());
+        assert_eq!(negatives(&folder), 1, "only the one with the mask");
+
+        // Moved to the bin from the table: it waits there, and comes back.
+        let folder = Folder::new("photo-renamed-table");
+        let mut bench = drawing(&folder);
+        arrow(&mut bench);
+        let first = save(&mut bench);
+        let renamed = folder.0.join("renamed.png");
+        fs::rename(&first, &renamed).unwrap();
+        bench.write("g");
+        bench.named(Named::Home);
+        bench.named(Named::Delete);
+        bench.named(Named::Enter);
+        let drawer = bench.app.drawer.clone().unwrap();
+        assert!(!renamed.exists() && drawer.size().0 == 0);
+        // Another window starts in between: a press on the capture key.
+        drawer.tidy(SystemTime::now());
+        bench.command("z");
+        assert!(renamed.exists() && drawer.size().0 == 1);
+        open(&mut bench, &renamed);
+        assert_eq!(bench.objects().len(), 1);
+    });
+}
+
+/// The user has asked for the first file to go, and the end of the work fails.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_question_about_the_first_file_comes_back_until_it_is_done() {
+    with_globals(|| {
+        let folder = Folder::new("photo-fails");
+        let mut bench = drawing(&folder);
+        arrow(&mut bench);
+        let first = save(&mut bench);
+        mask(&mut bench);
+        let blocked = folder.0.join("file");
+        fs::write(&blocked, "").unwrap();
+        let to = |bench: &mut Bench, folder: &Path| {
+            let mut captures = bench.app.prefs.captures.clone();
+            captures.folder = Some(folder.to_path_buf());
+            bench.update(Message::Captures(captures));
+        };
+        to(&mut bench, &blocked);
+        let asks = |bench: &Bench| matches!(bench.app.sheet, Some(Sheet::Leftover(_)));
+        // Without a clipboard in the tests, only the file is asked for.
+        bench.app.sheet = None;
+        assert!(
+            bench
+                .app
+                .asks_about_the_first(Some(&Way::Save), &After::Close)
+        );
+        bench.named(Named::Enter);
+        assert!(first.exists() && !bench.has_ended);
+        assert!(
+            said(&bench).contains("still where it was"),
+            "{}",
+            said(&bench)
+        );
+
+        to(&mut bench, &folder.0);
+        let second = save(&mut bench);
+        assert!(first.exists(), "a save alone moves nothing");
+        bench.command("w");
+        assert!(asks(&bench), "{}", said(&bench));
+        bench.named(Named::Enter);
+        assert!(bench.has_ended && !first.exists() && second.exists());
+    });
+}
+
 #[test]
 fn an_opened_photo_is_the_first_one_too_and_the_question_comes_once() {
     with_globals(|| {
@@ -246,6 +347,119 @@ fn name_of(bench: &Bench, place: usize) -> String {
         .into_owned()
 }
 
+/// What comes from the table goes back to it, changed or not.
+#[test]
+fn a_photo_of_the_table_leads_back_to_it() {
+    with_globals(|| {
+        let folder = Folder::new("table-back");
+        blank(1160, 560).save(folder.0.join("a.png")).unwrap();
+        let mut bench = at_table(&folder);
+        let drawn = |bench: &mut Bench| {
+            bench.named(Named::Home);
+            bench.named(Named::Enter);
+            arrow(bench);
+            // Lets go of the arrow.
+            bench.named(Named::Escape);
+            bench.named(Named::Escape);
+            assert!(matches!(
+                bench.app.sheet,
+                Some(Sheet::Question(After::Table))
+            ));
+        };
+        drawn(&mut bench);
+        bench.update(Message::Discard(After::Table));
+        assert!(bench.app.is_at_table() && !bench.has_ended);
+        assert!(bench.app.desk().is_none());
+
+        drawn(&mut bench);
+        bench.named(Named::Escape);
+        bench.update(Message::Finish(Way::Save, bench.app.way_out()));
+        assert!(bench.app.is_at_table() && !bench.has_ended);
+        assert!(said(&bench).starts_with("Saved"), "{}", said(&bench));
+        assert_eq!(bench.app.table_of_photos.photos().len(), 2);
+
+        // The window itself still closes.
+        drawn(&mut bench);
+        bench.named(Named::Escape);
+        bench.command("w");
+        bench.update(Message::Discard(After::Close));
+        assert!(bench.has_ended);
+    });
+}
+
+#[test]
+fn a_photo_that_was_not_changed_is_not_saved_twice() {
+    with_globals(|| {
+        let (folder, other) = (Folder::new("not-twice"), Folder::new("not-twice-other"));
+        let wanted = |bench: &Bench, way| bench.app.wanted(way, document(bench)).unwrap().save;
+        let is_saved = |save, path: &Path| match save {
+            Some(Destination::Saved(there)) => there == path,
+            _ => false,
+        };
+        for (home, is_ours) in [(&folder, true), (&other, false)] {
+            let path = home.0.join("a.png");
+            blank(1160, 560).save(&path).unwrap();
+            let mut bench = editing(&folder);
+            assert!(!is_saved(wanted(&bench, Way::Done), &path));
+            open(&mut bench, &path);
+            assert!(is_saved(wanted(&bench, Way::Done), &path));
+            // The white frame is saved beside: never in the folder of another
+            // program.
+            let photo = Way::Photo(String::new());
+            assert_eq!(is_saved(wanted(&bench, photo), &path), is_ours);
+            arrow(&mut bench);
+            assert!(!is_saved(wanted(&bench, Way::Done), &path));
+        }
+    });
+}
+
+#[test]
+fn a_photo_says_whether_it_can_be_changed() {
+    with_globals(|| {
+        let folder = Folder::new("changeable");
+        let mut bench = drawing(&folder);
+        arrow(&mut bench);
+        let drawn = save(&mut bench);
+        blank(30, 20).save(folder.0.join("plain.png")).unwrap();
+        bench.write("g");
+        let table = &bench.app.table_of_photos;
+        let changeable = (0..2).filter(|photo| table.is_changeable(*photo));
+        let changeable: Vec<_> = changeable
+            .map(|photo| table.photos()[photo].path.clone())
+            .collect();
+        assert_eq!(changeable, [drawn]);
+        let load = bench.app.load_photos(false);
+        bench.run(load);
+        let pile = bench.app.photos.iter();
+        assert_eq!(pile.filter(|photo| photo.is_changeable).count(), 1);
+    });
+}
+
+/// Thousands of photos can be chosen with one key, and each would take a
+/// process and its memory.
+#[cfg(target_os = "linux")]
+#[test]
+fn only_a_few_photos_stay_on_the_screen() {
+    with_globals(|| {
+        let folder = Folder::new("table-keep");
+        shots(&folder, 9);
+        let mut bench = at_table(&folder);
+        bench.command("a");
+        bench.write("p");
+        assert!(said(&bench).starts_with("At most 8"), "{}", said(&bench));
+        bench.named(Named::Space);
+        bench.named(Named::ArrowRight);
+        bench.named(Named::Space);
+        assert_eq!(bench.app.table_of_photos.chosen.len(), 8);
+        bench.write("p");
+        assert!(
+            said(&bench).starts_with("On the screen"),
+            "{}",
+            said(&bench)
+        );
+    });
+}
+
 #[test]
 fn ten_thousand_photos_only_cost_the_ones_in_sight() {
     with_globals(|| {
@@ -289,6 +503,8 @@ fn a_date_or_a_program_is_typed_directly() {
         let table = &bench.app.table_of_photos;
         assert_eq!(table.search.as_ref().unwrap().text, "12/11");
         assert_eq!(table.search.as_ref().unwrap().found.len(), 24);
+        let left_out = (0..1_200).filter(|photo| table.is_left_out(*photo));
+        assert_eq!(left_out.count(), 1_200 - 24, "the others are pale");
         let cursor = table.cursor.unwrap();
         assert!(name_of(&bench, cursor).starts_with("2026-11-12-23"));
         let place = table.rows.place(cursor);
@@ -384,10 +600,12 @@ fn chosen_photos_go_to_the_bin_after_a_list_and_come_back() {
         bench.named(Named::ArrowRight);
         bench.named(Named::Space);
         bench.named(Named::Delete);
-        let Some(Sheet::Bin(paths)) = &bench.app.sheet else {
+        let Some(Sheet::Bin(asked)) = &bench.app.sheet else {
             panic!("nothing goes without a question");
         };
-        assert_eq!((paths.len(), count()), (2, 9));
+        assert_eq!((asked.paths.len(), count()), (2, 9));
+        assert_eq!(asked.lines[0][1], "22/12/2026 23:00");
+        assert!(asked.size > 0 && !asked.has_work);
         bench.named(Named::Escape);
         assert_eq!(count(), 9);
         bench.named(Named::Delete);

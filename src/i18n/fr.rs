@@ -127,10 +127,8 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     ("keys_are_there", "F1\u{a0}: toutes les touches"),
     ("photo_open", "Ouvrir"),
-    (
-        "photo_open_or_keep",
-        "Ouvrir, ou P pour la garder à l’écran",
-    ),
+    ("photo_change", "Ouvrir et modifier"),
+    ("photo_or_keep", ", ou P pour la garder à l’écran"),
     ("photo_unfinished", "Travail non terminé"),
     ("photo_resume", "Le reprendre"),
     ("photos_all", "Toutes les photos"),
@@ -138,10 +136,13 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("photos", "{count} photos, {size}"),
     ("photo_keep", "Garder à l’écran, ou l’en retirer"),
     ("photo_bin", "Mettre à la corbeille"),
-    ("table_search", "Chercher une date ou un programme"),
+    ("table_search", "Chercher une date ou un nom"),
     ("table_search_keys", "ou tapez directement"),
     ("table_search_example", "12/11, novembre, firefox"),
-    ("table_nothing_found", "aucune photo"),
+    (
+        "table_nothing_found",
+        "aucune photo à cette date ou de ce nom",
+    ),
     ("table_found", "{place} sur {count}"),
     ("table_let_go", "Ne rien choisir"),
     (
@@ -164,6 +165,14 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     (
         "negative_changed",
         "Un autre programme a modifié cette photo depuis vos annotations. Elles font maintenant partie de l’image.",
+    ),
+    (
+        "negative_partly",
+        "Une partie de vos annotations est maintenant dans l’image elle-même, car un masque ou le recadrage la coupait. Le reste se modifie encore.",
+    ),
+    (
+        "negative_flat",
+        "Vos annotations sont dans l’image elle-même, car un masque ou le recadrage les coupait. Elles ne se modifient plus.",
     ),
     (
         "negative_newer",
@@ -208,13 +217,25 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "cause_no_bin",
-        "Son disque n’a pas de corbeille. Supprimez le fichier avec votre gestionnaire de fichiers si vous êtes sûr.",
+        "Son disque n’a pas de corbeille. Si vous ne voulez vraiment plus du fichier, supprimez-le avec votre gestionnaire de fichiers.",
     ),
     ("and_more", "et {count} de plus"),
     // An earlier photo without the mask
     (
         "first_title",
         "La première photo montre encore ce que vous avez masqué",
+    ),
+    (
+        "first_copy_title",
+        "Une copie sans le masque existe peut-être encore",
+    ),
+    (
+        "first_copy_only",
+        "Vous avez copié l’image avant de la masquer. Un historique du presse-papiers a pu garder cette copie. Photogenic n’y touche pas.",
+    ),
+    (
+        "first_waits",
+        "La première photo est toujours à sa place. Photogenic vous le redemandera quand vous terminerez.",
     ),
     (
         "first_file",
@@ -232,12 +253,20 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "first_copied",
         "Vous avez aussi copié l’image avant de la masquer. Un historique du presse-papiers a pu garder cette copie. Photogenic n’y touche pas.",
     ),
-    ("first_bin_done", "Terminer, et la mettre à la corbeille"),
-    ("first_keep_done", "Terminer, et la garder"),
-    ("first_bin", "La mettre à la corbeille et fermer"),
-    ("first_keep", "La garder et fermer"),
+    ("first_bin_done", "Terminer, et jeter la première"),
+    ("first_keep_done", "Terminer, et garder la première"),
+    ("first_bin", "Jeter la première"),
+    ("first_keep", "Garder la première"),
+    (
+        "firsts_title",
+        "Les premières photos montrent encore ce que vous avez masqué",
+    ),
+    ("firsts_bin_done", "Terminer, et jeter les premières"),
+    ("firsts_keep_done", "Terminer, et garder les premières"),
+    ("firsts_bin", "Jeter les premières"),
+    ("firsts_keep", "Garder les premières"),
     ("first_done", "Terminer"),
-    ("first_close", "Fermer"),
+    ("first_close", "Continuer"),
     // Kept on the screen
     (
         "pin_shown",
@@ -247,7 +276,20 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "pin_shown_behind",
         "À l’écran, sous cette fenêtre. Vous la verrez une fois celle-ci fermée.",
     ),
+    (
+        "pin_shown_several",
+        "À l’écran. La molette change la taille d’une photo, un clic du milieu la retire.",
+    ),
+    (
+        "pin_shown_behind_several",
+        "À l’écran, sous cette fenêtre. Vous les verrez une fois celle-ci fermée.",
+    ),
     ("pin_taken_away", "Retirée de l’écran."),
+    ("pin_taken_away_several", "Retirées de l’écran."),
+    (
+        "pin_full",
+        "Au plus {most} photos restent à l’écran. Choisissez-en moins, ou retirez-en d’abord.",
+    ),
     (
         "pin_not_here",
         "Ce bureau n’a pas de place pour une photo au-dessus des fenêtres. Cela marche sur Hyprland, Sway et niri.",
@@ -257,13 +299,17 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "Cette photo ne s’ouvre plus. Vérifiez que son fichier est toujours là.",
     ),
     (
+        "pin_unreadable_one",
+        "Une de ces photos ne s’ouvre plus. Vérifiez que son fichier est toujours là.",
+    ),
+    (
         "pin_failed",
         "La photo n’a pas pu être montrée à l’écran. Réessayez.",
     ),
     // Sent as a photo
     ("ending_photo", "Envoyer comme photo…"),
     ("photo_caption", "Une légende, ou rien"),
-    ("photo_send", "Copier et fermer"),
+    ("photo_send", "Copier et terminer"),
     (
         "photo_sent_and_saved",
         "Entrée copie cette photo, et l’enregistre à côté de l’image simple.",
@@ -319,6 +365,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("key_right_click", "Clic droit"),
     ("key_double_click", "Double clic"),
     ("key_click", "Clic"),
+    ("key_a_click", "clic"),
     ("key_same", "La même touche"),
     ("key_badge", "Tirer d’un numéro"),
     ("key_click_badge", "Clic dessus"),
@@ -396,6 +443,14 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "Copier, enregistrer et fermer. Clic droit pour plus",
     ),
     ("done_copies", "Copier et fermer. Clic droit pour plus"),
+    (
+        "done_copies_and_saves_back",
+        "Copier, enregistrer et revenir aux photos. Clic droit pour plus",
+    ),
+    (
+        "done_copies_back",
+        "Copier et revenir aux photos. Clic droit pour plus",
+    ),
     ("done_keeps_the_crop", "Garder ce recadrage, puis continuer"),
     ("ending_copy", "Copier sans fermer"),
     ("ending_copy_file", "Copier comme un fichier"),
@@ -457,6 +512,10 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "Ouvrir une autre image sans garder celle-ci\u{a0}?",
     ),
     (
+        "question_table",
+        "Revenir aux photos sans rien garder\u{a0}?",
+    ),
+    (
         "question_detail",
         "Ce que vous avez dessiné n’est ni copié ni enregistré.",
     ),
@@ -466,6 +525,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("question_copy", "Copier"),
     ("question_close_anyway", "Fermer sans garder"),
     ("question_replace_anyway", "Ouvrir sans garder"),
+    ("question_table_anyway", "Revenir sans garder"),
     ("question_back", "Continuer à dessiner"),
     // Help
     ("help_title", "Touches"),
@@ -549,7 +609,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("help_table_ends", "la plus récente, la plus ancienne"),
     (
         "help_table_type",
-        "aller à une date ou à un programme\u{a0}: 12/11, firefox",
+        "aller à une date ou à une partie d’un nom\u{a0}: 12/11, firefox",
     ),
     (
         "help_table_search",
@@ -558,7 +618,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("help_table_space", "choisir la photo, ou non"),
     (
         "help_table_more",
-        "en choisir une de plus, ou toutes jusque là",
+        "en choisir une de plus, ou toutes jusque-là",
     ),
     ("help_table_extend", "choisir les suivantes"),
     (
@@ -572,6 +632,13 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     ("help_table_copy_files", "copier les fichiers"),
     ("help_table_back", "remettre ce qui est allé à la corbeille"),
+    ("help_table_bin", "mettre à la corbeille"),
+    ("help_capture", "faire une capture"),
+    ("help_keep", "garder à l’écran, ou en retirer"),
+    ("help_album", "toutes les photos"),
+    ("help_open", "ouvrir une image"),
+    ("help_paste", "coller une image"),
+    ("help_preferences", "les préférences"),
     ("help_copy", "copier sans fermer"),
     ("help_copy_file", "enregistrer, puis copier le fichier"),
     ("help_save", "enregistrer sans fermer"),
@@ -686,6 +753,10 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     ("others_add", "Ajouter un dossier"),
     ("others_remove", "Retirer de la table"),
+    (
+        "others_known",
+        "Ce dossier est déjà sur la table\u{a0}: {path}",
+    ),
     ("negatives_title", "Photos encore modifiables"),
     (
         "negatives_keep",
@@ -693,11 +764,24 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "negatives_keep_desc",
-        "Ses flèches, ses textes et ses numéros se modifient encore pendant 30 jours. Les masques et le recadrage sont définitifs. Au plus 500 Mo, dans un dossier que vous seul pouvez ouvrir.",
+        "Ses flèches, ses textes et ses numéros se modifient encore pendant 30 jours. Les masques et le recadrage sont définitifs. Au plus 500 Mo, dans un dossier que les autres comptes de l’ordinateur ne peuvent pas ouvrir.",
     ),
     ("negatives_none", "Aucune pour l’instant."),
     ("negatives_size", "{count} pour l’instant, {size}."),
     ("negatives_erase", "Tout effacer"),
+    (
+        "negatives_erase_question",
+        "Ce que vous avez dessiné sur vos photos ne se modifiera plus. Les photos elles-mêmes restent.",
+    ),
+    ("negatives_erase_now", "Effacer"),
+    (
+        "negatives_erased",
+        "Effacé. Les photos elles-mêmes n’ont pas changé.",
+    ),
+    (
+        "negatives_not_erased",
+        "Une partie n’a pas pu être effacée. Le détail est dans le journal, voir Préférences, À propos.",
+    ),
     ("preferences_cat_keys", "Touches"),
     (
         "shortcuts_desc",
@@ -711,6 +795,10 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     (
         "shortcuts_capture_window",
         "Avec Alt, c’est la fenêtre active.",
+    ),
+    (
+        "shortcuts_rule",
+        "La dernière ligne coupe les animations de Hyprland pour Photogenic. Sans elle, l’écran figé apparaît peu à peu, et une photo gardée à l’écran glisse derrière la main.",
     ),
     // Preferences, beyond the shared Colony labels
     ("preferences_section_language", "Langue"),

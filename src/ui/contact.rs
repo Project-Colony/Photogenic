@@ -49,7 +49,10 @@ pub struct Contact<'a, Message> {
     pub day: Named<'a, [String; 2]>,
     pub cursor: Option<usize>,
     pub chosen: &'a BTreeSet<usize>,
-    pub open: &'static str,
+    /// What a click on a photo does.
+    pub open: Named<'a, &'static str>,
+    /// It is not one of those that are looked for.
+    pub is_left_out: Named<'a, bool>,
     pub on_pick: fn(usize, Pick) -> Message,
     /// A press beside the photos.
     pub on_let_go: Message,
@@ -73,6 +76,8 @@ const TILTS: [f32; 5] = [1.1, -1.4, 0.8, -0.8, 1.4];
 /// The round mark that chooses a photo, from its corner.
 const MARK: f32 = 11.0;
 const MARK_AT: Vector = Vector::new(20.0, 20.0);
+/// How much of a photo shows when others are looked for.
+const LEFT_OUT: f32 = 0.22;
 
 impl<Message> Contact<'_, Message> {
     fn mark(&self, photo: usize) -> Point {
@@ -216,9 +221,15 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Contact<'_, Message> {
                     area.size() * grown,
                 );
                 let print = (self.print)(photo);
+                let opacity = if (self.is_left_out)(photo) {
+                    LEFT_OUT
+                } else {
+                    1.0
+                };
                 renderer.draw_image(
                     Image::new(print.handle)
                         .filter_method(FilterMethod::Linear)
+                        .opacity(opacity)
                         .rotation(Radians(tilt(photo))),
                     area,
                     seen,
@@ -242,7 +253,7 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Contact<'_, Message> {
                     let place = self.rows.place(photo);
                     let above = Point::new(place.center_x(), place.y - 4.0 * unit) + into;
                     let name = (self.name)(photo);
-                    name_tag(frame, &self.look, &name, self.open, above);
+                    name_tag(frame, &self.look, &name, (self.open)(photo), above);
                 });
             });
         }

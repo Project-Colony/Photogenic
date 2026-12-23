@@ -1,7 +1,7 @@
 //! Sending the picture as a photo: in the white frame of the pile, with the time
 //! or a typed line under it.
 
-use super::{After, App, Message, Sheet, Way};
+use super::{App, Message, Sheet, Way};
 use crate::dates;
 use crate::engine::background;
 use crate::engine::photos::Photo as File;
@@ -96,7 +96,7 @@ impl App {
             return Task::none();
         };
         let words = framed.caption.trim().to_string();
-        self.end(Way::Photo(words), After::Close)
+        self.end(Way::Photo(words), self.way_out())
     }
 }
 
