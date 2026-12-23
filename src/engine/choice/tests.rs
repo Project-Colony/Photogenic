@@ -239,6 +239,109 @@ fn a_drag_cut_by_the_desktop_goes_on_until_a_click() {
     assert_eq!(choice.release(), Some(Frame::new(20, 20, 100, 50)));
 }
 
+/// The stroke is cut when the hand has hardly left: a second click there is not
+/// a region of one pixel.
+#[test]
+fn a_click_back_where_the_stroke_was_cut_takes_the_window() {
+    let mut choice = choice();
+    choice.move_to(at(350, 250), HAND);
+    choice.press();
+    choice.go_on_alone();
+    assert_eq!(
+        choice.release(),
+        Some(DIALOG),
+        "a click has nothing to go on"
+    );
+
+    choice.press();
+    choice.move_to(at(360, 250), HAND);
+    choice.go_on_alone();
+    assert!(choice.is_drawing());
+    choice.move_to(at(351, 250), HAND);
+    assert_eq!((choice.frame(), choice.window()), (DIALOG, Some(0)));
+    choice.press();
+    assert_eq!(choice.release(), Some(DIALOG));
+
+    // Escape lets go of it, wherever the hand is.
+    choice.press();
+    choice.move_to(at(360, 250), HAND);
+    choice.go_on_alone();
+    choice.move_to(at(350, 250), HAND);
+    assert!(choice.cancel());
+
+    // The keys are exact: two pixels are two pixels.
+    choice.press();
+    choice.move_to(at(360, 250), HAND);
+    choice.go_on_alone();
+    choice.move_to(at(350, 250), HAND);
+    choice.step(1, 0);
+    assert_eq!(choice.enter(), Some(Frame::new(350, 250, 2, 1)));
+}
+
+#[test]
+fn a_size_typed_after_the_first_corner_starts_there() {
+    let sized = |from: Pixel, steps: &[(i32, i32)]| {
+        let mut choice = choice();
+        choice.move_to(from, LOOSE);
+        choice.space();
+        for (x, y) in steps {
+            choice.step(*x, *y);
+        }
+        choice.set_shape(Shape::Size(101, 50));
+        choice
+    };
+    for (from, step, expected) in [
+        ((200, 150), (1, 0), (200, 150)),
+        // Towards the other side, the corner is the last pixel.
+        ((200, 150), (-1, -1), (100, 101)),
+        // Whole, as near as the edge allows.
+        ((950, 590), (1, 1), (899, 550)),
+        ((30, 20), (-1, -1), (0, 0)),
+    ] {
+        let mut choice = sized(at(from.0, from.1), &[step]);
+        let frame = Frame::new(expected.0, expected.1, 101, 50);
+        assert_eq!(choice.frame(), frame, "{from:?} {step:?}");
+        assert!(!choice.is_drawing() && choice.window().is_none());
+        assert_eq!(choice.enter(), Some(frame));
+    }
+
+    // The arrows move it now, at once.
+    let mut choice = sized(at(200, 150), &[(1, 0)]);
+    choice.step(-10, 1);
+    assert_eq!(choice.space(), Some(Frame::new(190, 151, 101, 50)));
+
+    // Proportions and nothing at all leave the corner where it is.
+    let mut choice = choice_from(at(200, 150));
+    choice.set_shape(Shape::Ratio(2, 1));
+    choice.step(99, 0);
+    assert_eq!(choice.frame(), Frame::new(200, 150, 100, 50));
+    choice.set_shape(Shape::Free);
+    assert_eq!(choice.enter(), Some(Frame::new(200, 150, 100, 1)));
+}
+
+fn choice_from(corner: Pixel) -> Choice {
+    let mut choice = choice();
+    choice.move_to(corner, LOOSE);
+    choice.space();
+    choice
+}
+
+#[test]
+fn a_size_typed_during_a_drag_is_the_one_that_is_kept() {
+    let mut choice = choice();
+    choice.move_to(at(200, 150), LOOSE);
+    choice.press();
+    choice.move_to(at(260, 170), LOOSE);
+    choice.set_shape(Shape::Size(100, 50));
+    assert_eq!(choice.frame(), Frame::new(200, 150, 100, 50));
+    // The hand moves the frame from where it is, and so do the arrows.
+    choice.move_to(at(270, 165), LOOSE);
+    assert_eq!(choice.frame(), Frame::new(210, 145, 100, 50));
+    choice.step(1, 0);
+    assert!(!choice.is_drawing());
+    assert_eq!(choice.release(), Some(Frame::new(211, 145, 100, 50)));
+}
+
 #[test]
 fn space_moves_the_region_and_arrows_its_corner_during_a_drag() {
     let mut choice = choice();

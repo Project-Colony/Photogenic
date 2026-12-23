@@ -19,11 +19,11 @@ picture. The result goes to the clipboard and to a file.
 > window, without a screen, on Linux and Windows, and the CI runs the program on a
 > real Sway: capture, copy that stays after the program has closed, countdown. On
 > macOS the tests are started by hand. The finished program was also run on a
-> Hyprland 0.57.2 without a screen, with two monitors of 2560x1440, an NVIDIA card
-> and simulated hands: a region over both monitors, a window alone, a window in full
-> screen under the editor, the buttons of the notification. Not tried yet: niri,
-> fractional scaling, HDR, a real game, the file dialogs of the system, pasting into
-> a browser or a chat.
+> Hyprland 0.57.2 without a screen, with two monitors, an NVIDIA card and simulated
+> hands: a region over both monitors, a monitor at scale 1.6, a window alone, a window
+> in full screen under the editor, the buttons of the notification. Not tried yet:
+> niri, HDR, a real game, the file dialogs of the system, pasting into a browser or a
+> chat.
 
 ![A capture with a masked area, a number and an arrow, the bar of tools and the last captures](assets/screenshots/editor.png)
 
@@ -67,7 +67,7 @@ While you choose a region:
 - The region sticks to the edges of the windows when it comes within 6 pixels. Alt
   turns this off. Shift gives a square, and Space held moves the whole region.
 - A digit, or a click on the size at the top right, opens a field: `1280x720` for an
-  exact size, `16:9` for proportions.
+  exact size, `16:9` for proportions. After a first corner, the size starts there.
 - The arrow keys move a pointer by one pixel, by ten with Shift. Enter sets a corner,
   then the other.
 - A region can go from one monitor to the next when both have the same scale. The

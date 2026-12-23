@@ -277,6 +277,9 @@ pub enum Message {
     Pointed(Pointed),
     /// Something happened on one of the other screens.
     Seen(Seen),
+    /// Enough time has passed since the button was released at this moment to
+    /// know who released it.
+    StrokeOver(Instant),
     Colour(Colour),
     Thickness(Thickness),
     /// The wheel over the colours.
@@ -520,7 +523,7 @@ impl App {
                     && self.sheet.is_none()
                     && let Stage::Choosing(choosing) = &mut self.stage
                 {
-                    choosing.open_field(Some(&digit.to_string()));
+                    choosing.type_size(&digit.to_string());
                     return self.focus_size();
                 }
                 let is_typing = self
@@ -543,6 +546,7 @@ impl App {
             }
             Message::Modifiers(modifiers) => self.modifiers = modifiers,
             Message::Seen(seen) => return self.see(seen),
+            Message::StrokeOver(at) => return self.end_stroke(at),
             Message::Pointed(pointed) => return self.point(pointed),
             Message::Colour(colour) => {
                 self.prefs.ink.colour = colour;
@@ -571,8 +575,8 @@ impl App {
 
             Message::OpenSize => {
                 if let Stage::Choosing(choosing) = &mut self.stage {
-                    choosing.open_field(None);
-                    return self.focus_size();
+                    choosing.open_field();
+                    return Task::batch([operation::focus(SIZE), operation::select_all(SIZE)]);
                 }
             }
             Message::TypeSize(text) => {

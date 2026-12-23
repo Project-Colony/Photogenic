@@ -40,6 +40,9 @@ const SLIDE: f32 = 60.0;
 const CORNER_REACH: f32 = 12.0;
 /// How long a slow disk is waited for before the window can be closed anyway.
 const PATIENCE: Duration = Duration::from_secs(3);
+/// How far apart the first picture of the window and the button that Hyprland
+/// releases for it can be.
+const APPEARING: Duration = Duration::from_millis(150);
 /// How near a stroke has to come for the bar to step aside.
 const TOO_NEAR: f32 = 40.0;
 
@@ -458,11 +461,9 @@ impl App {
                 self.say_where_it_stops()
             }
             Seen::Pressed => self.press_on_choice(true),
-            Seen::Released(at) if self.is_cut(at) => {
-                if let Stage::Choosing(choosing) = &mut self.stage {
-                    choosing.go_on_alone();
-                }
-                self.say(t("choice_click_to_end").to_string())
+            Seen::Released(at) if choosing.is_stroke() => {
+                choosing.let_go(at);
+                self.end_stroke(at)
             }
             Seen::Released(_) => self.press_on_choice(false),
             Seen::Asked | Seen::Escape => self.act_on_choice(Action::Escape),
@@ -470,14 +471,33 @@ impl App {
         }
     }
 
-    /// Whether a button released at `at` is the work of the desktop: Hyprland
-    /// releases them all when a window appears, which this one does shortly
-    /// before it says that it is drawn.
-    fn is_cut(&self, at: Instant) -> bool {
-        const APPEARING: Duration = Duration::from_millis(150);
-        let drawn = self.drawn.unwrap_or_else(Instant::now);
-        let apart = drawn.max(at).duration_since(drawn.min(at));
-        self.veil.is_some() && apart < APPEARING
+    /// A button was released at `at` while a region was drawn. Hyprland releases
+    /// them all when a window appears, which this one does about when it says
+    /// that it is drawn: a release near that moment is not the one of the hand.
+    /// Before the window is there, only time can tell.
+    pub(super) fn end_stroke(&mut self, at: Instant) -> Task<Message> {
+        let Stage::Choosing(choosing) = &mut self.stage else {
+            return Task::none();
+        };
+        if !choosing.has_let_go(at) {
+            return Task::none();
+        }
+        let is_cut = match self.drawn {
+            Some(drawn) => drawn.max(at).duration_since(drawn.min(at)) < APPEARING,
+            None => {
+                let left = APPEARING.saturating_sub(at.elapsed());
+                if !left.is_zero() {
+                    let wait = background::run(move || std::thread::sleep(left));
+                    return Task::perform(wait, move |_| Message::StrokeOver(at));
+                }
+                false
+            }
+        };
+        if is_cut {
+            choosing.go_on_alone();
+            return self.say(t("choice_click_to_end").to_string());
+        }
+        self.press_on_choice(false)
     }
 
     fn press_on_choice(&mut self, is_down: bool) -> Task<Message> {
@@ -485,9 +505,10 @@ impl App {
             return Task::none();
         };
         if is_down {
-            // What was typed counts, as with Enter.
-            choosing.accept_field();
-            choosing.field = None;
+            if !choosing.leave_field() {
+                // The words stay to be corrected, and nothing is taken.
+                return self.focus_size();
+            }
             choosing.press();
             return Task::none();
         }

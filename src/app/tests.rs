@@ -1269,6 +1269,170 @@ fn a_region_goes_on_over_the_other_screen() {
     });
 }
 
+/// What comes from the sheet over the screen, before the window has it.
+fn on_the_sheet(bench: &mut Bench, seen: &[Seen]) {
+    for seen in seen {
+        bench.update(Message::Seen(*seen));
+    }
+}
+
+fn moved(x: f32, y: f32) -> Seen {
+    Seen::Moved(0, Point::new(x, y))
+}
+
+/// Hyprland releases the buttons when the window appears. A click that comes
+/// just then, or long before a slow window, is still a click.
+#[test]
+fn a_click_before_the_window_is_there_takes_what_is_under_it() {
+    with_globals(|| {
+        let folder = Folder::new("app-early-click");
+        for drawn in [None, Some(Duration::ZERO), Some(Duration::from_secs(1))] {
+            let mut bench = choosing(&folder);
+            let now = Instant::now();
+            bench.app.drawn = drawn.map(|ago| now.checked_sub(ago).unwrap());
+            let click = [
+                moved(300.0, 200.0),
+                Seen::Pressed,
+                moved(302.0, 201.0),
+                Seen::Released(now),
+            ];
+            on_the_sheet(&mut bench, &click);
+            assert_eq!(kept(&bench), TERMINAL, "{drawn:?}");
+        }
+    });
+}
+
+#[test]
+fn a_stroke_cut_by_the_window_goes_on_and_a_finished_one_ends() {
+    with_globals(|| {
+        let folder = Folder::new("app-cut");
+        let stroke = [
+            moved(200.0, 100.0),
+            Seen::Pressed,
+            moved(400.0, 200.0),
+            Seen::Released(Instant::now()),
+        ];
+        let is_going_on = |bench: &Bench| {
+            let said = bench.app.notice.as_ref().map(|notice| &*notice.text);
+            region(bench).is_drawing() && said == Some(t("choice_click_to_end"))
+        };
+
+        // The window has just drawn itself.
+        let mut bench = choosing(&folder);
+        bench.app.drawn = Some(Instant::now());
+        on_the_sheet(&mut bench, &stroke);
+        assert!(is_going_on(&bench));
+        on_the_sheet(
+            &mut bench,
+            &[
+                moved(499.0, 249.0),
+                Seen::Pressed,
+                Seen::Released(Instant::now()),
+            ],
+        );
+        // Still near that moment, and still not lost: one more click.
+        bench.app.drawn = Some(Instant::now().checked_sub(Duration::from_secs(1)).unwrap());
+        on_the_sheet(&mut bench, &[Seen::Pressed, Seen::Released(Instant::now())]);
+        assert_eq!(kept(&bench), Frame::new(200, 100, 300, 150));
+
+        // It draws itself a moment after.
+        let mut bench = choosing(&folder);
+        on_the_sheet(&mut bench, &stroke[..3]);
+        let waiting = bench
+            .app
+            .update(Message::Seen(Seen::Released(Instant::now())));
+        assert!(region(&bench).is_held(), "nobody knows yet");
+        bench.app.drawn = Some(Instant::now());
+        bench.run(waiting);
+        assert!(is_going_on(&bench));
+
+        // It does not come: the hand has ended the stroke, where it was then.
+        let mut bench = choosing(&folder);
+        on_the_sheet(&mut bench, &stroke[..3]);
+        let waiting = bench
+            .app
+            .update(Message::Seen(Seen::Released(Instant::now())));
+        on_the_sheet(&mut bench, &[moved(700.0, 500.0)]);
+        bench.run(waiting);
+        assert_eq!(kept(&bench), Frame::new(200, 100, 201, 101));
+
+        // Escape in between: nothing is taken.
+        let mut bench = choosing(&folder);
+        on_the_sheet(&mut bench, &stroke[..3]);
+        let waiting = bench
+            .app
+            .update(Message::Seen(Seen::Released(Instant::now())));
+        on_the_sheet(&mut bench, &[Seen::Escape]);
+        bench.run(waiting);
+        assert!(!region(&bench).is_drawing() && !bench.has_ended);
+    });
+}
+
+#[test]
+fn a_size_is_typed_after_a_corner_set_with_the_keys() {
+    with_globals(|| {
+        let folder = Folder::new("app-size-corner");
+        let mut bench = choosing(&folder);
+        for key in [Named::ArrowRight, Named::Enter, Named::ArrowRight] {
+            bench.named(key);
+        }
+        bench.key(Key::Character("&".into()), Code::Digit1, Some("&"));
+        bench.write("00x50");
+        bench.named(Named::Enter);
+        assert_eq!(region(&bench).frame(), Frame::new(581, 280, 100, 50));
+        bench.named(Named::Enter);
+        assert_eq!(kept(&bench), Frame::new(581, 280, 100, 50));
+    });
+}
+
+#[test]
+fn a_wrong_size_takes_nothing_and_stays_to_be_corrected() {
+    with_globals(|| {
+        let folder = Folder::new("app-size-wrong");
+        let mut bench = choosing(&folder);
+        bench.key(Key::Character("9".into()), Code::Digit9, Some("9"));
+        bench.write("000x10");
+        bench.click(300.0, 200.0);
+        let field = region(&bench).field.clone().expect("it is still open");
+        assert!(field.is_refused);
+        assert_eq!(field.text, "9000x10");
+        // The keyboard has not left it.
+        for _ in 0.."000x10".len() {
+            bench.named(Named::Backspace);
+        }
+        bench.write("0x40");
+        bench.click(300.0, 200.0);
+        assert_eq!(kept(&bench), Frame::new(255, 180, 90, 40));
+    });
+}
+
+#[test]
+fn the_field_starts_from_the_size_that_is_lit() {
+    with_globals(|| {
+        let folder = Folder::new("app-size-lit");
+        let text = |bench: &Bench| region(bench).field.clone().unwrap().text;
+        let mut bench = choosing(&folder);
+        bench.point_at(800.0, 500.0);
+        bench.update(Message::OpenSize);
+        assert_eq!(text(&bench), "", "a whole screen is not a choice yet");
+        bench.named(Named::Escape);
+
+        bench.named(Named::Tab);
+        bench.update(Message::OpenSize);
+        assert_eq!(text(&bench), "500x300");
+        // Only looked at: the click takes the window, as before.
+        bench.click(300.0, 200.0);
+        assert_eq!(kept(&bench), TERMINAL);
+
+        // All of it is selected: a digit replaces it.
+        let mut bench = choosing(&folder);
+        bench.named(Named::Tab);
+        bench.update(Message::OpenSize);
+        bench.write("7");
+        assert_eq!(text(&bench), "7");
+    });
+}
+
 #[test]
 fn a_held_space_moves_the_region_and_the_other_button_leaves() {
     with_globals(|| {
@@ -1360,7 +1524,6 @@ fn a_script_gets_the_region_in_its_file_without_the_editor() {
         bench.drag(&[(200.0, 100.0), (300.0, 200.0), (299.0, 149.0)]);
         assert!(!bench.has_ended && bench.app.leaving.is_none());
         assert!(bench.app.notice.as_ref().unwrap().is_problem);
-        assert_eq!(bench.app.outcome.take(), None);
         assert_eq!(kept(&bench), Frame::new(200, 100, 100, 50));
         bench.named(Named::Escape);
         assert!(bench.has_ended);

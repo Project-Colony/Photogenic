@@ -17,6 +17,7 @@ use crate::screens::places::Places;
 use crate::ui::Look;
 use iced::advanced::image::Handle;
 use iced::keyboard::Modifiers;
+use iced::time::Instant;
 use iced::{Point, Rectangle, Size, Vector};
 use image::RgbaImage;
 use std::sync::Arc;
@@ -40,12 +41,18 @@ pub struct Choosing {
     pub field: Option<Field>,
     /// The hand went on to a screen of another scale.
     is_stopped: bool,
+    /// The button was released while a region was drawn, and it is not known
+    /// yet by whom: when, and what was lit.
+    let_go: Option<(Instant, Frame)>,
 }
 
 /// What is typed in the field of the size.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Field {
     pub text: String,
+    /// The size that was lit when the field was opened, as long as nobody has
+    /// changed it.
+    is_untouched: bool,
     /// It was entered, and is not a size that can be used.
     pub is_refused: bool,
 }
@@ -82,6 +89,7 @@ impl Choosing {
             loupe: None,
             field: None,
             is_stopped: false,
+            let_go: None,
         };
         choosing.refresh();
         choosing
@@ -235,17 +243,36 @@ impl Choosing {
     }
 
     pub fn press(&mut self) {
+        // A button that goes down again was up.
+        self.let_go = None;
         self.choice.press();
+    }
+
+    pub fn is_stroke(&self) -> bool {
+        self.choice.is_stroke()
     }
 
     /// The desktop has taken the button out of the hand.
     pub fn go_on_alone(&mut self) {
+        self.let_go = None;
         self.choice.go_on_alone();
     }
 
+    /// The button was released, by the hand or by the desktop: what is lit now
+    /// counts if it was the hand.
+    pub fn let_go(&mut self, at: Instant) {
+        self.let_go = Some((at, self.frame()));
+    }
+
+    /// Whether the release at `at` still waits for its answer.
+    pub fn has_let_go(&self, at: Instant) -> bool {
+        self.let_go.is_some_and(|(since, _)| since == at)
+    }
+
     pub fn release(&mut self) -> Option<Taken> {
+        let before = self.let_go.take();
         let frame = self.choice.release()?;
-        Some(self.take(frame))
+        Some(self.take(before.map_or(frame, |(_, frame)| frame)))
     }
 
     fn take(&self, frame: Frame) -> Taken {
@@ -328,6 +355,7 @@ impl Choosing {
     /// Escape: lets go of the region being drawn, then of the size that was
     /// typed. False when there was neither.
     pub fn cancel(&mut self) -> bool {
+        self.let_go = None;
         if self.choice.cancel() {
             return true;
         }
@@ -344,11 +372,19 @@ impl Choosing {
         }
     }
 
-    /// Opens the field, with what was typed before or with `first`.
-    pub fn open_field(&mut self, first: Option<&str>) {
-        let written = || self.choice.shape().written();
+    /// Opens the field with what was typed before, or with the size of what is
+    /// lit, to correct one number of it. A whole screen is not a choice yet:
+    /// the field is empty then, and shows an example.
+    pub fn open_field(&mut self) {
+        let frame = self.frame();
+        let is_chosen = self.is_drawing() || self.choice.window().is_some();
+        let text = match self.choice.shape() {
+            Shape::Free if is_chosen => Shape::Size(frame.width, frame.height).written(),
+            shape => shape.written(),
+        };
         self.field = Some(Field {
-            text: first.map_or_else(written, str::to_string),
+            text,
+            is_untouched: true,
             is_refused: false,
         });
     }
@@ -356,8 +392,19 @@ impl Choosing {
     pub fn type_size(&mut self, text: &str) {
         self.field = Some(Field {
             text: choice::typed(text),
+            is_untouched: false,
             is_refused: false,
         });
+    }
+
+    /// The hand goes back to the picture: what was typed counts, as with Enter.
+    /// False when it cannot be used, and the field stays open to say so.
+    pub fn leave_field(&mut self) -> bool {
+        if self.field.as_ref().is_some_and(|field| field.is_untouched) {
+            self.field = None;
+        }
+        self.accept_field();
+        self.field.is_none()
     }
 
     /// Uses what was typed, and closes the field unless it means nothing.

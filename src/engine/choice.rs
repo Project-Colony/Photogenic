@@ -51,8 +51,19 @@ enum Stage {
     Pressed(Pixel),
     Drawing {
         from: Pixel,
-        by_keys: bool,
+        by: By,
     },
+}
+
+/// What moves the second corner, and so what ends the region.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum By {
+    /// The button is down, and its release ends the region.
+    Hand,
+    Keys,
+    /// The desktop has taken the button out of the hand: the next click ends
+    /// the region.
+    Nobody,
 }
 
 /// Something chosen with a key, wherever the pointer is.
@@ -100,8 +111,8 @@ impl Choice {
     /// What would be kept if the button was released here. It is lit in the
     /// window, with its size.
     pub fn frame(&self) -> Frame {
-        match (self.stage, self.pointer, self.shape, self.lit) {
-            (Stage::Drawing { from, .. }, Some(to), _, _) => self.region(from, to),
+        match (self.corner(), self.pointer, self.shape, self.lit) {
+            (Some(from), Some(to), ..) => self.region(from, to),
             (_, at, Shape::Size(width, height), _) => {
                 self.placed(at.unwrap_or_else(|| self.middle()), width, height)
             }
@@ -113,12 +124,28 @@ impl Choice {
         }
     }
 
+    /// The first corner of the region, once there is a region.
+    fn corner(&self) -> Option<Pixel> {
+        let Stage::Drawing { from, by } = self.stage else {
+            return None;
+        };
+        // Back where the stroke was cut, the next click is one like any other.
+        let is_back = by == By::Nobody
+            && !self.is_cross
+            && self.pointer.is_some_and(|at| self.is_click(from, at));
+        (!is_back).then_some(from)
+    }
+
+    fn is_click(&self, from: Pixel, to: Pixel) -> bool {
+        f32::hypot((to.x - from.x) as f32, (to.y - from.y) as f32) < self.held.click
+    }
+
     /// The pixel that the hand or the keys aim at: the corner that moves, once
     /// there is one. `None` before the pointer comes, and when a key has lit
     /// something elsewhere.
     pub fn aim(&self) -> Option<Pixel> {
         let at = self.pointer.filter(|_| self.lit.is_none())?;
-        let Stage::Drawing { from, .. } = self.stage else {
+        let Some(from) = self.corner() else {
             return Some(at);
         };
         let region = self.region(from, at);
@@ -137,7 +164,7 @@ impl Choice {
 
     /// The side of the pointer that the region does not cover.
     pub fn way(&self) -> Way {
-        let (Stage::Drawing { from, .. }, Some(at)) = (self.stage, self.pointer) else {
+        let (Some(from), Some(at)) = (self.corner(), self.pointer) else {
             return (1, 1);
         };
         let along = |from, at| if at < from { -1 } else { 1 };
@@ -150,14 +177,14 @@ impl Choice {
     }
 
     pub fn is_drawing(&self) -> bool {
-        matches!(self.stage, Stage::Drawing { .. })
+        self.corner().is_some()
     }
 
     /// Whether the button is down.
     pub fn is_held(&self) -> bool {
         matches!(
             self.stage,
-            Stage::Pressed(_) | Stage::Drawing { by_keys: false, .. }
+            Stage::Pressed(_) | Stage::Drawing { by: By::Hand, .. }
         )
     }
 
@@ -167,7 +194,7 @@ impl Choice {
 
     /// The window that is lit, if it is one.
     pub fn window(&self) -> Option<usize> {
-        if self.is_drawing() || matches!(self.shape, Shape::Size(..)) {
+        if self.is_drawing() || self.has_size() {
             return None;
         }
         match (self.lit, self.pointer) {
@@ -279,20 +306,17 @@ impl Choice {
             let down = by(from.y, before.y, now.y, limits.height);
             self.stage = Stage::Drawing {
                 from: from.plus(across, down),
-                by_keys: false,
+                by: By::Hand,
             };
             self.point(at, before.plus(across, down));
             return;
         }
         self.pointer = Some(now.within(limits));
         if let Stage::Pressed(from) = self.stage
-            && !matches!(self.shape, Shape::Size(..))
-            && f32::hypot((now.x - from.x) as f32, (now.y - from.y) as f32) >= held.click
+            && !self.has_size()
+            && !self.is_click(from, now)
         {
-            self.stage = Stage::Drawing {
-                from,
-                by_keys: false,
-            };
+            self.stage = Stage::Drawing { from, by: By::Hand };
         }
     }
 
@@ -307,23 +331,25 @@ impl Choice {
         let Some(at) = self.pointer else {
             return;
         };
-        self.stage = match self.stage {
-            // The keys have set the first corner, the hand sets the other.
-            Stage::Drawing { from, .. } => Stage::Drawing {
-                from,
-                by_keys: false,
-            },
-            _ => Stage::Pressed(at),
+        self.stage = match self.corner() {
+            // The first corner is there, the hand sets the other.
+            Some(from) => Stage::Drawing { from, by: By::Hand },
+            None => Stage::Pressed(at),
         };
+    }
+
+    /// Whether the hand draws a region, and not only a click so far.
+    pub fn is_stroke(&self) -> bool {
+        matches!(self.stage, Stage::Drawing { by: By::Hand, .. })
     }
 
     /// The desktop has taken the button out of the hand. The region goes on
     /// without it, until a click.
     pub fn go_on_alone(&mut self) {
-        if let Stage::Pressed(from) | Stage::Drawing { from, .. } = self.stage {
+        if let Stage::Drawing { from, by: By::Hand } = self.stage {
             self.stage = Stage::Drawing {
                 from,
-                by_keys: true,
+                by: By::Nobody,
             };
             self.is_carrying = false;
             self.drift = Pixel::default();
@@ -352,11 +378,10 @@ impl Choice {
         if self.is_held() {
             let hand = from.plus(-self.drift.x, -self.drift.y);
             self.point(hand, at);
-            if let Stage::Pressed(from) = self.stage {
-                self.stage = Stage::Drawing {
-                    from,
-                    by_keys: false,
-                };
+            if let Stage::Pressed(from) = self.stage
+                && !self.has_size()
+            {
+                self.stage = Stage::Drawing { from, by: By::Hand };
             }
         } else {
             self.pointer = Some(at);
@@ -366,8 +391,7 @@ impl Choice {
     /// Enter: the first corner where the pointer of the keyboard is, then what
     /// is lit. Without that pointer, the whole screen.
     pub fn enter(&mut self) -> Option<Frame> {
-        let is_placed = matches!(self.shape, Shape::Size(..));
-        if self.is_drawing() || is_placed || self.lit.is_some() {
+        if self.is_drawing() || self.has_size() || self.lit.is_some() {
             return Some(self.take());
         }
         if self.is_cross {
@@ -383,13 +407,13 @@ impl Choice {
     /// region: see [`Self::put_down`].
     pub fn space(&mut self) -> Option<Frame> {
         match self.stage {
-            Stage::Drawing { by_keys: true, .. } => Some(self.take()),
-            Stage::Drawing { .. } => {
+            Stage::Drawing { by: By::Hand, .. } => {
                 self.is_carrying = true;
                 None
             }
+            Stage::Drawing { .. } => Some(self.take()),
             Stage::Pressed(_) => None,
-            Stage::Looking if matches!(self.shape, Shape::Size(..)) => Some(self.take()),
+            Stage::Looking if self.has_size() => Some(self.take()),
             Stage::Looking => {
                 self.set_corner();
                 None
@@ -400,10 +424,7 @@ impl Choice {
     fn set_corner(&mut self) {
         self.step(0, 0);
         if let Some(from) = self.pointer {
-            self.stage = Stage::Drawing {
-                from,
-                by_keys: true,
-            };
+            self.stage = Stage::Drawing { from, by: By::Keys };
         }
     }
 
@@ -438,13 +459,52 @@ impl Choice {
     }
 
     pub fn set_shape(&mut self, shape: Shape) {
+        if let (Shape::Size(width, height), Some(from), Some(to)) =
+            (shape, self.corner(), self.pointer)
+        {
+            self.place_from_corner(from, to, width, height);
+        }
         self.shape = shape;
         self.lit = None;
     }
 
+    /// Ends the drawing of a region with a frame of this size, which starts at
+    /// the same corner as far as the ground allows. The pointer goes to its
+    /// middle, where [`Self::placed`] finds the frame again.
+    fn place_from_corner(&mut self, from: Pixel, to: Pixel, width: u32, height: u32) {
+        let (limits, drawn) = (self.ground.limits, self.region(from, to));
+        let middle = |is_back: bool, start: u32, end: u32, length: u32, whole: u32| {
+            let start = if is_back {
+                end.saturating_sub(length)
+            } else {
+                start.min(whole.saturating_sub(length))
+            };
+            (start + length / 2) as i32
+        };
+        let (right, bottom) = (drawn.right(), drawn.bottom());
+        let at = Pixel::new(
+            middle(to.x < from.x, drawn.x, right, width, limits.width),
+            middle(to.y < from.y, drawn.y, bottom, height, limits.height),
+        );
+        let is_held = self.is_held();
+        let hand = to.plus(-self.drift.x, -self.drift.y);
+        self.cancel();
+        if is_held {
+            self.point(hand, at);
+            self.stage = Stage::Pressed(at);
+        } else {
+            self.pointer = Some(at);
+        }
+        self.is_exact = true;
+    }
+
+    fn has_size(&self) -> bool {
+        matches!(self.shape, Shape::Size(..))
+    }
+
     /// Lets go of what is being drawn, on Escape. False when there was nothing.
     pub fn cancel(&mut self) -> bool {
-        let was_busy = self.is_drawing();
+        let was_busy = matches!(self.stage, Stage::Drawing { .. });
         self.stage = Stage::Looking;
         self.is_carrying = false;
         self.drift = Pixel::default();
