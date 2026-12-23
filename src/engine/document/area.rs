@@ -77,12 +77,14 @@ impl Area {
         const USUAL: u32 = 3;
         let whole = visible.to_rectangle();
         let source = self.area.size();
+        // On one side of the area, all of it. The room of two sides is not one.
         let has_room = |size: Size| {
-            let beside = (whole.width - source.width - gap).max(0.0);
-            let below = (whole.height - source.height - gap).max(0.0);
+            let (left, top) = (self.area.x - whole.x, self.area.y - whole.y);
+            let right = whole.width - left - source.width;
+            let bottom = whole.height - top - source.height;
             size.width <= whole.width
                 && size.height <= whole.height
-                && (size.width <= beside || size.height <= below)
+                && (size.width + gap <= left.max(right) || size.height + gap <= top.max(bottom))
         };
         let times = if has_room(source * USUAL as f32) {
             USUAL
@@ -226,6 +228,40 @@ mod tests {
         let large = call_out((0.0, 0.0), (900.0, 500.0)).with_copy_beside(visible, 20.0);
         assert_eq!(large.copy.unwrap().times, 2);
         assert!(large.link(large.enlarged().unwrap()).is_none());
+    }
+
+    /// The room on the left and the one on the right do not add up: a copy goes
+    /// on one side.
+    #[test]
+    fn a_smaller_copy_beside_a_detail_in_the_middle_does_not_cover_it() {
+        let visible = Frame::new(0, 0, 1920, 1080);
+        let area = call_out((494.0, 530.0), (957.0, 800.0)).with_copy_beside(visible, 36.0);
+        assert_eq!(area.copy.unwrap().times, 2);
+        assert!(area.enlarged().unwrap().intersection(&area.area).is_none());
+
+        // Every place and size: the detail is only covered when a copy of twice
+        // its size has no side to go to, and no larger copy had one.
+        let gap = 36.0;
+        for (step, times) in (0..9).flat_map(|step| [(step, 2.0), (step, 3.0)]) {
+            let (width, height) = (60.0 + 90.0 * step as f32, 40.0 + 55.0 * step as f32);
+            for (column, row) in (0..12).flat_map(|column| (0..12).map(move |row| (column, row))) {
+                let (left, top) = (160.0 * column as f32, 90.0 * row as f32);
+                let (right, bottom) = (1920.0 - left - width, 1080.0 - top - height);
+                if right < 0.0 || bottom < 0.0 {
+                    continue;
+                }
+                let has_room = (width * times <= 1920.0 && height * times <= 1080.0)
+                    && (width * times + gap <= left.max(right)
+                        || height * times + gap <= top.max(bottom));
+                let area = call_out((left, top), (left + width, top + height));
+                let area = area.with_copy_beside(visible, gap);
+                let copy = area.enlarged().unwrap();
+                if has_room {
+                    assert!(copy.intersection(&area.area).is_none(), "{area:?}");
+                    assert!(area.copy.unwrap().times as f32 >= times, "{area:?}");
+                }
+            }
+        }
     }
 
     #[test]

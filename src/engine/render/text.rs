@@ -52,6 +52,20 @@ impl Glyph {
         )
     }
 
+    /// Some of the places it covers.
+    pub fn places(&self) -> impl Iterator<Item = Point> {
+        const STEP: usize = 7;
+        let cover: &[u8] = match &self.ink {
+            GlyphInk::Plain { cover, .. } => cover,
+            GlyphInk::Coloured(_) => &[],
+        };
+        let places = (0..self.width * self.height).zip(cover).step_by(STEP);
+        places.filter(|(_, cover)| **cover > 0).map(|(rank, _)| {
+            let (column, row) = (rank % self.width, rank / self.width);
+            self.bounds().position() + Vector::new(column as f32, row as f32)
+        })
+    }
+
     /// The letter with `by` pixels more on every side, in another colour.
     /// `None` for an emoji, which has its own outline.
     pub fn wider(&self, by: f32, colour: Colour) -> Option<Self> {

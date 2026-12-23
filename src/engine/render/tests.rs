@@ -527,6 +527,33 @@ fn a_dark_shape_on_its_own_colour_gets_a_light_edge_and_the_preference_is_kept()
     assert!(brightest(false) < 90);
 }
 
+/// Half of an edge would look like a fault: it goes all around the shape, or it
+/// is not there.
+#[test]
+fn a_light_edge_goes_all_around_or_not_at_all() {
+    let on = |red_until: u32| {
+        let ground = RgbaImage::from_fn(300, 100, |x, _| {
+            Rgba(if x < red_until {
+                [224, 85, 85, 255]
+            } else {
+                [20, 20, 30, 255]
+            })
+        });
+        let mut document = document(ground);
+        document.add(area((40.0, 30.0), (260.0, 70.0), Kind::Full), RED);
+        let finished = flatten(&document);
+        // The most blue along its left side, then along its right side.
+        let along = |columns: std::ops::Range<u32>| {
+            let seen = columns.map(|x| finished.get_pixel(x, 50)[2]);
+            seen.max().unwrap()
+        };
+        [along(28..42), along(258..272)]
+    };
+    let [left, right] = on(150);
+    assert!(left > 150 && right > 150, "{left} {right}");
+    assert_eq!(on(0), [85, 85], "nothing to separate it from");
+}
+
 /// The order of the objects holds for what changes the picture too.
 #[test]
 fn a_marker_colours_what_is_below_it_and_nothing_above() {
@@ -653,6 +680,29 @@ fn pictures() {
             canvas.update(&document, document.frame(), 1.0);
         }
         println!("one move of a {kind:?}: {:?}", start.elapsed() / 50);
+        document.remove(zone);
+    }
+    // The most there is to do: a whole large screen.
+    let large = RgbaImage::from_fn(3840, 2160, |x, y| {
+        Rgba([(x / 16) as u8, (y / 9) as u8, (x / 8 * y / 8) as u8, 255])
+    });
+    let mut document = self::document(large);
+    let copy = call_out((100.0, 100.0), (1300.0, 800.0), (1900.0, 1060.0), 3);
+    let frame = area((100.0, 100.0), (3700.0, 2000.0), Kind::Full);
+    for (name, shape) in [("call-out", copy), ("rectangle", frame)] {
+        let zone = document.add(shape, RED);
+        canvas.update(&document, document.frame(), 1.0);
+        let start = std::time::Instant::now();
+        for _ in 0..20 {
+            document.change(zone, |object| {
+                *object = object.moved(iced::Vector::new(1.0, 1.0))
+            });
+            canvas.update(&document, document.frame(), 1.0);
+        }
+        println!(
+            "a {name} on a whole large screen: {:?}",
+            start.elapsed() / 20
+        );
         document.remove(zone);
     }
 }

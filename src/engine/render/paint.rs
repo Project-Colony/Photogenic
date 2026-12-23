@@ -8,7 +8,8 @@ use crate::engine::document::object::Colour;
 use crate::engine::geometry::Frame;
 use iced::{Point, Rectangle};
 use tiny_skia::{
-    FillRule, LineCap, LineJoin, Mask, Paint, Path, PathBuilder, PixmapMut, Rect, Stroke, Transform,
+    FillRule, LineCap, LineJoin, Mask, Paint, Path, PathBuilder, PathSegment, PixmapMut, Rect,
+    Stroke, Transform,
 };
 
 /// An edge is not needed from the first contrast, and is whole under the
@@ -20,8 +21,11 @@ const EDGE_STRENGTH: f32 = 0.7;
 const LIGHT_GROUNDS: (f32, f32) = (0.25, 0.5);
 /// On any other ground, an edge is for the shapes that have its very colour.
 const SAME_COLOUR: (f32, f32) = (1.7, 1.25);
-/// Such a shape gets a light edge if it is darker than this. It depends on the
-/// shape alone: an edge that changes on its way would look broken.
+/// How much of the way around a shape has to be so for an edge, and for a whole
+/// one. It then goes all the way around: one that starts and stops along a shape
+/// would look broken.
+const LOST: (f32, f32) = (0.03, 0.12);
+/// Such a shape gets a light edge if it is darker than this.
 const DARK_INK: f32 = 0.3;
 
 /// The roundness of a rectangle's corners, in thicknesses of its line.
@@ -127,9 +131,80 @@ fn stroked(path: &Path, width: f32) -> Option<Path> {
     path.stroke(&stroke, 1.0)
 }
 
+/// Places all around a shape, enough of them to know what it lies on.
+pub fn around(path: &Path) -> Vec<Point> {
+    let bounds = path.bounds();
+    let step = ((bounds.width() + bounds.height()) / 300.0).max(3.0);
+    let mut places = Vec::new();
+    let mut start = Point::ORIGIN;
+    let mut last = Point::ORIGIN;
+    let point = |point: tiny_skia::Point| Point::new(point.x, point.y);
+    let between = |a: Point, b: Point, share: f32| a + (b - a) * share;
+    for segment in path.segments() {
+        // Every kind of line as a curve with two bends.
+        let (a, b, end) = match segment {
+            PathSegment::MoveTo(to) => {
+                (start, last) = (point(to), point(to));
+                continue;
+            }
+            PathSegment::LineTo(to) => (last, point(to), point(to)),
+            PathSegment::QuadTo(bend, to) => {
+                let (bend, to) = (point(bend), point(to));
+                (
+                    between(last, bend, 2.0 / 3.0),
+                    between(to, bend, 2.0 / 3.0),
+                    to,
+                )
+            }
+            PathSegment::CubicTo(a, b, to) => (point(a), point(b), point(to)),
+            PathSegment::Close => (last, start, start),
+        };
+        let length = last.distance(a) + a.distance(b) + b.distance(end);
+        let count = (length / step).ceil().max(1.0) as u16;
+        places.extend((1..=count).map(|rank| {
+            let share = f32::from(rank) / f32::from(count);
+            let (one, two, three) = (
+                between(last, a, share),
+                between(a, b, share),
+                between(b, end, share),
+            );
+            between(between(one, two, share), between(two, three, share), share)
+        }));
+        last = end;
+    }
+    places
+}
+
+/// How much of an edge a shape needs because it has the colour of what is
+/// `around` it, from 0 to 1. One answer for the whole shape.
+pub fn lost(ink: Colour, around: impl Iterator<Item = Colour>) -> f32 {
+    let ink = ink.luminance();
+    let (mut lost, mut count) = (0.0, 0.0_f32);
+    for seen in around {
+        lost += share_of(contrast(ink, seen.luminance()), SAME_COLOUR);
+        count += 1.0;
+    }
+    share_of(lost / count.max(1.0), LOST)
+}
+
+fn contrast(ink: f32, seen: f32) -> f32 {
+    (ink.max(seen) + 0.05) / (ink.min(seen) + 0.05)
+}
+
+/// Where `value` is on the way from `none` to `whole`, from 0 to 1.
+fn share_of(value: f32, (none, whole): (f32, f32)) -> f32 {
+    ((value - none) / (whole - none)).clamp(0.0, 1.0)
+}
+
+/// What is seen of a pixel that lets the paper through.
+pub fn on_white([red, green, blue, alpha]: [u8; 4]) -> Colour {
+    Colour([red, green, blue].map(|channel| share(channel, alpha) + (255 - alpha)))
+}
+
 /// An edge around a shape, where its colour is too close to what is below: a
 /// white arrow stays visible on a white page. `path` and `glyphs` are the
-/// shape made wider, and the shape itself is to be laid above.
+/// shape made wider, and the shape itself is to be laid above. `lost` is what
+/// [`lost`] says of the shape.
 ///
 /// Each pixel only looks at itself, in `pixels` where the masks have already
 /// replaced what they hide. So the edge tells nothing of a hidden pixel.
@@ -140,6 +215,7 @@ pub fn edge(
     ink: Colour,
     path: Option<&Path>,
     glyphs: &[Glyph],
+    lost: f32,
 ) {
     if path.is_none() && glyphs.is_empty() {
         return;
@@ -164,17 +240,22 @@ pub fn edge(
         }
         // Without a colour of its own, a transparent pixel counts as white.
         let through = 255 - above[3];
-        let seen = [0, 1, 2].map(|channel| {
-            let ground = share(below[channel], below[3]) + (255 - below[3]);
-            above[channel].saturating_add(share(ground, through))
+        let Colour(ground) = on_white(*below);
+        let seen: [u8; 3] = std::array::from_fn(|channel| {
+            above[channel].saturating_add(share(ground[channel], through))
         });
         let seen = Colour(seen).luminance();
-        let contrast = (ink.max(seen) + 0.05) / (ink.min(seen) + 0.05);
-        let share_of = |value: f32, (none, whole): (f32, f32)| {
-            ((value - none) / (whole - none)).clamp(0.0, 1.0)
+        let contrast = contrast(ink, seen);
+        // Another object below it is not in `lost`, and has its own edges.
+        let on_itself = match above[3] {
+            0 => lost,
+            _ => lost.max(share_of(contrast, SAME_COLOUR)),
         };
-        let on_light = share_of(contrast, EDGE_CONTRASTS) * share_of(seen, LIGHT_GROUNDS);
-        let on_itself = share_of(contrast, SAME_COLOUR);
+        let mut on_light = share_of(contrast, EDGE_CONTRASTS) * share_of(seen, LIGHT_GROUNDS);
+        if ink < DARK_INK {
+            // Its light edge does not turn dark on the way.
+            on_light *= 1.0 - on_itself;
+        }
         let needed = on_light.max(on_itself);
         let alpha = (f32::from(*cover) * needed * EDGE_STRENGTH).round() as u8;
         let [red, green, blue] = if on_itself > on_light && ink < DARK_INK {
@@ -228,7 +309,7 @@ pub fn mask(layer: &mut PixmapMut, ground: &[u8], frame: Frame, mask: Frame) {
 
 /// The pixels of `part` in a picture of `frame`, with where each one starts in
 /// its bytes.
-pub fn places(frame: Frame, part: Frame) -> impl Iterator<Item = (u32, u32, usize)> {
+fn places(frame: Frame, part: Frame) -> impl Iterator<Item = (u32, u32, usize)> {
     let common = frame.intersection(part);
     (common.y..common.bottom()).flat_map(move |y| {
         let row = (y - frame.y) * frame.width;

@@ -196,6 +196,14 @@ struct Item {
     number: usize,
     bounds: Option<Rectangle>,
     marks: Arc<Marks>,
+    /// How much of an edge the shape needs all around, see `paint::lost`.
+    lost: f32,
+}
+
+impl Item {
+    fn looks_like(&self, other: &Self) -> bool {
+        self.lost == other.lost && self.marks == other.marks
+    }
 }
 
 #[derive(PartialEq)]
@@ -236,8 +244,17 @@ impl Drawing {
             .reduce(|all, part| all.union(&part))
     }
 
-    /// `ground` is what the layer will be laid on.
-    fn lay(&self, layer: &mut PixmapMut, ground: &[u8], frame: Frame) {
+    /// How much of an edge it needs all around, from what is `seen` at a place
+    /// of the picture.
+    fn lost(&self, seen: impl Fn(Point) -> Option<Colour>) -> f32 {
+        let around = self.wider_path.iter().flat_map(paint::around);
+        let in_letters = self.wider_glyphs.iter().flat_map(Glyph::places);
+        paint::lost(self.colour, around.chain(in_letters).filter_map(seen))
+    }
+
+    /// `ground` is what the layer will be laid on, and `lost` the edge it needs
+    /// all around.
+    fn lay(&self, layer: &mut PixmapMut, ground: &[u8], frame: Frame, lost: f32) {
         paint::edge(
             layer,
             ground,
@@ -245,6 +262,7 @@ impl Drawing {
             self.colour,
             self.wider_path.as_ref(),
             &self.wider_glyphs,
+            lost,
         );
         if let Some(path) = &self.path {
             paint::fill(layer, frame, path, self.colour);
@@ -280,6 +298,19 @@ impl Scene {
             mosaics: &mosaics,
         };
         let (scale, visible) = (document.scale(), document.visible());
+        let spots = spots(document);
+        // What is around the shapes, but for the other ones.
+        let seen = |at: Point| {
+            let is_visible = visible.to_rectangle().contains(at);
+            let seen = is_visible.then(|| masked.pixel(at.x as u32, at.y as u32))?;
+            let seen = paint::on_white(seen);
+            let is_lit = spots.is_empty() || spots.iter().any(|spot| spot.area.contains(at));
+            Some(if is_lit {
+                seen
+            } else {
+                zones::in_the_dark(seen)
+            })
+        };
         let has_edges = document.has_edges();
         // The ones of the masks come in the same order.
         let mut next_mosaic = mosaics.iter().cloned();
@@ -321,13 +352,17 @@ impl Scene {
                     number,
                     // A pixel more on each side, where the shapes are smooth.
                     bounds: marks.bounds().map(|bounds| bounds.expand(1.0)),
+                    lost: match &*marks {
+                        Marks::Drawing(drawing) | Marks::CallOut(_, drawing) => drawing.lost(seen),
+                        _ => 0.0,
+                    },
                     marks,
                 }
             })
             .collect();
         Self {
             items,
-            spots: spots(document),
+            spots,
             has_edges,
         }
     }
@@ -342,12 +377,11 @@ impl Scene {
             .filter(|marks| matches!(**marks, Marks::Drawing(_)))
     }
 
-    fn touching(&self, frame: Frame) -> impl Iterator<Item = &Marks> {
+    fn touching(&self, frame: Frame) -> impl Iterator<Item = &Item> {
         let area = frame.to_rectangle();
         self.items
             .iter()
             .filter(move |item| item.bounds.is_some_and(|bounds| bounds.intersects(&area)))
-            .map(|item| &*item.marks)
     }
 
     fn spots_in(&self, frame: Frame) -> impl Iterator<Item = &Spot> {
@@ -361,14 +395,18 @@ impl Scene {
     fn differs(&self, other: &Self, frame: Frame) -> bool {
         self.spots.is_empty() != other.spots.is_empty()
             || !self.spots_in(frame).eq(other.spots_in(frame))
-            || !self.touching(frame).eq(other.touching(frame))
+            || self.touching(frame).count() != other.touching(frame).count()
+            || self
+                .touching(frame)
+                .zip(other.touching(frame))
+                .any(|(now, before)| !now.looks_like(before))
     }
 
     /// The pixels of `frame`, as red, green, blue and alpha.
     fn paint(&self, picture: &RgbaImage, frame: Frame) -> Vec<u8> {
         let mut pixels = copy(picture, frame);
-        for marks in self.touching(frame) {
-            if let Marks::Mosaic(mosaic) = marks {
+        for item in self.touching(frame) {
+            if let Marks::Mosaic(mosaic) = &*item.marks {
                 paint::cover(&mut pixels, frame, mosaic);
             }
         }
@@ -382,7 +420,8 @@ impl Scene {
 
         let ground = pixels.clone();
         let mut layer = vec![0; pixels.len()];
-        for marks in self.touching(frame) {
+        for item in self.touching(frame) {
+            let marks = &*item.marks;
             if let Marks::Highlight(highlight) = marks {
                 // It changes what is below it, objects included.
                 paint::compose(&mut pixels, &layer);
@@ -396,10 +435,10 @@ impl Scene {
                 Marks::Mosaic(mosaic) => {
                     paint::mask(&mut target, &ground, frame, mosaic.frame);
                 }
-                Marks::Drawing(drawing) => drawing.lay(&mut target, &pixels, frame),
+                Marks::Drawing(drawing) => drawing.lay(&mut target, &pixels, frame, item.lost),
                 Marks::CallOut(copy, frames) => {
                     copy.lay(&mut target, picture, frame);
-                    frames.lay(&mut target, &pixels, frame);
+                    frames.lay(&mut target, &pixels, frame, item.lost);
                 }
                 Marks::Highlight(_) | Marks::Nothing => {}
             }
