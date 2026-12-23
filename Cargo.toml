@@ -42,7 +42,7 @@ notify-rust = "4.19.0"
 # The surfaces over the desktop: the frozen picture until the window is there,
 # the other screens during the choice, the countdown.
 wayland-client = "0.31.14"
-wayland-protocols = { version = "0.32.13", features = ["client", "staging"] }
+wayland-protocols = { version = "0.32.13", features = ["client", "staging", "unstable"] }
 wayland-protocols-wlr = { version = "0.3.12", features = ["client"] }
 wl-clipboard-rs = "0.9.5"
 

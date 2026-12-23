@@ -15,6 +15,7 @@ use crate::app::{Action, App, Label, Message, Notice, Sheet, Stage};
 use crate::engine::editor::Tool;
 use crate::engine::geometry::{Grip, between};
 use crate::i18n::{t, t_with};
+use crate::on_screen::IS_HERE;
 use crate::ui::glass::{self, words};
 use crate::ui::motion::Between;
 use crate::ui::pile::{Card, Outline, Pile};
@@ -508,13 +509,14 @@ fn pile<'a>(app: &App, look: &Look, places: &Places) -> Element<'a, Message> {
             open: match photo.kind {
                 Kind::Unfinished => t("photo_resume").to_string(),
                 Kind::AndMore(_) => t("key_g").to_string(),
-                Kind::File => t("photo_open_or_keep").to_string(),
+                Kind::File if IS_HERE => t("photo_open_or_keep").to_string(),
+                Kind::File => t("photo_open").to_string(),
             },
             on_press: match photo.kind {
                 Kind::AndMore(_) => Message::OpenTable,
                 _ => Message::OpenPhoto(photo.path.clone()),
             },
-            on_keep: (photo.kind == Kind::File).then_some(Message::KeepOnScreen),
+            on_keep: (IS_HERE && photo.kind == Kind::File).then_some(Message::KeepOnScreen),
             path: photo.path.clone(),
             has_dot: photo.kind == Kind::Unfinished,
         })

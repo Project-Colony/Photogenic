@@ -561,6 +561,17 @@ impl App {
         !self.prefs.welcomed && self.cannot_capture.is_none() && !has_problem
     }
 
+    /// Whether the program starts on the table: there is something to lay on it,
+    /// and nobody has asked not to show it.
+    fn lays_the_table(&self) -> bool {
+        let captures = &self.prefs.captures;
+        let has_files = |folder: &PathBuf| {
+            let entries = folder.read_dir();
+            entries.is_ok_and(|mut entries| entries.next().is_some())
+        };
+        captures.show_last && !self.is_welcoming() && captures.folders().iter().any(has_files)
+    }
+
     /// What is too old goes, away from the window.
     fn tidy_drawer(&self) {
         if let Some(drawer) = self.drawer.clone() {
@@ -571,9 +582,7 @@ impl App {
     fn begin(&mut self, start: Start) -> Task<Message> {
         match start {
             // The first time, how to start comes before the photos.
-            Start::Home if self.prefs.captures.show_last && !self.is_welcoming() => {
-                self.open_table()
-            }
+            Start::Home if self.lays_the_table() => self.open_table(),
             Start::Home => Task::none(),
             Start::File(path) => self.open(path),
             Start::StandardInput => {

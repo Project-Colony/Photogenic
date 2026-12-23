@@ -10,6 +10,7 @@ use crate::engine::album::Album;
 use crate::engine::photos::Photo;
 use crate::engine::unfinished;
 use crate::i18n::{self, t, t_with};
+use crate::on_screen::IS_HERE;
 use crate::ui::contact::{Contact, Print};
 use crate::ui::glass::{self, hint, panel, words};
 use crate::ui::icons::{self, Icon};
@@ -247,15 +248,18 @@ fn bar<'a>(app: &App, table: &Table, look: &Look, places: &Places) -> Element<'a
     let picked = table.picked_photos();
     let act = Message::Act;
     let content = if picked.is_empty() {
-        let shutter = shutter(look, unit)
-            .on_press_maybe(app.cannot_capture.is_none().then_some(act(Action::New)));
-        let shutter = hint(
-            look,
-            shutter,
-            t("home_capture"),
-            &command("key_n"),
-            tooltip::Position::Top,
-        );
+        // Nothing is captured on some systems: there, it is not offered.
+        let shutter = app.cannot_capture.is_none().then(|| {
+            let shutter = shutter(look, unit).on_press(act(Action::New));
+            let key = command("key_n");
+            hint(
+                look,
+                shutter,
+                t("home_capture"),
+                &key,
+                tooltip::Position::Top,
+            )
+        });
         row![
             button(
                 Icon::Search,
@@ -269,20 +273,20 @@ fn bar<'a>(app: &App, table: &Table, look: &Look, places: &Places) -> Element<'a
                 command("key_o"),
                 act(Action::Browse)
             ),
-            shutter,
-            button(
-                Icon::Clipboard,
-                "home_paste",
-                command("key_v"),
-                act(Action::Paste)
-            ),
-            button(
-                Icon::Help,
-                "help_title",
-                "F1".to_string(),
-                act(Action::Help)
-            ),
         ]
+        .push(shutter)
+        .push(button(
+            Icon::Clipboard,
+            "home_paste",
+            command("key_v"),
+            act(Action::Paste),
+        ))
+        .push(button(
+            Icon::Help,
+            "help_title",
+            "F1".to_string(),
+            act(Action::Help),
+        ))
     } else {
         let size = picked.iter().map(|photo| photo.size).sum();
         let count = words(look, content_of(picked.len(), size), 13.0, look.glass_ink);
@@ -303,12 +307,14 @@ fn bar<'a>(app: &App, table: &Table, look: &Look, places: &Places) -> Element<'a
                 t("key_c").to_string(),
                 act(Action::Copy),
             ))
-            .push(button(
-                Icon::Pin,
-                "photo_keep",
-                t("key_p").to_string(),
-                act(Action::Keep),
-            ))
+            .push(IS_HERE.then(|| {
+                button(
+                    Icon::Pin,
+                    "photo_keep",
+                    t("key_p").to_string(),
+                    act(Action::Keep),
+                )
+            }))
             .push(button(
                 Icon::Bin,
                 "photo_bin",
@@ -391,15 +397,11 @@ fn shutter<'a>(look: &Look, unit: f32) -> Press<'a, Message> {
         } else {
             1.0 + 0.05 * status.hover
         };
-        let (ring, fill) = if status.disabled {
-            let pale = look.glass_ink.scale_alpha(0.35);
-            (pale, pale)
-        } else {
-            (look.glass_ink, look.accent)
-        };
-        let line = Stroke::default().with_color(ring).with_width(2.6 * unit);
-        frame.stroke(&Path::circle(middle, radius * 0.86), line);
-        frame.fill(&Path::circle(middle, radius * 0.66 * pushed), fill);
+        let ring = Stroke::default()
+            .with_color(look.glass_ink)
+            .with_width(2.6 * unit);
+        frame.stroke(&Path::circle(middle, radius * 0.86), ring);
+        frame.fill(&Path::circle(middle, radius * 0.66 * pushed), look.accent);
         if status.focused {
             glass::ring(frame, look.glass_ink, radius);
         }

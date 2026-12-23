@@ -650,6 +650,9 @@ fn pictures() {
     let png = save::png(&finished).unwrap();
     println!("png: {:?}, {} bytes", start.elapsed(), png.len());
     save::write_new(&folder.join("everything.png"), &png).unwrap();
+    let start = std::time::Instant::now();
+    let kept = negative::to_bytes(&negative::seal(&document)).unwrap();
+    println!("negative: {:?}, {} bytes", start.elapsed(), kept.len());
 
     let mut canvas = Canvas::default();
     let start = std::time::Instant::now();

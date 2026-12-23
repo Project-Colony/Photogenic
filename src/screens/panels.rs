@@ -10,6 +10,7 @@ use crate::app::{Action, App, Message, Notice, Sheet, Stage};
 use crate::engine::document::object::Shape;
 use crate::engine::geometry::Frame;
 use crate::i18n::{t, t_with};
+use crate::on_screen::IS_HERE;
 use crate::ui::glass::{bold, panel, words};
 use crate::ui::{Look, Press, Status, glass};
 use iced::alignment::{Horizontal, Vertical};
@@ -55,6 +56,12 @@ pub fn over_everything<'a>(content: impl Into<Element<'a, Message>>) -> Element<
 
 fn kept<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
     iced::widget::opaque(content)
+}
+
+/// Without the keys of what this system does not have.
+fn here(lines: Vec<(String, &'static str)>) -> Vec<(String, &'static str)> {
+    let is_here = |(_, does): &(String, &'static str)| IS_HERE || *does != "photo_keep";
+    lines.into_iter().filter(is_here).collect()
 }
 
 /// Keys that go together: the name of the group, then what to press and what
@@ -124,7 +131,7 @@ pub fn keys_of_the_editor() -> [Keys; 5] {
         },
         Keys {
             title: "help_program",
-            lines: vec![
+            lines: here(vec![
                 (command("key_o"), "home_open"),
                 (command("key_v"), "home_paste"),
                 (t("key_g").to_string(), "photos_all"),
@@ -132,7 +139,7 @@ pub fn keys_of_the_editor() -> [Keys; 5] {
                 (command("key_comma"), "settings_title"),
                 (t("key_tab").to_string(), "help_tab"),
                 ("F1".to_string(), "help_keys"),
-            ],
+            ]),
         },
     ]
 }
@@ -182,7 +189,7 @@ pub fn keys_of_the_table() -> [Keys; 3] {
         },
         Keys {
             title: "help_photos",
-            lines: vec![
+            lines: here(vec![
                 (t("key_enter").to_string(), "help_table_open"),
                 (t("key_c").to_string(), "help_table_copy"),
                 (shifted("key_c"), "help_table_copy_files"),
@@ -190,7 +197,7 @@ pub fn keys_of_the_table() -> [Keys; 3] {
                 (t("key_delete").to_string(), "photo_bin"),
                 (command("key_z"), "help_table_back"),
                 (command("key_n"), "home_capture"),
-            ],
+            ]),
         },
     ]
 }

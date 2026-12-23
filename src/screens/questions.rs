@@ -178,7 +178,11 @@ pub fn about_the_bin<'a>(
     let has_work = paths
         .iter()
         .any(|path| crate::engine::unfinished::is_unfinished(path));
-    let detail = t_with("bin_detail", &[("size", &dates::size(size, locale))]);
+    let detail = match paths.len() {
+        1 => "bin_detail_one",
+        _ => "bin_detail",
+    };
+    let detail = t_with(detail, &[("size", &dates::size(size, locale))]);
     let mut details = vec![
         list.into(),
         words(look, detail, 13.0, look.glass_muted).into(),

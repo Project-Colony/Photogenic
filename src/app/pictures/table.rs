@@ -18,6 +18,7 @@ fn table_pictures() {
         the_pile(studio, &months);
         questions(studio);
         keeping(studio);
+        readme(studio, &months);
     });
 }
 
@@ -281,4 +282,15 @@ fn keeping(studio: &Studio) {
     let mut bench = studio.main();
     bench.update(Message::Sheet(Sheet::Endings));
     studio.save(bench, "102-endings");
+}
+
+fn readme(studio: &Studio, months: &Folder) {
+    i18n::set_locale(Locale::En);
+    let mut bench = laid(studio, months, DESIGN);
+    for _ in 0..2 {
+        bench.named(Named::ArrowRight);
+    }
+    bench.named(Named::Space);
+    studio.save(bench, "103-readme-table");
+    set_locale_french();
 }

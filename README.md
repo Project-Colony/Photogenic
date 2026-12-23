@@ -21,7 +21,9 @@ the saved picture. The result goes to the clipboard and to a file.
 > macOS the tests are started by hand. The finished program was also run on a
 > Hyprland 0.57.2 without a screen, with two monitors, an NVIDIA card and simulated
 > hands: a region over both monitors, a monitor at scale 1.6, a window alone, a window
-> in full screen under the editor, the buttons of the notification. Not tried yet:
+> in full screen under the editor, the buttons of the notification, a table of 3,953
+> photos, a photo kept on the screen and moved to the other monitor, work taken up
+> again after the program was killed. Not tried yet:
 > niri, HDR, a real game, the file dialogs of the system, pasting into a browser or a
 > chat.
 
@@ -59,7 +61,7 @@ or pastes a picture and annotates it.
 | `photogenic again` | captures the same place as last time |
 | `photogenic picture.png` | opens a PNG, JPEG or WebP file. The file is not changed |
 | `grim - \| photogenic -` | opens the picture that another program sends |
-| `photogenic` | opens a window with the last captures |
+| `photogenic` | lays all your captures on a table, by day |
 
 While you choose a region:
 
@@ -151,12 +153,54 @@ In the editor:
   program has closed.
 - Ctrl+Shift+C saves the picture and copies its file: a file manager pastes the file,
   a terminal its path, a chat the picture.
-- The last five captures lie in the corner as photos. Click one to open it.
+- Alt+Enter ends the work in the white frame of a photo, with the time or a line that
+  you type under it. This photo is what is copied, and it is saved next to the plain
+  picture as `...-photo.png`.
+- The last five captures lie in the corner as photos. Click one to open it. The last
+  one of the row says how many there are behind it, and opens the table.
 - A right click on the picture opens a menu with undo, redo, close, the list of the
   keys (F1), and what can be done with the object under the pointer. Everything can be
   done from the keyboard too.
 
 ![A crop in progress, with its size in the corner](assets/screenshots/crop.png)
+
+### The photos
+
+`photogenic` alone, or `G` in the editor, lays every capture on a dark table, by day,
+with the number and the size of each month. Preferences can add other folders, such as
+the one of the tool you used before. They are read where they are. The date comes from
+the name of the file when it has one, or else from the file itself.
+
+- Type a date or a part of a name to go there: `12/11`, `november`, `firefox`. A date
+  starts with the day. The arrow keys then go from one match to the next.
+- Click or Enter opens a photo, and Escape comes back to the table. Ctrl+click, Space
+  or the round mark on a photo choose several.
+- `C` copies the picture, or the files when there are several.
+- Delete lists the chosen photos, then moves them to the bin of your system. Ctrl+Z
+  puts them back until the window closes. On Windows, the Recycle Bin does that.
+
+![The table of the photos, with one of them chosen](assets/screenshots/table.png)
+
+What you draw on a photo can be changed again for 30 days: open it from the pile or the
+table, and its arrows, texts and numbers are still objects. Masks and crops are final.
+They are in the pixels, and what they hide is not kept with them. An object that a mask
+covers goes into the pixels with it. When another program has changed the file since,
+the photo opens flat and a sentence says so.
+
+If Photogenic or the desktop stops while you draw, the work waits on top of the pile and
+on the table, with a dot, until you log out. This uses the session folder
+(`XDG_RUNTIME_DIR`), which only Linux has.
+
+A mask placed on a photo that was already saved, or copied, does not change the first
+one. When you finish, Photogenic names the file that still shows what you masked and can
+move it to the bin. It does not touch a clipboard history, which may have kept an earlier
+copy.
+
+`P` on a photo, or a drag out of the open pile, keeps it on the screen: above the
+windows, on every workspace, under a game in full screen. Drag it anywhere, also to the
+other monitor. The wheel changes its size, a double click opens it, and a middle click or
+the cross in its corner removes it. `P` again removes it too. It appears in captures. This works on
+Hyprland, Sway and niri.
 
 A click on the program's name opens Preferences: the folder of the captures, the
 name of the program at the end of the file names, the mouse pointer in captures, the
@@ -248,8 +292,11 @@ network code and connects to no server.
 
 | Data | Stored or sent | Where, and why |
 |---|---|---|
-| Your captures | stored on this computer | `Pictures/Photogenic` (or the name of that folder in your language), or the folder you choose, one PNG for each. The photos in the corner are made from these files and kept nowhere. The file holds the pixels and nothing about you or the program |
+| Your captures | stored on this computer | `Pictures/Photogenic` (or the name of that folder in your language), or the folder you choose, one PNG for each. The photos in the corner are made from these files and kept nowhere. The file holds the pixels and nothing about you or the program. What you delete on the table goes to the bin of your system |
 | The copied picture | kept in memory | by a small process without a window, which ends when something else is copied. A clipboard history can keep its own copy |
+| What can still be changed in a photo | stored on this computer | `negatives` in the data folder, which only you can open. The picture with its masks and its crop, and the list of your arrows, texts and numbers. Written when you save a picture that you drew on, erased after 30 days or beyond 500 MB, or at once from Preferences, where you can also turn it off. When the photo goes to the bin from the table, this goes at the next start |
+| Work in progress | kept in memory | `photogenic-unfinished-...` in the session folder, in the same form. Erased when you finish or give up, and when you log out |
+| Photos kept on the screen | kept in memory | by one small process, which ends with the last photo |
 | Your preferences | stored on this computer | `preferences/preferences.json` in the config folder, with the last tool, its variant and the last colour, written when you change one, open your first picture or close the window, and read at launch |
 | The place of the last capture | stored on this computer | `last-frame.json` in the data folder: the name and the resolution of the monitor, and four numbers. Written when a capture is copied or saved, for `photogenic again` |
 | Log | stored on this computer | `photogenic.log` in the data folder: the version, then warnings and errors from the program and its graphics libraries. Each launch starts the file over |

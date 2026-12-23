@@ -7,7 +7,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     (
         "usage",
         "Utilisation\u{a0}: {bin} [COMMANDE [OPTION]... | IMAGE]\n\n\
-         Sans commande, {name} ouvre une fenêtre avec les dernières captures.\n\n\
+         Sans commande, {name} pose toutes vos captures sur une table.\n\n\
          Commandes\u{a0}:\n\
          \x20 region            Fige les écrans et laisse choisir ce qu’il faut capturer\n\
          \x20 window            Capture la fenêtre active (Hyprland)\n\
@@ -176,6 +176,10 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     // The bin
     ("bin_one", "Mettre cette photo à la corbeille\u{a0}?"),
     ("bin_several", "Mettre {count} photos à la corbeille\u{a0}?"),
+    (
+        "bin_detail_one",
+        "{size}. La corbeille de votre système la garde jusqu’à ce que vous la vidiez.",
+    ),
     (
         "bin_detail",
         "{size} en tout. La corbeille de votre système les garde jusqu’à ce que vous la vidiez.",

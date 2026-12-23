@@ -5,7 +5,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     (
         "usage",
         "Usage: {bin} [COMMAND [OPTION]... | PICTURE]\n\n\
-         Without a command, {name} opens a window with the last captures.\n\n\
+         Without a command, {name} lays all your captures on a table.\n\n\
          Commands:\n\
          \x20 region           Freeze the screens and choose what to capture\n\
          \x20 window           Capture the active window (Hyprland)\n\
@@ -165,6 +165,10 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     // The bin
     ("bin_one", "Move this photo to the bin?"),
     ("bin_several", "Move {count} photos to the bin?"),
+    (
+        "bin_detail_one",
+        "{size}. The bin of your system keeps it until you empty it.",
+    ),
     (
         "bin_detail",
         "{size} in all. The bin of your system keeps them until you empty it.",
