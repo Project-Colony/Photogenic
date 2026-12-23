@@ -11,8 +11,8 @@ mod paint;
 mod system;
 
 use crate::engine::geometry::Frame;
-use iced::Point;
 use iced::time::Instant;
+use iced::{Point, Vector};
 use image::RgbaImage;
 #[cfg(test)]
 pub use paint::paint;
@@ -75,9 +75,9 @@ pub enum Seen {
     Turned(f32),
     /// The pointer is no longer on a sheet.
     Left,
-    /// The desktop has drawn a sheet that covers a part of a screen, where it was
-    /// last put.
-    Drawn,
+    /// The hand has moved the pointer by this much, wherever the sheet is. Only
+    /// for a sheet that covers a part of a screen, and can be moved.
+    Shifted(Vector),
     /// The desktop has closed a sheet: its screen is gone.
     Closed,
     Escape,

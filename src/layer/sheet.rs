@@ -52,7 +52,7 @@ pub struct Sheet {
     buffers: Vec<Buffer>,
     wanted: Marks,
     shown: Option<Marks>,
-    /// Where it has to go, once the desktop has drawn it where it is.
+    /// Where it has to go.
     next: Option<Part>,
     /// The desktop has not drawn the last picture yet.
     is_waiting: bool,
@@ -133,6 +133,15 @@ impl Sheet {
         self.next = Some(part);
     }
 
+    /// Goes to its next place, without waiting to be drawn: out of sight, it
+    /// never is.
+    pub fn go(&mut self) {
+        if let Some(part) = self.next.take_if(|_| self.life == Life::Shown) {
+            super::put(&self.layer, part);
+            self.surface.commit();
+        }
+    }
+
     pub fn is_gone(&self) -> bool {
         self.life == Life::Gone
     }
@@ -196,17 +205,8 @@ impl Sheet {
             Some(marks) => changed(marks, &self.wanted, height),
             None => 0..height,
         };
-        let next = self.next.take();
-        if let Some(part) = next {
-            super::put(&self.layer, part);
-        }
         let damaged = since(&self.shown);
         if damaged.is_empty() {
-            if next.is_some() {
-                self.surface.frame(queue, self.index);
-                self.surface.commit();
-                self.is_waiting = true;
-            }
             return Ok(());
         }
         while self.buffers.len() < 2 {
@@ -214,7 +214,6 @@ impl Sheet {
             self.buffers.push(buffer);
         }
         let Some(buffer) = self.buffers.iter_mut().find(|buffer| buffer.is_free) else {
-            // Its new place, if any, comes with the picture.
             return Ok(());
         };
         let rows = since(&buffer.painted);

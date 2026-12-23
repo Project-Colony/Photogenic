@@ -6,10 +6,10 @@ mod fake_desktop;
 use fake_desktop::{Clipboard, DISPLAY, Event, FakeDesktop, FakeScreen};
 use image::{Rgba, RgbaImage};
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Child, Command, Output, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 use wayland_server::protocol::wl_output::Transform;
@@ -169,6 +169,79 @@ fn keepers(folder: &Folder) -> usize {
         .filter_map(|entry| fs::read(entry.ok()?.path().join("environ")).ok())
         .filter(|variables| String::from_utf8_lossy(variables).contains(&home))
         .count()
+}
+
+/// Asks for a photo on the screen, and reads the answer.
+fn on_the_screen(folder: &Folder, runtime: &Path, photo: &Path) -> (Child, String) {
+    let mut shower = command(folder, runtime, &["keep-on-screen"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let request = format!(
+        "{{\"photo\":\"{}\",\"caption\":\"14:07\",\"dyslexia\":false,\"at\":null}}\n",
+        photo.display()
+    );
+    let mut input = shower.stdin.take().unwrap();
+    input.write_all(request.as_bytes()).unwrap();
+    let mut answer = String::new();
+    let output = shower.stdout.take().unwrap();
+    BufReader::new(output).read_line(&mut answer).unwrap();
+    (shower, answer.trim().to_string())
+}
+
+/// One process shows them all, and ends with the last one.
+#[test]
+fn photos_stay_on_the_screen_until_they_are_asked_for_again() {
+    let folder = Folder::new("on-screen");
+    let desktop = FakeDesktop::start(
+        &folder.0,
+        vec![screen("DP-1", 0, picture(800, 600))],
+        Clipboard::Empty,
+    );
+    let photos = [("a.png", 200, 100), ("b.png", 90, 300)].map(|(name, width, height)| {
+        let path = folder.0.join(name);
+        picture(width, height).save(&path).unwrap();
+        path
+    });
+    let ask = |photo: &Path| on_the_screen(&folder, &desktop.runtime, photo);
+    let sees = |event: Event| {
+        let start = Instant::now();
+        while !desktop.state.lock().unwrap().events.contains(&event) {
+            assert!(start.elapsed() < Duration::from_secs(10), "no {event:?}");
+            thread::sleep(Duration::from_millis(10));
+        }
+    };
+
+    let (mut first, answer) = ask(&photos[0]);
+    assert_eq!(answer, "\"Shown\"");
+    // The picture, its frame of 1.2 times 9 points, and the space around.
+    sees(Event::Laid(200 + 2 * 21, 100 + 2 * 10 + 11 + 35));
+    let (mut second, answer) = ask(&photos[1]);
+    assert_eq!(answer, "\"Shown\"");
+    assert!(second.wait().unwrap().success(), "the first one shows it");
+    assert!(first.try_wait().unwrap().is_none());
+
+    let (_, answer) = ask(&folder.0.join("missing.png"));
+    assert_eq!(answer, "\"Unreadable\"");
+    let (_, answer) = ask(&photos[0]);
+    assert_eq!(answer, "\"TakenAway\"");
+    sees(Event::Lifted);
+    assert!(first.try_wait().unwrap().is_none());
+    let (_, answer) = ask(&photos[1]);
+    assert_eq!(answer, "\"TakenAway\"");
+    assert!(first.wait().unwrap().success());
+
+    // Another one starts again, and one without a desktop says so.
+    let (mut third, answer) = ask(&photos[0]);
+    assert_eq!(answer, "\"Shown\"");
+    third.kill().unwrap();
+    third.wait().unwrap();
+    let nowhere = folder.0.join("nowhere");
+    fs::create_dir(&nowhere).unwrap();
+    let (mut none, answer) = on_the_screen(&folder, &nowhere, &photos[0]);
+    assert_eq!(answer, "\"NotHere\"");
+    assert!(none.wait().unwrap().success());
 }
 
 #[test]

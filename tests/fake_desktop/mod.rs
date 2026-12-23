@@ -48,7 +48,7 @@ use wayland_server::protocol::{
 };
 use wayland_server::{
     Client, DataInit, Dispatch, Display, DisplayHandle, GlobalDispatch, ListeningSocket, New,
-    Resource,
+    Resource, WEnum,
 };
 
 pub struct FakeScreen {
@@ -396,12 +396,18 @@ impl Dispatch<ZwlrLayerShellV1, ()> for State {
         _: &DisplayHandle,
         init: &mut DataInit<'_, Self>,
     ) {
-        if let zwlr_layer_shell_v1::Request::GetLayerSurface { id, output, .. } = request {
+        if let zwlr_layer_shell_v1::Request::GetLayerSurface {
+            id, output, layer, ..
+        } = request
+        {
             let index = output.map_or(0, |output| *output.data::<usize>().unwrap());
             let (width, height) = (state.screens[index].width, state.screens[index].height);
             let surface: ZwlrLayerSurfaceV1 = init.init(id, ());
-            // A real one waits for the first commit, which comes next.
-            surface.configure(1, width as u32, height as u32);
+            // A real one waits for the first commit, which comes next. A surface
+            // under the full screen ones says its size first.
+            if layer != WEnum::Value(zwlr_layer_shell_v1::Layer::Top) {
+                surface.configure(1, width as u32, height as u32);
+            }
         }
     }
 }
@@ -410,12 +416,15 @@ impl Dispatch<ZwlrLayerSurfaceV1, ()> for State {
     fn request(
         _: &mut Self,
         _: &Client,
-        _: &ZwlrLayerSurfaceV1,
-        _: zwlr_layer_surface_v1::Request,
+        surface: &ZwlrLayerSurfaceV1,
+        request: zwlr_layer_surface_v1::Request,
         _: &(),
         _: &DisplayHandle,
         _: &mut DataInit<'_, Self>,
     ) {
+        if let zwlr_layer_surface_v1::Request::SetSize { width, height } = request {
+            surface.configure(1, width, height);
+        }
     }
 
     fn destroyed(state: &mut Self, _: ClientId, _: &ZwlrLayerSurfaceV1, _: &()) {

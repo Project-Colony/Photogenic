@@ -192,7 +192,9 @@ impl Wall {
         if screens.is_empty() {
             return Answer::NotHere;
         }
-        let pinned = Pinned::new(picture.dimensions(), screens, request.at, self.photos.len());
+        let rank = self.photos.len();
+        let is_hyprland = std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some();
+        let pinned = Pinned::new(picture.dimensions(), screens, request.at, rank, is_hyprland);
         self.count += 1;
         let id = self.count;
         let Some(layers) = lay(id, &pinned, &self.events) else {

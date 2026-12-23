@@ -18,6 +18,9 @@ pub use system::ask;
 #[cfg(target_os = "linux")]
 pub use system::{SHOWER, run};
 
+/// Whether a photo can stay on the screen on this system.
+pub const IS_HERE: bool = cfg!(target_os = "linux");
+
 /// A photo to show, or to take away when it is there.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Request {

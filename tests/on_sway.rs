@@ -6,6 +6,7 @@
 
 use image::{Rgba, RgbaImage};
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::thread;
@@ -141,6 +142,32 @@ fn a_known_screen_is_captured_copied_and_waited_for() {
 
     // The corners of the countdown were over the same desktop.
     assert!(sway.screen(&["--delay", "1"]) == ground);
+
+    // A photo stays on the screen, over the ground, until it is asked for again.
+    let photo = sway.folder.join("photo.png");
+    let blue = Rgba([10, 20, 230, 255]);
+    RgbaImage::from_pixel(120, 80, blue).save(&photo).unwrap();
+    let keep = || {
+        let mut shower = sway.command(env!("CARGO_BIN_EXE_photogenic"), &["keep-on-screen"]);
+        let mut shower = shower
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let path = photo.display();
+        let request =
+            format!(r#"{{"photo":"{path}","caption":"","dyslexia":false,"at":[320.0,200.0]}}"#);
+        let mut input = shower.stdin.take().unwrap();
+        writeln!(input, "{request}").unwrap();
+        shower
+    };
+    let mut first = keep();
+    wait_for("photo on the screen", || {
+        (*sway.screen(&[]).get_pixel(320, 200) == blue).then_some(())
+    });
+    assert!(keep().wait().unwrap().success());
+    assert!(first.wait().unwrap().success(), "it was the last one");
+    assert!(sway.screen(&[]) == ground);
 
     let unknown = sway.photogenic(&["window", "--copy"]);
     assert_eq!(unknown.status.code(), Some(1), "{unknown:?}");

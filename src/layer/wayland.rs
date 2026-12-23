@@ -6,8 +6,8 @@ mod sheet;
 
 use super::paint::Marks;
 use super::{Part, Place, Seen, Spec, Touch};
-use iced::Point;
 use iced::time::Instant;
+use iced::{Point, Vector};
 use sheet::{Sheet, shared};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
@@ -34,6 +34,10 @@ use wayland_client::{
 use wayland_protocols::wp::cursor_shape::v1::client::{
     wp_cursor_shape_device_v1::{Shape, WpCursorShapeDeviceV1},
     wp_cursor_shape_manager_v1::WpCursorShapeManagerV1,
+};
+use wayland_protocols::wp::relative_pointer::zv1::client::{
+    zwp_relative_pointer_manager_v1::ZwpRelativePointerManagerV1,
+    zwp_relative_pointer_v1::{self, ZwpRelativePointerV1},
 };
 use wayland_protocols::wp::viewporter::client::{
     wp_viewport::WpViewport, wp_viewporter::WpViewporter,
@@ -104,6 +108,7 @@ impl Layers {
             tell: Box::new(tell),
             under: 0,
             shapes: globals.bind(&queue, 1..=1, ()).ok(),
+            shifts: globals.bind(&queue, 1..=1, ()).ok().filter(|_| is_part),
             pointer: None,
             is_part,
             is_over: false,
@@ -285,6 +290,7 @@ impl Artist {
                 self.obey(order, &mut leaving);
             }
             for sheet in &mut self.sheets {
+                sheet.go();
                 if let Err(error) = sheet.draw(&self.queue) {
                     tracing::warn!("a sheet cannot be drawn: {error}");
                     sheet.close();
@@ -347,6 +353,8 @@ pub struct Handler {
     /// The sheet under the pointer.
     under: usize,
     shapes: Option<WpCursorShapeManagerV1>,
+    /// Says how far the hand goes, for a sheet that moves with it.
+    shifts: Option<ZwpRelativePointerManagerV1>,
     pointer: Option<WpCursorShapeDeviceV1>,
     /// The sheet covers a part of a screen, and can be moved.
     is_part: bool,
@@ -446,9 +454,6 @@ impl Dispatch<WlCallback, usize> for Handler {
             return;
         }
         let _ = handler.orders.send(Order::Drawn(*index));
-        if handler.is_part {
-            (handler.tell)(Seen::Drawn);
-        }
     }
 }
 
@@ -485,6 +490,9 @@ impl Dispatch<WlSeat, ()> for Handler {
         if has.contains(wl_seat::Capability::Pointer) && handler.pointer.is_none() {
             let pointer = seat.get_pointer(queue, ());
             let shapes = handler.shapes.as_ref();
+            if let Some(shifts) = &handler.shifts {
+                shifts.get_relative_pointer(&pointer, queue, ());
+            }
             handler.pointer = shapes.map(|shapes| shapes.get_pointer(&pointer, queue, ()));
         }
         if has.contains(wl_seat::Capability::Keyboard) {
@@ -550,6 +558,21 @@ impl Dispatch<WlPointer, ()> for Handler {
     }
 }
 
+impl Dispatch<ZwpRelativePointerV1, ()> for Handler {
+    fn event(
+        handler: &mut Self,
+        _: &ZwpRelativePointerV1,
+        event: zwp_relative_pointer_v1::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let zwp_relative_pointer_v1::Event::RelativeMotion { dx, dy, .. } = event {
+            (handler.tell)(Seen::Shifted(Vector::new(dx as f32, dy as f32)));
+        }
+    }
+}
+
 impl Dispatch<WlKeyboard, ()> for Handler {
     fn event(
         handler: &mut Self,
@@ -589,5 +612,6 @@ delegate_noop!(Handler: ignore WlShm);
 delegate_noop!(Handler: ZwlrLayerShellV1);
 delegate_noop!(Handler: WpViewporter);
 delegate_noop!(Handler: WpViewport);
+delegate_noop!(Handler: ZwpRelativePointerManagerV1);
 delegate_noop!(Handler: WpCursorShapeManagerV1);
 delegate_noop!(Handler: WpCursorShapeDeviceV1);

@@ -30,7 +30,7 @@ pub type Screen = (String, Rectangle);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Do {
     Nothing,
-    /// The photo is elsewhere on its screen.
+    /// The photo goes to [`Pinned::part`].
     Move,
     /// It has another size, or its button comes or goes.
     Paint,
@@ -51,25 +51,28 @@ pub struct Pinned {
     screen: usize,
     /// Pixels in a point.
     pub scale: u32,
-    /// The place of the photo that the hand holds.
+    /// Where the hand that holds the photo is on the desktop.
     held: Option<Point>,
+    /// The pointer, from the corner of the photo.
     pointer: Point,
     /// The pointer is on it.
     pub is_pointed_at: bool,
-    /// It was moved, and the desktop has not drawn it there yet: the places of
-    /// the pointer are still counted from where it was.
-    is_moving: bool,
     last_press: Option<(Instant, Point)>,
+    /// Hyprland says that the button is released when the pointer goes to another
+    /// screen, and says it again when it is.
+    cuts_drags: bool,
 }
 
 impl Pinned {
     /// `screens` has at least one, the one in use first. `rank` is how many
-    /// photos are there already: the next one leaves them in sight.
+    /// photos are there already: the next one leaves them in sight. `cuts_drags`
+    /// on Hyprland.
     pub fn new(
         pixels: (u32, u32),
         screens: Vec<Screen>,
         at: Option<(f32, f32)>,
         rank: usize,
+        cuts_drags: bool,
     ) -> Self {
         let (width, height) = (pixels.0.max(1) as f32, pixels.1.max(1) as f32);
         let ratio = (FIRST.width / width).min(FIRST.height / height).min(1.0);
@@ -83,8 +86,8 @@ impl Pinned {
             held: None,
             pointer: Point::ORIGIN,
             is_pointed_at: false,
-            is_moving: false,
             last_press: None,
+            cuts_drags,
         };
         let size = pinned.size();
         let (screen, step) = (pinned.area(), 30.0 * (rank % 8) as f32);
@@ -154,33 +157,37 @@ impl Pinned {
             .position(|(other, _)| *other == name)
             .unwrap_or(0);
         self.screens = screens;
-        (self.held, self.is_moving, self.is_pointed_at) = (None, false, false);
+        (self.held, self.is_pointed_at) = (None, false);
         self.keep_in_sight();
     }
 
     pub fn see(&mut self, seen: Seen, now: Instant) -> Do {
         match seen {
             Seen::Moved(_, at) => {
-                self.pointer = at;
-                if let Some(held) = self.held {
-                    if self.is_moving || at == held {
-                        return Do::Nothing;
-                    }
-                    self.corner += at - held;
-                    self.is_moving = true;
-                    // The next press is not the second one of a double click.
-                    self.last_press = None;
-                    return Do::Move;
+                if self.held.is_some() {
+                    // Counted from the photo, which moves: it says nothing.
+                    return Do::Nothing;
                 }
+                self.pointer = at;
                 if std::mem::replace(&mut self.is_pointed_at, true) {
                     Do::Nothing
                 } else {
                     Do::Paint
                 }
             }
-            Seen::Drawn => {
-                self.is_moving = false;
-                Do::Nothing
+            Seen::Shifted(by) => {
+                let Some(held) = self.held else {
+                    return Do::Nothing;
+                };
+                let hand = self.within_the_screens(held, held + by);
+                if hand == held {
+                    return Do::Nothing;
+                }
+                self.held = Some(hand);
+                self.corner += hand - held;
+                // The next press is not the second one of a double click.
+                self.last_press = None;
+                Do::Move
             }
             Seen::Left if self.held.is_none() => {
                 self.is_pointed_at = false;
@@ -199,20 +206,33 @@ impl Pinned {
                     self.last_press = None;
                     return Do::OpenInEditor;
                 }
-                self.held = Some(at);
+                let corner = self.area().position() + (self.corner - Point::ORIGIN);
+                self.held = Some(corner + (at - Point::ORIGIN));
                 Do::Nothing
             }
             Seen::Released(_) => {
-                if self.held.take().is_none() {
-                    return Do::Nothing;
-                }
-                self.is_moving = false;
-                self.settle()
+                let hand = self.held.take();
+                hand.map_or(Do::Nothing, |hand| self.settle(hand))
             }
             Seen::PressedMiddle => Do::Remove,
             Seen::Turned(lines) => self.resize(lines),
             _ => Do::Nothing,
         }
+    }
+
+    /// Where the pointer stops when it goes from one place of the desktop towards
+    /// another: it never leaves the screens.
+    fn within_the_screens(&self, from: Point, to: Point) -> Point {
+        let mut areas = self.screens.iter().map(|(_, area)| *area);
+        if areas.clone().any(|area| area.contains(to)) {
+            return to;
+        }
+        let area = areas.find(|area| area.contains(from));
+        let area = area.unwrap_or_else(|| self.area());
+        Point::new(
+            to.x.clamp(area.x, area.x + area.width - 1.0),
+            to.y.clamp(area.y, area.y + area.height - 1.0),
+        )
     }
 
     /// Around the pointer, which keeps showing the same thing.
@@ -234,26 +254,21 @@ impl Pinned {
         Do::Paint
     }
 
-    /// The hand has let go. A photo can go on over the next screen only once it
-    /// is there: a surface belongs to one screen.
-    fn settle(&mut self) -> Do {
+    /// The button is released. A photo can go on over the next screen only now: a
+    /// surface belongs to one screen.
+    fn settle(&mut self, hand: Point) -> Do {
         let before = self.corner;
-        let size = self.size();
         let own = self.area();
-        let middle = own.position()
-            + Vector::new(
-                self.corner.x + size.width / 2.0,
-                self.corner.y + size.height / 2.0,
-            );
-        let other = self
-            .screens
-            .iter()
-            .position(|(_, area)| area.contains(middle));
-        if let Some(other) = other.filter(|other| *other != self.screen) {
-            let next = self.screens[other].1;
-            self.corner += own.position() - next.position();
+        let mut areas = self.screens.iter().map(|(_, area)| *area);
+        let under_the_hand = areas.position(|area| area.contains(hand));
+        let other = under_the_hand.filter(|other| *other != self.screen);
+        if let Some(other) = other {
+            self.corner += own.position() - self.screens[other].1.position();
             self.screen = other;
             self.keep_in_sight();
+            self.is_pointed_at = false;
+            // The hand still has it.
+            self.held = self.cuts_drags.then_some(hand);
             return Do::ChangeScreen;
         }
         self.keep_in_sight();
@@ -292,7 +307,7 @@ mod tests {
     }
 
     fn pinned() -> Pinned {
-        Pinned::new((1600, 900), screens(), Some((500.0, 400.0)), 0)
+        Pinned::new((1600, 900), screens(), Some((500.0, 400.0)), 0, false)
     }
 
     fn at(x: f32, y: f32) -> Seen {
@@ -307,43 +322,44 @@ mod tests {
             ((300, 3000), (90, 900)),
             ((8, 8), (90, 90)),
         ] {
-            let photo = Pinned::new(pixels, screens(), None, 0);
+            let photo = Pinned::new(pixels, screens(), None, 0, false);
             assert_eq!(photo.inside(1), inside);
             let part = photo.part();
             assert!(part.width > inside.0 && part.height > inside.1);
         }
         // The next ones do not hide it.
         let corners: Vec<_> = (0..3)
-            .map(|rank| Pinned::new((1600, 900), screens(), None, rank).part())
+            .map(|rank| Pinned::new((1600, 900), screens(), None, rank, false).part())
             .collect();
         assert!(corners[0].x > corners[1].x && corners[1].y > corners[2].y);
         assert!(corners[0].x + corners[0].width as i32 <= 1920);
     }
 
-    /// The places of the pointer are counted from the photo, which moves under
-    /// it.
     #[test]
-    fn the_photo_follows_the_hand_without_going_past_it() {
+    fn the_photo_follows_the_hand() {
         let mut photo = pinned();
         let start = photo.part();
         let now = Instant::now();
+        let by = |x, y| Seen::Shifted(Vector::new(x, y));
         assert_eq!(photo.see(at(100.0, 80.0), now), Do::Paint, "the button");
+        assert_eq!(photo.see(by(5.0, 5.0), now), Do::Nothing, "nobody holds it");
         photo.see(Seen::Pressed, now);
-        assert_eq!(photo.see(at(130.0, 90.0), now), Do::Move);
-        // Sent before the desktop has moved it: counted from the old place.
-        assert_eq!(photo.see(at(140.0, 95.0), now), Do::Nothing);
-        photo.see(Seen::Drawn, now);
-        assert_eq!(photo.see(at(110.0, 85.0), now), Do::Move);
-        photo.see(Seen::Drawn, now);
-        assert_eq!(photo.see(at(100.0, 80.0), now), Do::Nothing, "it is there");
+        assert_eq!(photo.see(by(30.0, 10.0), now), Do::Move);
+        // The photo moves under the pointer: its place on it is no news.
+        assert_eq!(photo.see(at(130.0, 90.0), now), Do::Nothing);
+        assert_eq!(photo.see(by(0.5, 5.0), now), Do::Move);
+        assert_eq!(photo.see(by(9.5, 0.0), now), Do::Move);
         assert_eq!(photo.see(Seen::Released(now), now), Do::Nothing);
         let end = photo.part();
         assert_eq!((end.x - start.x, end.y - start.y), (40, 15));
-        assert_eq!(
-            photo.see(at(50.0, 50.0), now),
-            Do::Nothing,
-            "nobody holds it"
-        );
+
+        // The pointer stops at the edge of the screen while the hand goes on: on
+        // the way back, the photo leaves the edge with the pointer.
+        photo.see(at(100.0, 80.0), now);
+        photo.see(Seen::Pressed, now);
+        photo.see(by(0.0, -9000.0), now);
+        photo.see(by(0.0, 200.0), now);
+        assert_eq!(photo.part().y, 200 - 80);
     }
 
     #[test]
@@ -352,8 +368,7 @@ mod tests {
         let push = |photo: &mut Pinned, x: f32, y: f32| {
             photo.see(at(100.0, 80.0), now);
             photo.see(Seen::Pressed, now);
-            photo.see(at(100.0 + x, 80.0 + y), now);
-            photo.see(Seen::Drawn, now);
+            photo.see(Seen::Shifted(Vector::new(x, y)), now);
             photo.see(Seen::Released(now), now)
         };
         let mut photo = pinned();
@@ -361,14 +376,35 @@ mod tests {
         assert_eq!(push(&mut photo, 1700.0, 0.0), Do::ChangeScreen);
         assert_eq!(photo.screen(), "DP-2");
         assert_eq!(photo.part().x, start.x + 1700 - 1920);
-        assert_eq!(push(&mut photo, 9000.0, 9000.0), Do::Move);
+        // As far as the pointer goes, which stays on the last pixel.
+        assert_eq!(push(&mut photo, 9000.0, 9000.0), Do::Nothing);
         let part = photo.part();
-        assert_eq!((part.x, part.y), (2560 - 48, 1440 - 48));
+        assert_eq!((part.x, part.y), (2559 - 100, 1439 - 80));
 
         // The screen is gone.
         photo.set_screens(screens()[..1].to_vec());
         assert_eq!(photo.screen(), "DP-1");
         assert_eq!((photo.part().x, photo.part().y), (1920 - 48, 1080 - 48));
+    }
+
+    #[test]
+    fn hyprland_cuts_a_drag_between_two_screens_and_the_photo_goes_on() {
+        let now = Instant::now();
+        let mut photo = Pinned {
+            cuts_drags: true,
+            ..pinned()
+        };
+        let start = photo.part();
+        let by = |x| Seen::Shifted(Vector::new(x, 0.0));
+        photo.see(at(100.0, 80.0), now);
+        photo.see(Seen::Pressed, now);
+        photo.see(by(1700.0), now);
+        assert_eq!(photo.see(Seen::Released(now), now), Do::ChangeScreen);
+        assert_eq!(photo.see(at(100.0, 80.0), now), Do::Nothing);
+        assert_eq!(photo.see(by(300.0), now), Do::Move);
+        assert_eq!(photo.see(Seen::Released(now), now), Do::Nothing);
+        assert_eq!(photo.part().x, start.x + 2000 - 1920);
+        assert_eq!(photo.see(by(300.0), now), Do::Nothing, "nobody holds it");
     }
 
     #[test]
