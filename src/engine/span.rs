@@ -233,6 +233,7 @@ pub mod tests {
             windows: Vec::new(),
             active: None,
             is_taken: false,
+            is_turned: false,
         }
     }
 

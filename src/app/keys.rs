@@ -74,6 +74,8 @@ pub enum Action {
     Alone(bool),
     /// D: the same choice a little later.
     Later,
+    /// S: what is chosen next is captured while it scrolls, or no longer.
+    Scroll,
     /// C: the colour under the pointer.
     CopyColour,
     CopyFile,
@@ -160,6 +162,7 @@ pub fn action(press: &Press, is_typing: bool) -> Option<Action> {
             "r" => Some(Action::Again),
             "w" => Some(Action::Alone(shift)),
             "d" => Some(Action::Later),
+            "s" => Some(Action::Scroll),
             "c" => Some(Action::CopyColour),
             "?" => Some(Action::Help),
             // The key that needs Shift for "?" on a French or American keyboard.

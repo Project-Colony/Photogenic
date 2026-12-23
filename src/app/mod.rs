@@ -15,11 +15,12 @@ pub mod photos;
 mod pictures;
 mod pinning;
 mod recovery;
+mod scrolled;
 #[cfg(test)]
 pub mod tests;
 
 use crate::capture_lock::CaptureLock;
-use crate::cli::Request;
+use crate::cli::{Request, What};
 use crate::engine::album::{Album, is_among};
 use crate::engine::background;
 use crate::engine::bin::{BinError, Binned};
@@ -59,7 +60,9 @@ use iced::keyboard::key::Named;
 use iced::keyboard::{Key, Modifiers};
 use iced::time::{Duration, Instant};
 use iced::widget::{operation, text_editor};
-use iced::{Color, Element, Event, Point, Rectangle, Size, Subscription, Task, Theme, keyboard};
+use iced::{
+    Color, Element, Event, Point, Rectangle, Size, Subscription, Task, Theme, Vector, keyboard,
+};
 use iced::{event, window};
 use image::RgbaImage;
 use std::collections::HashSet;
@@ -339,6 +342,8 @@ pub enum Message {
     KeyUp(Option<keyboard::Key>),
     Modifiers(Modifiers),
     Pointed(Pointed),
+    /// The small view was pressed at this place of the picture, from 0 to 1.
+    LookAt(Point),
     /// Something happened on one of the other screens.
     Seen(Seen),
     /// Enough time has passed since the button was released at this moment to
@@ -381,6 +386,8 @@ pub enum Message {
         f32,
         bool,
     ),
+    /// The page was scrolled to its end, or given up.
+    Scrolled(scrolled::Strip, scrolled::Answer),
     /// What becomes of an earlier photo: to the bin, or not.
     AnswerLeftover(bool),
     /// The line under the white frame.
@@ -423,6 +430,8 @@ pub enum Message {
     Language(Language),
     Captures(Captures),
     Edges(bool),
+    /// Whether a line shows where a band was cut out.
+    Tears(bool),
     PickFolder,
     FolderPicked(Option<PathBuf>),
     AddFolder,
@@ -612,7 +621,9 @@ impl App {
                 self.has_last_frame = self.last_frame.as_deref().is_some_and(Path::is_file);
                 // The window is not there yet: the screen knows its scale.
                 self.scale_factor = capture.screens[0].scale;
-                let choosing = Choosing::new(capture, self.window, self.scale_factor);
+                let mut choosing = Choosing::new(capture, self.window, self.scale_factor);
+                let what = self.request.as_ref().map(|request| request.what);
+                choosing.scrolls = what == Some(What::Scroll);
                 self.stage = Stage::Choosing(Box::new(choosing));
                 why.map_or_else(Task::none, |why| self.warn(why))
             }
@@ -712,6 +723,13 @@ impl App {
             Message::Seen(seen) => return self.see(seen),
             Message::StrokeOver(at) => return self.end_stroke(at),
             Message::Pointed(pointed) => return self.point(pointed),
+            Message::LookAt(place) => {
+                if let Some(desk) = self.desk_mut() {
+                    let area = desk.area().to_rectangle();
+                    let across = Vector::new(area.width * place.x, area.height * place.y);
+                    desk.table.view.look_at(area.position() + across);
+                }
+            }
             Message::Tool(tool) => {
                 if matches!(self.sheet, Some(Sheet::Variants)) && self.is_tool_in_use(tool) {
                     self.sheet = None;
@@ -725,7 +743,7 @@ impl App {
                     desk.editor.set_variant(variant);
                     self.keep_variants();
                 }
-                return self.keep_typing();
+                return Task::batch([self.keep_typing(), self.explain_the_cut()]);
             }
             Message::Amount(more) => {
                 if let Some(desk) = self.desk_mut() {
@@ -874,6 +892,7 @@ impl App {
             Message::Alone(answer, origin, scale, is_transparent) => {
                 return self.show_alone(answer, origin, scale, is_transparent);
             }
+            Message::Scrolled(strip, answer) => return self.scrolled(strip, answer),
             Message::Copied(answer, said) => {
                 let failed = || Err(CopyError::Failed("no answer".to_string()));
                 return match answer.unwrap_or_else(failed) {
@@ -933,6 +952,12 @@ impl App {
                     desk.editor.set_edges(has_edges);
                 }
                 return self.change_preferences(|prefs| prefs.edges = has_edges);
+            }
+            Message::Tears(has_tears) => {
+                if let Some(desk) = self.desk_mut() {
+                    desk.editor.set_tears(has_tears);
+                }
+                return self.change_preferences(|prefs| prefs.tears = has_tears);
             }
             Message::PickFolder => return self.pick_folder(),
             Message::FolderPicked(folder) => {
@@ -1039,6 +1064,10 @@ impl App {
         if let Some(table) = self.table_mut() {
             table.view.set_window(window, scale_factor);
         }
+        if self.drawn.is_none() && self.desk().is_some() {
+            // Only now is it known how much of a long picture can be read.
+            self.start_readable();
+        }
     }
 
     fn focus_size(&self) -> Task<Message> {
@@ -1103,24 +1132,7 @@ impl App {
     fn settle(&mut self, follows_hand: bool) -> Task<Message> {
         let look = Look::current(self.window);
         let places = Places::new(self.window, &look);
-        if let Stage::Editing(desk) = &mut self.stage {
-            let bottom = places.window.height - places.bar.y + 24.0 * places.unit;
-            // With the corners of the viewfinder around the picture.
-            let around = AROUND * 2.0 * places.unit;
-            // The corners go under the name and the size, not through them.
-            let top = places.under_header + (AROUND + 4.0) * places.unit;
-            let pile = places.pile();
-            let corner = if places.shows_pile && !self.photos.is_empty() {
-                Size::new(
-                    places.window.width - pile.x + around,
-                    places.window.height - pile.y,
-                )
-            } else {
-                Size::ZERO
-            };
-            let view = &mut desk.table.view;
-            view.set_margins(top, bottom, corner);
-        }
+        self.leave_room(&places);
         let wants_keyboard = match &mut self.stage {
             Stage::Home { .. } => false,
             Stage::Choosing(choosing) => {
@@ -1131,7 +1143,17 @@ impl App {
                 }
                 false
             }
-            Stage::Editing(desk) => desk.refresh(),
+            Stage::Editing(desk) => {
+                let wants_keyboard = desk.refresh();
+                let had_small = desk.small.is_some();
+                desk.refresh_small(&places);
+                if desk.small.is_some() != had_small {
+                    // The picture goes beside it, if it can.
+                    self.leave_room(&places);
+                    self.desk_mut().map(Desk::refresh);
+                }
+                wants_keyboard
+            }
         };
         self.place_bar(&places);
 
@@ -1159,12 +1181,34 @@ impl App {
         Task::batch([greeted, photos, work, focus])
     }
 
+    /// Keeps a picture that is small enough clear of what lies over it.
+    pub(super) fn leave_room(&mut self, places: &Places) {
+        let has_photos = !self.photos.is_empty();
+        let Stage::Editing(desk) = &mut self.stage else {
+            return;
+        };
+        let bottom = places.window.height - places.bar.y + 24.0 * places.unit;
+        // With the corners of the viewfinder around the picture.
+        let around = AROUND * 2.0 * places.unit;
+        // The corners go under the name and the size, not through them.
+        let top = places.under_header + (AROUND + 4.0) * places.unit;
+        let photos = (places.shows_pile && has_photos).then(|| places.pile());
+        let small = desk.small.map(|small| small.paper);
+        let corner = small.or(photos).map_or(Size::ZERO, |corner| {
+            Size::new(
+                places.window.width - corner.x + around,
+                places.window.height - corner.y,
+            )
+        });
+        desk.table.view.set_margins(top, bottom, corner);
+    }
+
     /// The bar goes to the top while it would hide the lower edge of the crop,
     /// unless the upper edge would be under it there. It does not move during a
     /// gesture.
     fn place_bar(&mut self, places: &Places) {
         let on_top = match &self.stage {
-            Stage::Editing(desk) if desk.editor.tool() == Tool::Crop => {
+            Stage::Editing(desk) if desk.editor.is_cropping() => {
                 if desk.editor.is_busy() {
                     return;
                 }
@@ -1231,11 +1275,12 @@ impl App {
             Stage::Editing(desk) => {
                 let document = desk.editor.document();
                 let part = desk.table.view.frame_to_window(document.visible());
-                if desk.editor.tool() == Tool::Crop {
+                if desk.editor.is_cropping() {
                     let crop = part.intersection(&window.shrink(2.0)).unwrap_or(part);
                     (crop, desk.editor.is_busy())
                 } else {
-                    (around(part, AROUND), false)
+                    // A band closes under the hand: they stay on the picture.
+                    (around(part, AROUND), desk.editor.is_closing())
                 }
             }
         }
@@ -1247,7 +1292,7 @@ impl App {
         };
         let is_shaded = match &self.stage {
             Stage::Choosing(_) => true,
-            Stage::Editing(desk) => desk.editor.tool() == Tool::Crop,
+            Stage::Editing(desk) => desk.editor.is_cropping(),
             Stage::Home { .. } => false,
         };
         let letter = look.sz(15.0) * 0.62;
@@ -1567,5 +1612,6 @@ fn listen(event: Event, status: event::Status, id: window::Id) -> Option<Message
     }
 }
 
+pub use acting::SLIDE;
 pub use dialogs::short;
 pub use keys::Action;

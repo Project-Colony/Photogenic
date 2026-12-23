@@ -7,6 +7,7 @@ use crate::app;
 use crate::app::choosing::Choosing;
 use crate::app::desk::Desk;
 use crate::app::{Action, App, Message, Notice, Sheet, Stage};
+use crate::engine::document::cuts::Axis;
 use crate::engine::document::object::Shape;
 use crate::engine::geometry::Frame;
 use crate::i18n::{t, t_with};
@@ -123,6 +124,7 @@ pub fn keys_of_the_editor() -> [Keys; 5] {
                     "help_fit",
                 ),
                 (t("key_middle").to_string(), "help_pan"),
+                (t("key_pages_ends").to_string(), "help_pages"),
                 ("H".to_string(), "help_hide"),
                 ("F11".to_string(), "help_full"),
             ],
@@ -216,6 +218,7 @@ pub fn keys_of_the_choice(knows_windows: bool, screens: usize) -> [Keys; 3] {
         choose.push((t("key_m").to_string(), "choice_next_screen"));
     }
     choose.push((t("key_escape").to_string(), "choice_cancel"));
+    take.push((t("key_s").to_string(), "help_choice_scroll"));
     take.push((t("key_r").to_string(), "help_choice_again"));
     take.push((t("key_d").to_string(), "help_choice_later"));
     let adjust = vec![
@@ -609,6 +612,29 @@ pub fn size_of_crop<'a>(desk: &Desk, look: &Look, places: &Places) -> Element<'a
     pin(label).position(Point::new(x, y.max(margin))).into()
 }
 
+/// How much of the picture the hand is taking out, beside the join.
+pub fn size_of_cut<'a>(desk: &Desk, look: &Look, places: &Places) -> Option<Element<'a, Message>> {
+    const APART: f32 = 22.0;
+    let (axis, count, join) = desk.editor.closing()?;
+    let key = match axis {
+        Axis::Rows => "cut_rows",
+        Axis::Columns => "cut_columns",
+    };
+    let sentence = t_with(key, &[("count", &count.to_string())]);
+    let (width, height) = label_size(sentence.chars().count() as f32, look);
+    let at = desk.table.view.to_window(join);
+    let inside =
+        |value: f32, size: f32, window: f32| value.clamp(8.0, (window - size - 8.0).max(8.0));
+    let corner = Point::new(
+        inside(at.x + APART, width, places.window.width),
+        inside(at.y - height - APART, height, places.window.height),
+    );
+    let label = panel(look, words(look, sentence, 13.0, look.glass_ink))
+        .center_x(width)
+        .center_y(height);
+    Some(pin(label).position(corner).into())
+}
+
 pub fn how_to_choose<'a>(
     app: &App,
     choosing: &Choosing,
@@ -618,14 +644,23 @@ pub fn how_to_choose<'a>(
     if choosing.is_drawing() || app.notice.is_some() || app.sheet.is_some() {
         return space().into();
     }
-    let mut ways = vec![("choice_drag", "choice_region")];
+    let mut ways = Vec::new();
+    if choosing.scrolls {
+        ways.push(("scroll_title", "scroll_what"));
+    }
+    ways.push(("choice_drag", "choice_region"));
     if choosing.knows_windows() {
         ways.push(("choice_click", "choice_window"));
     }
-    if choosing.window().is_some() {
+    if choosing.window().is_some() && !choosing.scrolls {
         ways.push(("key_w", "choice_alone"));
     }
     ways.push(("key_enter", "choice_screen"));
+    ways.push(if choosing.scrolls {
+        ("key_s", "scroll_off")
+    } else {
+        ("key_s", "scroll_on")
+    });
     if app.has_last_frame {
         ways.push(("key_r", "choice_again"));
     }

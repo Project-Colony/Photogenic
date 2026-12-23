@@ -13,6 +13,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
          \x20 window            Capture la fenêtre active (Hyprland)\n\
          \x20 screen            Capture l’écran actif\n\
          \x20 again             Capture au même endroit que la dernière fois\n\
+         \x20 scroll            Capture une zone que vous faites défiler. Relancée, elle termine\n\
          \x20 IMAGE             Ouvre un fichier PNG, JPEG ou WebP\n\
          \x20 -                 Ouvre l’image envoyée sur l’entrée standard\n\n\
          Comment la capture est faite\u{a0}:\n\
@@ -35,7 +36,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("unknown_argument", "Argument inconnu\u{a0}: {arg}"),
     (
         "capture_in_progress",
-        "Une autre capture est en cours. Si elle attendait la fin d’un compte à rebours, elle est arrêtée.",
+        "Une autre capture est en cours. Un compte à rebours s’arrête, une page qui défile se termine là.",
     ),
     (
         "pipe_failed",
@@ -351,6 +352,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("key_f", "F"),
     ("key_pages", "Page haut, bas"),
     ("key_ends", "Début, Fin"),
+    ("key_pages_ends", "Pages, Début, Fin"),
     ("key_type", "Lettres, chiffres"),
     ("key_escape", "Échap"),
     ("key_space", "Espace"),
@@ -424,6 +426,18 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("count_fixed", "Fixes\u{a0}: chacun garde son numéro"),
     ("mask_squares", "Carrés inventés"),
     ("mask_block", "Bloc de couleur"),
+    ("crop_band", "Couper une bande"),
+    (
+        "tear_shown",
+        "Une ligne déchirée montre la coupure\u{a0}: la cacher",
+    ),
+    ("tear_hidden", "Montrer la coupure par une ligne déchirée"),
+    ("cut_rows", "{count} px de moins en hauteur"),
+    ("cut_columns", "{count} px de moins en largeur"),
+    (
+        "cut_how",
+        "Glissez à travers l’image\u{a0}: ce que vous parcourez s’en va et les deux moitiés se rejoignent. Un clic sur une jointure remet la bande.",
+    ),
     ("number_less", "Numéro plus petit"),
     ("number_more", "Numéro plus grand"),
     ("copy_smaller", "Copie plus petite"),
@@ -467,6 +481,55 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     ("choice_alone", "cette fenêtre seule"),
     ("choice_later", "dans 3 secondes"),
+    ("scroll_title", "Défilement"),
+    ("scroll_what", "choisissez ce qui va défiler"),
+    ("scroll_on", "une page à faire défiler"),
+    ("scroll_off", "une capture ordinaire"),
+    ("scroll_start", "Faites défiler la page, à votre rythme."),
+    (
+        "scroll_going",
+        "Continuez jusqu’au bout. Remonter n’ajoute rien.",
+    ),
+    (
+        "scroll_lost",
+        "Trop vite. Revenez un peu en arrière, puis continuez.",
+    ),
+    (
+        "scroll_gap",
+        "Il manque un morceau. Repassez dessus pour combler le trou.",
+    ),
+    ("scroll_done", "Terminer"),
+    ("scroll_cancel", "Annuler"),
+    ("scroll_begin", "Commencer"),
+    ("scroll_alone_title", "Cette zone remplit l’écran"),
+    (
+        "scroll_alone",
+        "Rien ne peut s’afficher à côté. Faites défiler la page, puis appuyez de nouveau sur une touche de capture de Photogenic pour terminer.",
+    ),
+    (
+        "scroll_one_screen",
+        "Ce qui défile doit être sur un seul écran. Choisissez de nouveau.",
+    ),
+    (
+        "scroll_too_small",
+        "C’est trop petit pour suivre une page. Choisissez une zone plus grande.",
+    ),
+    (
+        "scroll_turned",
+        "Cet écran est pivoté, Photogenic ne sait pas y suivre une page. Choisissez un autre écran, ou appuyez sur S pour une capture ordinaire.",
+    ),
+    (
+        "scroll_has_gaps",
+        "Les bandes rayées sont des morceaux de la page passés trop vite. L’outil Recadrer peut les couper.",
+    ),
+    (
+        "scroll_full",
+        "L’image a atteint la plus grande taille, 40\u{a0}000 pixels ou 200 millions en tout\u{a0}: la capture s’est arrêtée.",
+    ),
+    (
+        "scroll_cut_short",
+        "L’écran ne répond plus. Voici la page jusque-là.",
+    ),
     ("choice_screen", "tout l’écran"),
     ("choice_again", "la même que la dernière fois"),
     ("choice_next_screen", "l’autre écran"),
@@ -554,6 +617,11 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "choisir de nouveau dans 3 secondes, pour ouvrir un menu avant",
     ),
     ("help_choice_again", "la zone de la dernière capture"),
+    (
+        "help_choice_scroll",
+        "capturer une page que vous faites défiler, puis choisir où elle est",
+    ),
+    ("help_pages", "parcourir une longue image"),
     ("help_choice_colour", "copier la couleur sous le pointeur"),
     ("help_choice_size", "taper une taille, 1280x720 ou 16:9"),
     (
@@ -746,6 +814,14 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "drawing_edges_desc",
         "Une flèche blanche sur une page blanche reçoit un bord sombre, une forme sur sa propre couleur aussi.",
     ),
+    (
+        "drawing_tears",
+        "Ligne déchirée là où une bande a été coupée",
+    ),
+    (
+        "drawing_tears_desc",
+        "Qui voit l’image sait qu’il manque quelque chose à cet endroit.",
+    ),
     ("others_title", "Autres dossiers sur la table"),
     (
         "others_desc",
@@ -854,7 +930,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "open_too_large",
-        "Cette image est trop grande. Les limites sont 256 Mo et 200 millions de pixels.",
+        "Cette image est trop grande. Photogenic ouvre des fichiers jusqu’à 256 Mo, 200 millions de pixels et 40\u{a0}000 pixels de côté.",
     ),
     (
         "open_not_a_picture",

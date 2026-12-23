@@ -9,7 +9,7 @@ use crate::engine::document::area::Kind;
 use crate::engine::document::arrow::Heads;
 use crate::engine::document::badge::Count;
 use crate::engine::document::object::{Colour, Cover, Dress, Ink, Thickness};
-use crate::engine::document::variants::Variant;
+use crate::engine::document::variants::{Trim, Variant};
 use crate::engine::editor::{Amount, Editor, Tool};
 use crate::i18n::{t, t_with};
 use crate::ui::glass::{self, hint};
@@ -222,7 +222,6 @@ fn icon(tool: Tool, editor: &Editor) -> Icon {
             let (count, number) = editor.next_number();
             Icon::Number(count, number)
         }
-        (Tool::Crop, _) => Icon::Crop,
         // The usual text has the letter of the design.
         (Tool::Text, Some(Variant::Text(Dress::Outline))) => {
             Icon::Drawn(Variant::Text(Dress::Plain))
@@ -254,6 +253,8 @@ fn name_of(variant: Variant, colour: Colour) -> &'static str {
         Variant::Number(Count::Fixed) => "count_fixed",
         Variant::Mask(Cover::Squares) => "mask_squares",
         Variant::Mask(Cover::Block) => "mask_block",
+        Variant::Crop(Trim::Frame) => "tool_crop",
+        Variant::Crop(Trim::Band) => "crop_band",
     }
 }
 
@@ -307,7 +308,8 @@ fn tool_button<'a>(
 }
 
 /// The variants of the tool in use, in a small bar beside its icon, then the
-/// number of the selected badge or the size of the selected copy.
+/// number of the selected badge or the size of the selected copy, or whether a
+/// tear shows where a band was.
 pub fn variants<'a>(desk: &Desk, look: &Look, places: &Places) -> Element<'a, Message> {
     const SIDE: f32 = 10.0;
     const STEP: f32 = 30.0;
@@ -375,6 +377,38 @@ pub fn variants<'a>(desk: &Desk, look: &Look, places: &Places) -> Element<'a, Me
             .push(container(value).center_x(VALUE * unit))
             .push(step(Icon::More, more, "key_up", true));
         width += SIDE + 2.0 * STEP + VALUE + 4.0 * GAP;
+    }
+
+    if editor.is_cutting() {
+        let has_tears = editor.document().has_tears();
+        let ground = *look;
+        let button = Press::new(space(), move |frame: &mut Frame, status: Status| {
+            let fill = if has_tears {
+                ground.glass_ink.scale_alpha(0.22)
+            } else {
+                Color::TRANSPARENT
+            };
+            let ink = ground.glass_ink;
+            glass::rounded(frame, &status, fill, ink, ink);
+            let ink = ink.scale_alpha(if has_tears { 1.0 } else { 0.6 });
+            icons::draw(frame, &ground, Icon::Tear, frame.center(), unit * 0.92, ink);
+        })
+        .width(DISC * unit)
+        .height(STEP * unit)
+        .on_press(Message::Tears(!has_tears));
+        let name = if has_tears {
+            "tear_shown"
+        } else {
+            "tear_hidden"
+        };
+        content = content.push(space().width(SIDE * unit)).push(hint(
+            look,
+            button,
+            t(name),
+            "",
+            beside(places),
+        ));
+        width += SIDE + DISC + 2.0 * GAP;
     }
 
     let size = Size::new(width, DISC + 2.0 * SIDE * 0.7) * unit;

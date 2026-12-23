@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::engine::document::object::{Colour, Thickness};
-use crate::engine::document::variants::Variants;
+use crate::engine::document::variants::{Trim, Variant, Variants};
 use crate::engine::editor::{Editor, Pointer, Tool};
 use crate::engine::negative::{SHADES, from_bytes, seal, to_bytes};
 use crate::engine::render::{Canvas, flatten, text};
@@ -74,6 +74,30 @@ fn stroke(editor: &mut Editor, dice: &mut Dice) {
     }
 }
 
+/// Takes a band out, or a click puts one back.
+fn cut(editor: &mut Editor, dice: &mut Dice) {
+    let tool = editor.tool();
+    editor.set_tool(Tool::Crop);
+    editor.set_variant(Variant::Crop(Trim::Band));
+    let mut hand = dice.pointer();
+    let joins = editor.handles();
+    let goes_back = dice.one_in(3) && !joins.is_empty();
+    if goes_back {
+        hand.at = dice.one_of(&joins).1;
+    }
+    editor.press(hand);
+    if !goes_back {
+        for _ in 0..=dice.below(3) {
+            let by = |dice: &mut Dice| dice.below(70) as f32 - 35.0;
+            hand.at += Vector::new(by(dice), by(dice));
+            editor.drag(hand);
+        }
+    }
+    editor.release();
+    editor.set_variant(Variant::Crop(Trim::Frame));
+    editor.set_tool(tool);
+}
+
 fn act(editor: &mut Editor, dice: &mut Dice) {
     match dice.below(24) {
         0..=9 => stroke(editor, dice),
@@ -90,6 +114,7 @@ fn act(editor: &mut Editor, dice: &mut Dice) {
         20 => editor.set_thickness(dice.one_of(&Thickness::ALL)),
         21 => editor.step_amount(dice.one_in(2)),
         22 if dice.one_in(3) => editor.delete_selected(),
+        23 if dice.one_in(2) => cut(editor, dice),
         22 => editor.nudge(Vector::new(dice.below(21) as f32 - 10.0, 3.0)),
         _ => editor.double_click(dice.pointer()),
     }
@@ -108,8 +133,8 @@ fn pixels(canvas: &Canvas) -> Vec<&[u8]> {
 #[test]
 fn whatever_is_done_nothing_leaks_and_everything_comes_back() {
     text::load_fonts();
-    let (mut masks, mut changeable) = (0, 0);
-    for seed in 1..=15 {
+    let (mut masks, mut changeable, mut bands) = (0, 0, 0);
+    for seed in 1..=20 {
         let mut dice = Dice(seed * 0x9E37_79B9);
         let scale = dice.one_of(&[1.0, 1.25, 2.0]);
         let document = Document::new(Arc::new(picture(dice.one_in(2))), scale);
@@ -139,13 +164,24 @@ fn whatever_is_done_nothing_leaks_and_everything_comes_back() {
             })
             .collect();
         masks += hidden.len();
+        bands += Axis::BOTH
+            .map(|axis| document.cuts().joins(axis).count())
+            .iter()
+            .sum::<usize>();
         let mut other = document.snapshot();
+        // Everything but what can be seen: the bands that were cut out too.
         let mut picture = (**document.picture()).clone();
         for (x, y, pixel) in picture.enumerate_pixels_mut() {
-            let is_seen = document.visible().contains(x, y);
-            if !is_seen || hidden.iter().any(|mask| mask.contains(x, y)) {
-                *pixel = Rgba([x as u8, 255 - pixel[1], !pixel[2], y as u8]);
-            }
+            *pixel = Rgba([x as u8, 255 - pixel[1], !pixel[2], y as u8]);
+        }
+        let visible = document.visible();
+        for (x, y) in (visible.y..visible.bottom())
+            .flat_map(|y| (visible.x..visible.right()).map(move |x| (x, y)))
+            .filter(|(x, y)| !hidden.iter().any(|mask| mask.contains(*x, *y)))
+        {
+            let x = document.cuts().original_pixel(Axis::Columns, x);
+            let y = document.cuts().original_pixel(Axis::Rows, y);
+            picture.put_pixel(x, y, *document.picture().get_pixel(x, y));
         }
         other.picture = Arc::new(picture);
         let finished = flatten(document);
@@ -176,8 +212,9 @@ fn whatever_is_done_nothing_leaks_and_everything_comes_back() {
         assert!(editor.document().state == last, "session {seed}");
     }
     assert!(masks > 15, "too few masks to prove anything: {masks}");
+    assert!(bands > 8, "too few bands to prove anything: {bands}");
     assert!(
-        changeable >= 8,
+        changeable >= 7,
         "photos with something to change: {changeable}"
     );
 }

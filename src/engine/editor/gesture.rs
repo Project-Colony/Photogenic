@@ -5,10 +5,14 @@ use super::{Editor, HANDLE_REACH, Handle, Pointer, REACH, SMALLEST, Tool, Under}
 use crate::engine::document::area::{Area, Kind};
 use crate::engine::document::arrow::{Arrow, Tie, at_a_round_angle};
 use crate::engine::document::badge::{Badge, Count};
+use crate::engine::document::cuts::Axis;
 use crate::engine::document::object::{Mask, Object, ObjectId, Shape};
 use crate::engine::geometry::{Frame, Grip, between, squared};
 use iced::{Point, Rectangle, Vector};
 
+/// How much further than the other way the hand has to go to cut that way
+/// instead.
+const TURN: f32 = 1.5;
 /// How far inside a text its handles can be caught, in points of the window.
 const TEXT_EDGE: f32 = 6.0;
 
@@ -53,6 +57,16 @@ pub(super) enum Gesture {
         from: Point,
         before: Option<Frame>,
     },
+    /// A band that is taken out, from where the hand has pressed.
+    Cut {
+        from: Point,
+        to: Point,
+        axis: Option<Axis>,
+        /// What the hand has pressed, to put its band back.
+        join: Option<(Axis, usize)>,
+        /// What was visible before.
+        limits: Frame,
+    },
 }
 
 /// The two frames of a call-out move apart from each other.
@@ -69,7 +83,7 @@ impl Editor {
             return Under::Handle(handle);
         }
         if self.tool == Tool::Crop {
-            return match self.document.crop() {
+            return match self.document.crop().filter(|_| self.is_cropping()) {
                 Some(crop) if crop.to_rectangle().contains(pointer.at) => Under::Movable,
                 _ => Under::Nothing,
             };
@@ -93,8 +107,11 @@ impl Editor {
                 .map(|grip| (Handle::Side(grip), grip.place(area)))
                 .collect()
         };
-        if self.tool == Tool::Crop {
+        if self.is_cropping() {
             return sides(self.document.visible().to_rectangle());
+        }
+        if self.is_cutting() {
+            return self.joins();
         }
         let Some(object) = self.selected().filter(|_| self.typing.is_none()) else {
             return Vec::new();
@@ -120,6 +137,62 @@ impl Editor {
             }
             Shape::Number(_) => Vec::new(),
         }
+    }
+
+    /// In the middle of each line where a band was cut out.
+    fn joins(&self) -> Vec<(Handle, Point)> {
+        let visible = self.document.visible();
+        let middle = visible.to_rectangle().center();
+        let of = |axis: Axis| {
+            let joins = self.document.cuts().joins(axis).enumerate();
+            let is_seen = move |join: u32| axis.of(visible).contains(&join);
+            joins
+                .filter(move |(_, join)| is_seen(*join))
+                .map(move |(index, join)| {
+                    let at = match axis {
+                        Axis::Rows => Point::new(middle.x, join as f32),
+                        Axis::Columns => Point::new(join as f32, middle.y),
+                    };
+                    (Handle::Join(axis, index), at)
+                })
+        };
+        Axis::BOTH.into_iter().flat_map(of).collect()
+    }
+
+    /// A band is closing under the hand.
+    pub fn is_closing(&self) -> bool {
+        matches!(self.gesture, Some(Gesture::Cut { .. }))
+    }
+
+    /// Where the hand can go: over the whole of what a band closes.
+    pub fn limits(&self) -> Frame {
+        match self.gesture {
+            Some(Gesture::Cut { limits, .. }) => limits,
+            _ if self.is_cropping() => self.document.frame(),
+            _ => self.document.visible(),
+        }
+    }
+
+    /// How many rows or columns the hand is taking out, and where they were.
+    pub fn closing(&self) -> Option<(Axis, u32, Point)> {
+        let Some(Gesture::Cut {
+            from,
+            to,
+            axis,
+            limits,
+            ..
+        }) = &self.gesture
+        else {
+            return None;
+        };
+        let axis = (*axis)?;
+        let length = |frame| axis.of(frame).end - axis.of(frame).start;
+        let gone = length(*limits) - length(self.document.visible());
+        let join = match axis {
+            Axis::Rows => Point::new(from.x, from.y.min(to.y)),
+            Axis::Columns => Point::new(from.x.min(to.x), from.y),
+        };
+        (gone > 0).then_some((axis, gone, join))
     }
 
     fn handle_at(&self, pointer: Pointer) -> Option<Handle> {
@@ -187,6 +260,13 @@ impl Editor {
                     handle,
                     object: object.clone(),
                 }),
+                (Handle::Join(axis, join), _) => Some(Gesture::Cut {
+                    from: pointer.at,
+                    to: pointer.at,
+                    axis: None,
+                    join: Some((axis, join)),
+                    limits: self.document.visible(),
+                }),
                 (Handle::Side(grip), None) => Some(Gesture::CropHandle {
                     grip,
                     crop: self.document.visible(),
@@ -214,6 +294,15 @@ impl Editor {
             }
             Tool::Number => self.press_a_badge(pointer, below),
             Tool::Text => self.type_at(from, below),
+            Tool::Crop if self.is_cutting() => {
+                self.gesture = Some(Gesture::Cut {
+                    from,
+                    to: from,
+                    axis: None,
+                    join: None,
+                    limits: self.document.visible(),
+                });
+            }
             Tool::Crop => {
                 self.gesture = Some(match self.document.crop() {
                     Some(crop) if crop.to_rectangle().contains(from) => {
@@ -412,6 +501,24 @@ impl Editor {
                     self.document.set_crop(*before);
                 }
             }
+            Gesture::Cut { from, to, axis, .. } => {
+                *to = pointer.at;
+                let by = pointer.at - *from;
+                let (across, down) = (by.x.abs(), by.y.abs());
+                *axis = match *axis {
+                    _ if across.max(down) < smallest => None,
+                    Some(Axis::Rows) if across <= down * TURN => Some(Axis::Rows),
+                    Some(Axis::Columns) if down <= across * TURN => Some(Axis::Columns),
+                    _ if across > down => Some(Axis::Columns),
+                    _ => Some(Axis::Rows),
+                };
+                self.document.restart();
+                if let Some(axis) = *axis {
+                    let ends = [*from, pointer.at].map(|point| axis.along(point).round().max(0.0));
+                    let band = ends[0].min(ends[1]) as u32..ends[0].max(ends[1]) as u32;
+                    self.document.cut_out(axis, band);
+                }
+            }
         }
         self.gesture = Some(gesture);
     }
@@ -519,6 +626,14 @@ impl Editor {
                     *area = area.with_copy_beside(visible, gap);
                 }
             });
+        }
+        if let Gesture::Cut {
+            axis: None,
+            join: Some((axis, join)),
+            ..
+        } = gesture
+        {
+            self.document.put_back(axis, join);
         }
         self.document.commit();
     }

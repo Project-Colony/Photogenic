@@ -39,7 +39,7 @@ pub fn pick(what: What, with_pointer: bool, capture: &Capture, last: Option<&Las
     let span = &spans[0];
     let whole = span.parts[0].frame;
     match what {
-        What::Region => Shot::Choice(None),
+        What::Region | What::Scroll => Shot::Choice(None),
         What::Screen => taken(span, whole),
         What::Window | What::WindowAlone { .. } => {
             let Some(window) = screen.active.map(|active| &screen.windows[active]) else {

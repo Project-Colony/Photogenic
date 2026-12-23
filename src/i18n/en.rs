@@ -11,6 +11,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
          \x20 window           Capture the active window (Hyprland)\n\
          \x20 screen           Capture the screen in use\n\
          \x20 again            Capture the same place as last time\n\
+         \x20 scroll           Capture a region while you scroll it. Again: end it\n\
          \x20 PICTURE          Open a PNG, JPEG or WebP file\n\
          \x20 -                Open the picture sent to standard input\n\n\
          How a capture is made:\n\
@@ -33,7 +34,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("unknown_argument", "Unknown argument: {arg}"),
     (
         "capture_in_progress",
-        "Another capture is in progress. If it was counting down, it has been stopped.",
+        "Another capture is in progress. A countdown stops, and a page that scrolls ends there.",
     ),
     (
         "pipe_failed",
@@ -334,6 +335,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("key_f", "F"),
     ("key_pages", "Page Up, Page Down"),
     ("key_ends", "Home, End"),
+    ("key_pages_ends", "Pages, Home, End"),
     ("key_type", "Letters, digits"),
     ("key_escape", "Esc"),
     ("key_space", "Space"),
@@ -401,6 +403,15 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("count_fixed", "Fixed: each keeps its number"),
     ("mask_squares", "Invented squares"),
     ("mask_block", "Block of colour"),
+    ("crop_band", "Cut a band out"),
+    ("tear_shown", "A torn line shows the cut: hide it"),
+    ("tear_hidden", "Show the cut with a torn line"),
+    ("cut_rows", "{count} px less in height"),
+    ("cut_columns", "{count} px less in width"),
+    (
+        "cut_how",
+        "Drag across the picture: what you go over leaves, and the two halves join. A click on a join puts the band back.",
+    ),
     ("number_less", "Smaller number"),
     ("number_more", "Larger number"),
     ("copy_smaller", "Smaller copy"),
@@ -444,6 +455,49 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     ("choice_alone", "this window alone"),
     ("choice_later", "in 3 seconds"),
+    ("scroll_title", "Scrolling"),
+    ("scroll_what", "choose the part that scrolls"),
+    ("scroll_on", "a page to scroll"),
+    ("scroll_off", "an ordinary capture"),
+    ("scroll_start", "Scroll the page, at your pace."),
+    ("scroll_going", "Go on to the end. Going back adds nothing."),
+    ("scroll_lost", "Too fast. Go back a little, then go on."),
+    (
+        "scroll_gap",
+        "A part is missing. Go back over it to fill the gap.",
+    ),
+    ("scroll_done", "Done"),
+    ("scroll_cancel", "Cancel"),
+    ("scroll_begin", "Start"),
+    ("scroll_alone_title", "This region fills the screen"),
+    (
+        "scroll_alone",
+        "Nothing can be shown beside it. Scroll the page, then press a capture key of Photogenic again to end.",
+    ),
+    (
+        "scroll_one_screen",
+        "The part that scrolls has to be on one screen. Choose it again.",
+    ),
+    (
+        "scroll_too_small",
+        "This is too small to follow a page. Choose a larger part.",
+    ),
+    (
+        "scroll_turned",
+        "This screen is rotated, and Photogenic cannot follow a page on it. Choose another screen, or press S for an ordinary capture.",
+    ),
+    (
+        "scroll_has_gaps",
+        "The striped bands are parts of the page that went by too fast. The Crop tool can cut them out.",
+    ),
+    (
+        "scroll_full",
+        "The picture has reached the largest size, 40,000 pixels or 200 million in all, so the capture has stopped.",
+    ),
+    (
+        "scroll_cut_short",
+        "The screen stopped answering. Here is the page up to there.",
+    ),
     ("choice_screen", "the whole screen"),
     ("choice_again", "the same as last time"),
     ("choice_next_screen", "the other screen"),
@@ -534,6 +588,11 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "choose again in 3 seconds, to open a menu first",
     ),
     ("help_choice_again", "the region of the last capture"),
+    (
+        "help_choice_scroll",
+        "capture a page while you scroll it, then choose where it is",
+    ),
+    ("help_pages", "go along a long picture"),
     ("help_choice_colour", "copy the colour under the pointer"),
     ("help_choice_size", "type a size, 1280x720 or 16:9"),
     ("help_choice_carry", "during a drag, move the whole region"),
@@ -702,6 +761,11 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "drawing_edges_desc",
         "A white arrow on a white page gets a dark edge, and a shape on its own colour too.",
     ),
+    ("drawing_tears", "Torn line where a band was cut out"),
+    (
+        "drawing_tears_desc",
+        "Whoever sees the picture knows that something is missing there.",
+    ),
     ("others_title", "Other folders on the table"),
     (
         "others_desc",
@@ -798,7 +862,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "open_too_large",
-        "This picture is too large. The limits are 256 MB and 200 million pixels.",
+        "This picture is too large. Photogenic opens files up to 256 MB, 200 million pixels and 40,000 pixels on a side.",
     ),
     (
         "open_not_a_picture",

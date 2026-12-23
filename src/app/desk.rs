@@ -2,6 +2,7 @@
 //! for the text being typed.
 
 use crate::engine::document::Document;
+use crate::engine::document::cuts::Axis;
 use crate::engine::document::object::{ObjectId, Shape};
 use crate::engine::editor::{Editor, Handle, Pointer, Tool, Under};
 use crate::engine::geometry::{Frame, Grip};
@@ -9,6 +10,7 @@ use crate::engine::render::text::{self, LINE_HEIGHT};
 use crate::engine::render::{Canvas, card};
 use crate::engine::view::View;
 use crate::preferences::Prefs;
+use crate::screens::places::Places;
 use crate::ui::viewfinder::Knob;
 use iced::advanced::image;
 use iced::keyboard::Modifiers;
@@ -21,6 +23,8 @@ use iced::{Color, Font, Point, Rectangle, Size, Vector};
 pub struct Table {
     pub view: View,
     canvas: Canvas,
+    /// The whole picture, when the window shows a small part of it.
+    small: Canvas,
 }
 
 impl Table {
@@ -28,6 +32,7 @@ impl Table {
         Self {
             view: View::new(window, scale_factor, area),
             canvas: Canvas::default(),
+            small: Canvas::default(),
         }
     }
 
@@ -44,6 +49,27 @@ impl Table {
             .tiles()
             .map(|tile| (self.view.tile_to_window(tile.frame), tile.handle.clone()))
             .collect()
+    }
+
+    /// Paints the small view of `area` for a place of this size, in points.
+    pub fn refresh_small(&mut self, document: &Document, area: Frame, place: Size) {
+        let zoom = place.width * self.view.scale_factor() / area.width.max(1) as f32;
+        self.small.update(document, area, zoom);
+    }
+
+    /// The tiles of the small view of `area`, in a place of the window.
+    pub fn small_tiles(&self, area: Frame, place: Rectangle) -> Vec<(Rectangle, image::Handle)> {
+        let ratio = place.width / area.width.max(1) as f32;
+        let corner = area.to_rectangle().position() - Point::ORIGIN;
+        let tiles = self.small.tiles().map(|tile| {
+            let frame = tile.frame.to_rectangle() - corner;
+            let at = place.position() + (frame.position() - Point::ORIGIN) * ratio;
+            (
+                Rectangle::new(at, frame.size() * ratio),
+                tile.handle.clone(),
+            )
+        });
+        tiles.collect()
     }
 
     /// What is seen in `area` of the window: the average brightness, from 0 to
@@ -100,16 +126,28 @@ pub struct Desk {
     /// From the pointer to the corner of the crop that it drags, in pixels of
     /// the picture: a corner of the viewfinder is not on the corner it moves.
     held: Option<Vector>,
+    /// The small view of a picture that is much larger than the window.
+    pub small: Option<Small>,
+}
+
+/// The whole of `area` in a small photo, by its places in the window.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Small {
+    pub area: Frame,
+    pub paper: Rectangle,
+    pub picture: Rectangle,
 }
 
 impl Desk {
     pub fn new(mut document: Document, prefs: &Prefs, table: Table) -> Self {
         document.set_edges(prefs.edges);
+        document.set_tears(prefs.tears);
         let mut desk = Self {
             editor: Editor::new(document, prefs.tool, prefs.ink, prefs.variants),
             table,
             field: None,
             held: None,
+            small: None,
         };
         desk.refresh();
         desk
@@ -119,7 +157,7 @@ impl Desk {
     /// that what was cut can come back.
     pub fn area(&self) -> Frame {
         let document = self.editor.document();
-        if self.editor.tool() == Tool::Crop {
+        if self.editor.is_cropping() {
             document.frame()
         } else {
             document.visible()
@@ -129,6 +167,11 @@ impl Desk {
     /// Brings the window up to date with the document. True when a text has
     /// just been opened, which wants the keyboard.
     pub fn refresh(&mut self) -> bool {
+        if self.editor.is_closing() {
+            self.table.view.hold();
+        } else {
+            self.table.view.let_go();
+        }
         self.table.refresh(self.editor.document(), self.area());
         let is_typing = self.editor.typing().is_some();
         if is_typing == self.field.is_some() {
@@ -140,6 +183,26 @@ impl Desk {
             field
         });
         is_typing
+    }
+
+    /// Shows the small view when it is of use, once the hand has let go: the
+    /// picture under it is painted again in one time.
+    pub fn refresh_small(&mut self, places: &Places) {
+        if self.editor.is_busy() || self.editor.typing().is_some() {
+            return;
+        }
+        let area = self.area();
+        let is_wanted = places.shows_pile && self.table.view.is_a_small_part();
+        self.small = is_wanted.then(|| {
+            let (paper, picture) = places.small_view(area.to_rectangle().size());
+            self.table
+                .refresh_small(self.editor.document(), area, picture.size());
+            Small {
+                area,
+                paper,
+                picture,
+            }
+        });
     }
 
     pub fn type_in(&mut self, action: Action) {
@@ -161,7 +224,7 @@ impl Desk {
 
     /// Takes the crop by the corner that a corner of the viewfinder stands for.
     pub fn catch_corner(&mut self, corner: Grip, at: Point, modifiers: Modifiers) {
-        self.editor.set_tool(Tool::Crop);
+        self.editor.show_crop();
         // The tool shows again what was cut, which can move the picture under
         // the pointer. That comes first, or the crop would follow the move.
         self.table.refresh(self.editor.document(), self.area());
@@ -189,6 +252,7 @@ impl Desk {
                 Grip::Top | Grip::Bottom => Interaction::ResizingVertically,
                 Grip::Left | Grip::Right => Interaction::ResizingHorizontally,
             },
+            Under::Handle(Handle::Join(..)) => Interaction::Pointer,
             Under::Handle(_) | Under::Movable if self.editor.is_busy() => Interaction::Grabbing,
             Under::Handle(_) | Under::Movable => Interaction::Grab,
             Under::Text => Interaction::Text,
@@ -240,6 +304,12 @@ impl Desk {
                 let aside = match handle {
                     Handle::Side(Grip::Left) if is_text => -AROUND_OBJECT,
                     Handle::Side(Grip::Right) if is_text => AROUND_OBJECT,
+                    Handle::Join(Axis::Rows, _) => {
+                        return Knob::Apart(at, Vector::new(0.0, 1.0));
+                    }
+                    Handle::Join(Axis::Columns, _) => {
+                        return Knob::Apart(at, Vector::new(1.0, 0.0));
+                    }
                     _ => 0.0,
                 };
                 Knob::Round(at + Vector::new(aside, 0.0))

@@ -2,7 +2,7 @@
 //! the design, which is 1160 points wide and 560 high.
 
 use crate::ui::Look;
-use iced::{Point, Rectangle, Size};
+use iced::{Point, Rectangle, Size, Vector};
 
 /// From the edge of the window to the corners of the viewfinder.
 const INSET: f32 = 34.0;
@@ -175,6 +175,41 @@ impl Places {
         )
     }
 
+    /// The small view of a picture of this shape, in the place of the photos: the
+    /// paper, and the picture on it. A thin one keeps its shape on a paper that
+    /// can still be pressed.
+    pub fn small_view(&self, picture: Size) -> (Rectangle, Rectangle) {
+        const MOST: Size = Size::new(200.0, 400.0);
+        const SIDE: f32 = 7.0;
+        const THINNEST: f32 = 26.0;
+        // From the corners of the viewfinder.
+        const APART: f32 = 14.0;
+        let unit = self.pile_unit;
+        let bottom = self.window.height - self.pile_raised - (INSET + APART) * unit;
+        let room = Size::new(
+            (MOST.width * unit).min(self.window.width * 0.3),
+            (MOST.height * unit)
+                .max(self.window.height * 0.5)
+                .min(bottom - self.header * 1.6),
+        );
+        let side = SIDE * unit;
+        let ratio = ((room.width - 2.0 * side) / picture.width.max(1.0))
+            .min((room.height - 2.0 * side) / picture.height.max(1.0))
+            .max(f32::MIN_POSITIVE);
+        let size = picture * ratio;
+        let paper = Size::new(
+            (size.width + 2.0 * side).max(THINNEST),
+            (size.height + 2.0 * side).max(THINNEST),
+        );
+        let corner = Point::new(
+            self.window.width - (INSET + APART) * unit - paper.width,
+            bottom - paper.height,
+        );
+        let paper = Rectangle::new(corner, paper);
+        let middle = Vector::new(size.width / 2.0, size.height / 2.0);
+        (paper, Rectangle::new(paper.center() - middle, size))
+    }
+
     /// Where the name of the program is written, or the size at the other side.
     pub fn label(&self, width: f32, at_the_right: bool) -> Rectangle {
         let height = 26.0 * self.unit;
@@ -235,6 +270,27 @@ mod tests {
             let title = area(400.0, 130.0, 200.0, 60.0);
             let moved = on_top.beside_bar(size, 486.0, &[title]);
             assert!(!Rectangle::new(moved, size).intersects(&title));
+        });
+    }
+
+    #[test]
+    fn a_small_view_is_whole_whatever_the_shape_of_the_picture() {
+        with_globals(|| {
+            for (width, height) in [(420.0, 700.0), (1160.0, 560.0), (2560.0, 1440.0)] {
+                let window = Size::new(width, height);
+                let places = Places::new(window, &Look::current(window));
+                for picture in [(800, 40_000), (40_000, 300), (2560, 9000), (1, 40_000)] {
+                    let picture = Size::new(picture.0 as f32, picture.1 as f32);
+                    let (paper, small) = places.small_view(picture);
+                    let all = Rectangle::with_size(window);
+                    assert!(paper.is_within(&all), "{window:?} {picture:?}");
+                    assert!(small.is_within(&paper), "{window:?} {picture:?}");
+                    assert!(paper.intersection(&places.bar).is_none(), "{window:?}");
+                    assert!(paper.width >= 20.0 && paper.height >= 20.0);
+                    let shape = small.width / small.height / (picture.width / picture.height);
+                    assert!((shape - 1.0).abs() < 0.01, "{shape}");
+                }
+            }
         });
     }
 

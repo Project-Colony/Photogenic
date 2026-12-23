@@ -9,6 +9,7 @@ use crate::cli::{Ending, Place, Request, USUAL_DELAY, What};
 use crate::engine::capture::{Capture, Screen, Window};
 use crate::engine::document::area::Kind;
 use crate::engine::document::object::{Dress, Object, Shape};
+use crate::engine::document::variants::Trim;
 use crate::engine::finish::{Copied, Destination};
 use crate::engine::geometry::Frame;
 use crate::engine::span::tests::{capture as capture_of, screen};
@@ -329,6 +330,7 @@ pub fn frozen(picture: Arc<RgbaImage>, windows: &[Frame]) -> Capture {
         active: (!windows.is_empty()).then_some(0),
         windows,
         is_taken: false,
+        is_turned: false,
     };
     Capture {
         knows_windows: screen.active.is_some(),
@@ -1715,7 +1717,7 @@ fn the_window_and_the_file_are_the_same_picture() {
         let mut app = App::new(prefs(&folder));
         app.show(Document::new(Arc::new(page), 1.0));
         let mut bench = Bench::new(app);
-        let tools = Tool::ALL.into_iter();
+        let tools = Tool::ALL.into_iter().filter(|tool| *tool != Tool::Crop);
         let all = tools.flat_map(|tool| tool.variants().iter().map(move |each| (tool, *each)));
         for (index, (tool, each)) in all.enumerate() {
             variant(&mut bench, tool, each);
@@ -1731,13 +1733,28 @@ fn the_window_and_the_file_are_the_same_picture() {
             bench.named(Named::Escape);
         }
         assert!(bench.objects().len() >= 18);
-        bench.update(Message::Act(Action::Hide));
-        let (size, pixels) = bench.picture(1.0);
-        let shown = RgbaImage::from_raw(size.width, size.height, pixels).unwrap();
-        let file = crate::engine::render::flatten(editor(&bench).document());
-        assert_eq!(shown.dimensions(), file.dimensions());
-        let different = shown.pixels().zip(file.pixels()).filter(|(a, b)| a != b);
-        assert_eq!(different.count(), 0);
+        let compare = |bench: &mut Bench| {
+            bench.update(Message::Act(Action::Hide));
+            let (size, pixels) = bench.picture(1.0);
+            let mut shown = RgbaImage::from_raw(size.width, size.height, pixels).unwrap();
+            let document = editor(bench).document();
+            let file = crate::engine::render::flatten(document);
+            let view = &bench.app.desk().unwrap().table.view;
+            let place = view.frame_to_window(document.visible());
+            let (x, y) = (place.x as u32, place.y as u32);
+            let (width, height) = file.dimensions();
+            let shown = image::imageops::crop(&mut shown, x, y, width, height).to_image();
+            let different = shown.pixels().zip(file.pixels()).filter(|(a, b)| a != b);
+            assert_eq!(different.count(), 0);
+            (width, height)
+        };
+        assert_eq!(compare(&mut bench), (1160, 560));
+        // With two bands less.
+        bench.update(Message::KeyUp(None));
+        variant(&mut bench, Tool::Crop, Variant::Crop(Trim::Band));
+        bench.drag(&[(300.0, 200.0), (310.0, 270.0)]);
+        bench.drag(&[(500.0, 200.0), (540.0, 210.0)]);
+        assert_eq!(compare(&mut bench), (1120, 490));
     });
 }
 
@@ -1889,7 +1906,8 @@ fn the_wheel_changes_a_number_and_leaves_a_long_page_alone() {
         bench.named(Named::Escape);
         let shown = |bench: &Bench| bench.app.desk().unwrap().table.view.shown().y;
         let before = shown(&bench);
-        wheel(&mut bench, line(-1.0));
+        // The first notches bring the top out from under the name of the program.
+        wheel(&mut bench, line(-3.0));
         assert_eq!(number(&bench), 1, "the wheel was for the page");
         assert!(shown(&bench) > before);
     });
@@ -2029,5 +2047,194 @@ fn everything_is_chosen_copied_and_put_in_order_from_the_keyboard() {
         assert_eq!(bench.objects()[1].id, first);
         bench.named(Named::PageDown);
         assert_eq!(bench.objects()[0].id, first);
+    });
+}
+
+/// S, then a click on a window: the window of the choice leaves, and the strip
+/// comes back in a new one.
+#[test]
+fn what_scrolls_is_chosen_like_a_region_and_comes_back_as_work() {
+    with_globals(|| {
+        let folder = Folder::new("app-scroll");
+        let mut bench = choosing(&folder);
+        bench.write("s");
+        let scrolls = |bench: &Bench| matches!(&bench.app.stage, Stage::Choosing(choosing) if choosing.scrolls);
+        assert!(scrolls(&bench));
+        bench.write("s");
+        assert!(!scrolls(&bench), "the same key goes back");
+        bench.write("s");
+        // Too small: the sentence says so, and the choice goes on.
+        bench.drag(&[(700.0, 400.0), (730.0, 420.0)]);
+        assert!(scrolls(&bench));
+        assert!(bench.app.notice.as_ref().unwrap().is_problem);
+
+        let Stage::Choosing(choosing) = &bench.app.stage else {
+            panic!("still choosing");
+        };
+        let taken = choosing.again(
+            &crate::engine::last_frame::LastFrame::new(
+                &Origin {
+                    screens: vec![("DP-1".to_string(), Frame::new(0, 0, 1160, 560))],
+                    place: Some(Frame::new(0, 0, 1160, 560)),
+                    program: None,
+                },
+                TERMINAL,
+            )
+            .unwrap(),
+        );
+        let taken = taken.unwrap();
+        let plan = choosing.plan(&taken).unwrap();
+        assert_eq!(plan.region, TERMINAL);
+        assert_eq!(plan.monitors.len(), 1);
+
+        // Not run here: there is no desktop to follow.
+        drop(bench.app.scroll(plan.clone(), taken));
+        assert!(matches!(bench.app.stage, Stage::Home { .. }));
+        let strip = crate::scrolling::Scrolled {
+            picture: (*blank(500, 9000)).clone(),
+            gaps: 1,
+            is_full: false,
+            problem: None,
+        };
+        let origin = Origin::default();
+        let answer = Some(Ok(Some(Arc::new(strip))));
+        bench.update(Message::Scrolled(scrolled::Strip { plan, origin }, answer));
+        assert_eq!(
+            editor(&bench).document().visible(),
+            Frame::new(0, 0, 500, 9000)
+        );
+        assert!(bench.app.notice.is_some(), "a part is missing");
+        let view = &bench.app.desk().unwrap().table.view;
+        assert_eq!(view.zoom(), 1.0, "it can be read");
+        assert!(bench.app.desk().unwrap().small.is_some());
+        // Half a minute of scrolling is not lost by one key.
+        bench.named(Named::Escape);
+        assert!(!bench.has_ended);
+        assert!(matches!(bench.app.sheet, Some(Sheet::Question(_))));
+    });
+}
+
+#[test]
+fn a_page_that_is_given_up_ends_the_program_and_a_failure_is_told() {
+    with_globals(|| {
+        let folder = Folder::new("app-scroll-ends");
+        let strip = || scrolled::Strip {
+            plan: crate::scrolling::Plan {
+                region: TERMINAL,
+                monitors: vec![crate::scrolling::Monitor {
+                    name: "DP-1".to_string(),
+                    size: Size::new(1160.0, 560.0),
+                    scale: 1.0,
+                }],
+            },
+            origin: Origin::default(),
+        };
+        let mut bench = choosing(&folder);
+        bench.update(Message::Scrolled(strip(), Some(Ok(None))));
+        assert!(bench.has_ended);
+        let mut bench = choosing(&folder);
+        bench.update(Message::Scrolled(
+            strip(),
+            Some(Err(CaptureError::TimedOut)),
+        ));
+        assert!(!bench.has_ended);
+        assert!(matches!(&bench.app.stage, Stage::Home { problem: Some(_) }));
+    });
+}
+
+/// The keys and the wheel of a long picture, and its small view.
+#[test]
+fn a_long_picture_is_gone_through_by_pages_and_by_its_small_view() {
+    with_globals(|| {
+        let folder = Folder::new("app-long");
+        let mut app = App::new(prefs(&folder));
+        app.show(Document::new(blank(700, 9000), 1.0));
+        app.start_readable();
+        let mut bench = Bench::new(app);
+        bench.point_at(5.0, 300.0);
+        let top = |bench: &Bench| bench.app.desk().unwrap().table.view.shown().y;
+        assert_eq!(top(&bench), 0);
+        bench.named(Named::PageDown);
+        let first = top(&bench);
+        assert!((300..560).contains(&first), "{first}");
+        bench.named(Named::PageUp);
+        assert_eq!(top(&bench), 0);
+        bench.named(Named::End);
+        let shown = bench.app.desk().unwrap().table.view.shown();
+        assert_eq!(shown.bottom(), 9000);
+        bench.named(Named::Home);
+        assert_eq!(top(&bench), 0);
+
+        // A press in the middle of the small view goes to the middle.
+        let small = bench.app.desk().unwrap().small.unwrap();
+        let middle = small.picture.center();
+        bench.click(middle.x, middle.y);
+        assert!(top(&bench).abs_diff(4500 - 280) < 40, "{}", top(&bench));
+        assert!(bench.objects().is_empty(), "nothing is drawn under it");
+        // On an object, the same keys change the order.
+        bench.tool(Tool::Rectangle);
+        bench.drag(&[(400.0, 200.0), (500.0, 300.0)]);
+        let before = top(&bench);
+        bench.named(Named::PageDown);
+        assert_eq!(top(&bench), before);
+        // A picture that fits has its photos.
+        let mut app = App::new(prefs(&folder));
+        app.show(Document::new(blank(700, 900), 1.0));
+        let mut bench = Bench::new(app);
+        bench.point_at(5.0, 300.0);
+        assert!(bench.app.desk().unwrap().small.is_none());
+    });
+}
+
+/// The two halves close while the hand goes, and what is before the band does not
+/// move under it.
+#[test]
+fn a_band_closes_under_the_hand_and_one_step_brings_it_back() {
+    with_globals(|| {
+        let folder = Folder::new("app-cut");
+        let mut bench = editing(&folder);
+        variant(&mut bench, Tool::Crop, Variant::Crop(Trim::Band));
+        assert!(bench.app.notice.is_some(), "how to cut");
+        let size = |bench: &Bench| {
+            let visible = editor(bench).document().visible();
+            (visible.width, visible.height)
+        };
+        bench.drag_without_release(&[(400.0, 200.0), (402.0, 260.0), (404.0, 330.0)]);
+        assert_eq!(size(&bench), (1160, 430));
+        let view = |bench: &Bench| bench.app.desk().unwrap().table.view.clone();
+        assert_eq!(view(&bench).to_window(Point::ORIGIN), Point::ORIGIN);
+        // The other way, then back a little.
+        for (x, y) in [(402.0, 100.0), (402.0, 150.0)] {
+            bench.point_at(x, y);
+        }
+        assert_eq!(size(&bench), (1160, 510));
+        bench.button(mouse::Button::Left, false);
+        assert!(view(&bench).is_fitted());
+        assert!(editor(&bench).document().has_unkept_work());
+
+        // A click on the join opens it again.
+        let joins = editor(&bench).handles();
+        let at = view(&bench).to_window(joins[0].1);
+        bench.click(at.x, at.y);
+        assert_eq!(size(&bench), (1160, 560));
+        bench.command("z");
+        assert_eq!(size(&bench), (1160, 510));
+        bench.command("z");
+        assert_eq!(size(&bench), (1160, 560));
+
+        // Without a mouse, over half of the picture: the first press shows the
+        // pointer.
+        bench.named(Named::Space);
+        bench.named(Named::Space);
+        bench.hold(Modifiers::SHIFT);
+        for _ in 0..25 {
+            bench.named(Named::ArrowUp);
+        }
+        bench.hold(Modifiers::empty());
+        bench.named(Named::Space);
+        assert_eq!(size(&bench), (1160, 310));
+        // The switch of the tear is kept.
+        bench.update(Message::Tears(false));
+        assert!(!editor(&bench).document().has_tears() && !bench.app.prefs.tears);
     });
 }

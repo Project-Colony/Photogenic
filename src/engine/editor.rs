@@ -11,10 +11,11 @@ mod selection;
 use super::document::Document;
 use super::document::area::{Enlarged, Kind};
 use super::document::badge::Count;
+use super::document::cuts::Axis;
 use super::document::object::{
     Colour, Cover, Dress, Ink, Object, ObjectId, Shape, Text, Thickness,
 };
-use super::document::variants::{Variant, Variants};
+use super::document::variants::{Trim, Variant, Variants};
 use super::document::{Run, arrow::Heads};
 use super::geometry::{Frame, Grip};
 use super::render::text::{self, LINE_HEIGHT, annotation_font};
@@ -60,7 +61,8 @@ impl Tool {
     /// What a second press on the tool offers, the usual one first.
     pub fn variants(self) -> &'static [Variant] {
         match self {
-            Self::Move | Self::Crop => &[],
+            Self::Move => &[],
+            Self::Crop => &[Variant::Crop(Trim::Frame), Variant::Crop(Trim::Band)],
             Self::Arrow => &[
                 Variant::Arrow(Heads::End),
                 Variant::Arrow(Heads::Both),
@@ -113,6 +115,8 @@ pub enum Handle {
     ArrowEnd,
     /// The enlarged copy of a call-out.
     Copy,
+    /// Where a band was cut out, counted from the start. A click puts it back.
+    Join(Axis, usize),
 }
 
 /// What a press would do at a place. The window shows a pointer for it.
@@ -180,6 +184,10 @@ impl Editor {
         self.document.set_edges(has_edges);
     }
 
+    pub fn set_tears(&mut self, has_tears: bool) {
+        self.document.set_tears(has_tears);
+    }
+
     pub fn tool(&self) -> Tool {
         self.tool
     }
@@ -205,7 +213,8 @@ impl Editor {
     /// The variant of `tool` that the next object will have.
     pub fn variant(&self, tool: Tool) -> Option<Variant> {
         Some(match tool {
-            Tool::Move | Tool::Crop => return None,
+            Tool::Move => return None,
+            Tool::Crop => Variant::Crop(self.variants.crop),
             Tool::Arrow => Variant::Arrow(self.variants.arrow),
             Tool::Rectangle => Variant::Area(self.variants.area),
             Tool::Text => Variant::Text(self.variants.text),
@@ -251,9 +260,25 @@ impl Editor {
         self.tool = tool;
     }
 
+    /// Whether the frame of the crop is shown, with what it leaves outside.
+    pub fn is_cropping(&self) -> bool {
+        self.tool == Tool::Crop && self.variants.crop == Trim::Frame
+    }
+
+    /// Whether the tool in use takes bands out.
+    pub fn is_cutting(&self) -> bool {
+        self.tool == Tool::Crop && self.variants.crop == Trim::Band
+    }
+
+    /// Takes the crop tool with its frame, whatever its variant.
+    pub fn show_crop(&mut self) {
+        self.set_tool(Tool::Crop);
+        self.set_variant(Variant::Crop(Trim::Frame));
+    }
+
     /// Whether the crop tool has cut something that was not accepted yet.
     pub fn has_new_crop(&self) -> bool {
-        self.tool == Tool::Crop && self.document.crop() != self.before_crop.1
+        self.is_cropping() && self.document.crop() != self.before_crop.1
     }
 
     /// Ends the crop, and goes back to the tool from before. False when there
@@ -292,6 +317,9 @@ impl Editor {
     /// keeps its own, and is let go.
     pub fn set_variant(&mut self, variant: Variant) {
         self.release();
+        if let Variant::Crop(_) = variant {
+            self.before_crop.1 = self.document.crop();
+        }
         if !self.is_chosen && self.typing.is_none() && self.variant_in_use() != Some(variant) {
             self.selection.clear();
         }

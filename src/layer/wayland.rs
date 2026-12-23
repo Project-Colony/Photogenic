@@ -111,6 +111,7 @@ impl Layers {
             shifts: globals.bind(&queue, 1..=1, ()).ok().filter(|_| is_part),
             pointer: None,
             is_part,
+            has_buttons: specs.iter().any(|spec| spec.touch != Touch::Everything),
             is_over: false,
         };
         let desk = Desk {
@@ -358,6 +359,8 @@ pub struct Handler {
     pointer: Option<WpCursorShapeDeviceV1>,
     /// The sheet covers a part of a screen, and can be moved.
     is_part: bool,
+    /// Only buttons can be touched on the sheets.
+    has_buttons: bool,
     is_over: bool,
 }
 
@@ -522,9 +525,12 @@ impl Dispatch<WlPointer, ()> for Handler {
                     handler.under = *index;
                 }
                 if let Some(pointer) = &handler.pointer {
-                    let shape = match handler.is_part {
-                        true => Shape::Grab,
-                        false => Shape::Crosshair,
+                    let shape = if handler.is_part {
+                        Shape::Grab
+                    } else if handler.has_buttons {
+                        Shape::Pointer
+                    } else {
+                        Shape::Crosshair
                     };
                     pointer.set_shape(serial, shape);
                 }

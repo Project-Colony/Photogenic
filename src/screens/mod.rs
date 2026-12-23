@@ -9,17 +9,17 @@ mod questions;
 pub mod table;
 
 use crate::app::choosing::{Choosing, shade};
-use crate::app::desk::Table;
+use crate::app::desk::{Desk, Small, Table};
 use crate::app::photos::Kind;
-use crate::app::{Action, App, Label, Message, Notice, Sheet, Stage};
-use crate::engine::editor::Tool;
+use crate::app::{Action, App, Label, Message, Notice, SLIDE, Sheet, Stage};
 use crate::engine::geometry::{Grip, between};
 use crate::i18n::{t, t_with};
 use crate::on_screen::IS_HERE;
 use crate::ui::glass::{self, words};
 use crate::ui::motion::Between;
+use crate::ui::overview::Overview;
 use crate::ui::pile::{Card, Outline, Pile};
-use crate::ui::viewfinder::{Corners, Knob, Viewfinder};
+use crate::ui::viewfinder::{Corners, Knob, Pointed, Viewfinder};
 use crate::ui::{Look, Press, Status};
 use crate::{NAME, app};
 use iced::alignment::{Horizontal, Vertical};
@@ -77,8 +77,11 @@ pub fn view(app: &App) -> Element<'_, Message> {
                 .push(header(app, &look, &places))
                 .push(bar::view(app, desk, &look, &places))
                 .push(panels::how_to_end_a_text(desk, &look, &places));
-            if desk.editor.tool() == Tool::Crop && desk.editor.is_busy() {
+            if desk.editor.is_cropping() && desk.editor.is_busy() {
                 layers = layers.push(panels::size_of_crop(desk, &look, &places));
+            }
+            if let Some(label) = panels::size_of_cut(desk, &look, &places) {
+                layers = layers.push(label);
             }
         }
         _ => {}
@@ -88,8 +91,12 @@ pub fn view(app: &App) -> Element<'_, Message> {
         Stage::Choosing(_) => false,
         Stage::Editing(_) => places.shows_pile,
     };
-    if has_pile && !is_bare {
-        layers = layers.push(pile(app, &look, &places));
+    let small = app.desk().and_then(|desk| Some((desk, desk.small?)));
+    match small.filter(|_| app.leaving.is_none()) {
+        _ if is_bare => {}
+        Some((desk, small)) => layers = layers.push(small_view(app, desk, small, &look)),
+        None if has_pile => layers = layers.push(pile(app, &look, &places)),
+        None => {}
     }
     if is_settled {
         if let Some(sheet) = &app.sheet {
@@ -134,9 +141,7 @@ fn shows(app: &App, notice: &Notice) -> bool {
 
 /// The corners as they are now, on their way to where they go.
 pub fn corners(app: &App, places: &Places) -> Corners {
-    let is_crop = app
-        .desk()
-        .is_some_and(|desk| desk.editor.tool() == Tool::Crop);
+    let is_crop = app.desk().is_some_and(|desk| desk.editor.is_cropping());
     let mut around = app.motion.corners.value(app.now);
     if app.opening.is_some() && colony_ui::effects_enabled() {
         // A lens that looks for its distance.
@@ -227,7 +232,7 @@ fn viewfinder<'a>(app: &'a App, look: &Look, places: &Places) -> Viewfinder<'a, 
                 .filter(|_| editor.typing().is_none())
                 .map(|at| view.to_window(at));
             finder.follows = app.cross.is_some();
-            if editor.tool() == Tool::Crop {
+            if editor.is_cropping() {
                 finder.lit = Some(visible);
                 finder.shade = if look.strong { 0.75 } else { 0.6 };
                 finder.thirds = editor.is_busy();
@@ -489,6 +494,33 @@ pub fn command(key: &str) -> String {
         "Ctrl"
     };
     format!("{control}+{}", t(key))
+}
+
+/// All of a long picture, and where the window is in it.
+fn small_view<'a>(app: &App, desk: &Desk, small: Small, look: &Look) -> Element<'a, Message> {
+    let Small {
+        area,
+        paper,
+        picture,
+    } = small;
+    let ratio = picture.width / area.width.max(1) as f32;
+    let view = &desk.table.view;
+    let shown = view.shown().to_rectangle();
+    let corner = area.to_rectangle().position();
+    Overview {
+        tiles: desk.table.small_tiles(area, picture),
+        paper,
+        picture,
+        shown: Rectangle::new(
+            picture.position() + (shown.position() - corner) * ratio,
+            shown.size() * ratio,
+        ),
+        opacity: app.motion.rest.value(app.now),
+        on_look: Message::LookAt,
+        on_scroll: |lines| Message::Pointed(Pointed::Panned(lines * SLIDE)),
+        look: *look,
+    }
+    .into()
 }
 
 fn pile<'a>(app: &App, look: &Look, places: &Places) -> Element<'a, Message> {

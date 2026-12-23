@@ -25,6 +25,7 @@ use crate::on_screen;
 use crate::quick;
 use crate::report::Ended;
 use crate::screens;
+use crate::screens::places::Places;
 use crate::trouble;
 use crate::ui::viewfinder::Pointed;
 use crate::ui::{Look, focus};
@@ -39,7 +40,7 @@ use std::sync::Arc;
 /// How much a notch of the wheel enlarges.
 const NOTCH: f32 = 1.2;
 /// How far a notch, or an arrow key, moves a picture larger than the window.
-const SLIDE: f32 = 60.0;
+pub const SLIDE: f32 = 60.0;
 /// How far from a corner of the viewfinder it can be caught.
 const CORNER_REACH: f32 = 12.0;
 /// How long a slow disk is waited for before the window can be closed anyway.
@@ -120,7 +121,7 @@ impl App {
             // Chosen: the work itself goes on.
             (Sheet::Variants, Action::Accept) => {
                 self.sheet = None;
-                Task::none()
+                self.explain_the_cut()
             }
             (Sheet::Question(after), Action::Accept) => {
                 self.sheet = None;
@@ -176,6 +177,11 @@ impl App {
             Action::Again => return self.choose_again(),
             Action::Alone(is_transparent) => return self.take_alone(is_transparent),
             Action::Later => return self.choose_later(),
+            Action::Scroll => {
+                choosing.scrolls = !choosing.scrolls;
+                self.notice = None;
+                None
+            }
             Action::CopyColour => return self.copy_colour(),
             Action::Help => {
                 self.sheet = Some(Sheet::Help);
@@ -202,8 +208,9 @@ impl App {
     /// D: this window leaves, and the program starts again with a countdown.
     fn choose_later(&mut self) -> Task<Message> {
         let usual = Request::new(What::Region);
+        let scrolls = matches!(&self.stage, Stage::Choosing(choosing) if choosing.scrolls);
         let request = Request {
-            what: What::Region,
+            what: if scrolls { What::Scroll } else { What::Region },
             delay: Some(USUAL_DELAY),
             ..self.request.clone().unwrap_or(usual)
         };
@@ -293,6 +300,14 @@ impl App {
     /// The part of the screen that was chosen goes on the table.
     fn keep(&mut self, taken: Taken) -> Task<Message> {
         self.notice = None;
+        if let Stage::Choosing(choosing) = &self.stage
+            && choosing.scrolls
+        {
+            return match choosing.plan(&taken) {
+                Ok(plan) => self.scroll(plan, taken),
+                Err(why) => self.warn(t(why).to_string()),
+            };
+        }
         let elsewhere = match &self.stage {
             Stage::Choosing(choosing) => choosing.elsewhere(),
             _ => None,
@@ -320,11 +335,21 @@ impl App {
             self.veil = None;
         }
         if self.is_straight() {
-            // Until everything that was asked for is done.
-            self.outcome.set(Ended::Failed);
-            return self.finish(Way::Done, After::Close);
+            return self.end_now();
         }
         moved
+    }
+
+    /// Without the editor.
+    pub(super) fn end_straight(&mut self, taken: Taken) -> Task<Message> {
+        self.show_taken(taken);
+        self.end_now()
+    }
+
+    fn end_now(&mut self) -> Task<Message> {
+        // Until everything that was asked for is done.
+        self.outcome.set(Ended::Failed);
+        self.finish(Way::Done, After::Close)
     }
 
     /// Whether the capture ends without the editor.
@@ -369,7 +394,7 @@ impl App {
                 if has_selection && !desk.editor.is_busy() {
                     desk.editor.nudge(by);
                 } else {
-                    let limits = desk.area().to_rectangle();
+                    let limits = desk.editor.limits().to_rectangle();
                     let from = cross.unwrap_or_else(|| limits.center());
                     let at = Point::new(
                         (from.x + by.x).clamp(limits.x, limits.x + limits.width),
@@ -396,6 +421,14 @@ impl App {
                 }
                 desk.editor.set_tool(tool);
                 self.prefs.tool = tool;
+            }
+            Action::Reorder(is_up) if desk.editor.selection().next().is_none() => {
+                desk.table.view.turn_pages(if is_up { -1.0 } else { 1.0 });
+            }
+            Action::End(is_last) => {
+                desk.table
+                    .view
+                    .turn_pages(if is_last { f32::MAX } else { f32::MIN });
             }
             Action::SelectAll => {
                 desk.editor.select_all();
@@ -430,6 +463,19 @@ impl App {
         if let Some(desk) = self.desk_mut() {
             desk.editor.step_variant(forward);
             self.keep_variants();
+        }
+    }
+
+    /// Nothing on the picture says what a drag does with this variant, until there
+    /// is a join.
+    pub(super) fn explain_the_cut(&mut self) -> Task<Message> {
+        let is_new = self.desk().is_some_and(|desk| {
+            desk.editor.is_cutting() && desk.editor.document().cuts().is_empty()
+        });
+        if is_new {
+            self.say_for(t("cut_how").to_string(), LONG_NOTICE)
+        } else {
+            Task::none()
         }
     }
 
@@ -635,7 +681,7 @@ impl App {
             }
             Pointed::PressedTwice(at, modifiers) => {
                 let pointer = desk.pointer(at, modifiers);
-                if desk.editor.tool() == Tool::Crop {
+                if desk.editor.is_cropping() {
                     desk.editor.reset_crop();
                 } else {
                     // The second press of a double click still draws, or two
@@ -672,6 +718,9 @@ impl App {
                 } else {
                     view.pan(lines * SLIDE);
                 }
+                // The hand is over another place of the picture now.
+                let pointer = desk.pointer(at, modifiers);
+                desk.editor.drag(pointer);
             }
         }
     }
@@ -695,7 +744,9 @@ impl App {
         let is_near = |area: Rectangle| stroke.is_some_and(|at| area.expand(TOO_NEAR).contains(at));
         let shown = |is_near| if is_near { 0.15 } else { 1.0 };
         let letters = 150.0 * places.unit;
-        let rest = is_near(places.pile())
+        let small = self.desk().and_then(|desk| desk.small);
+        let corner = small.map_or(places.pile(), |small| small.paper);
+        let rest = is_near(corner)
             || is_near(places.label(letters, false))
             || is_near(places.label(letters, true));
         self.motion.bar.go(shown(is_near(places.bar)), self.now);
@@ -706,7 +757,7 @@ impl App {
     /// tool, which crops the picture.
     pub fn corner_at(&self, at: Point) -> Option<Grip> {
         let desk = self.desk()?;
-        if desk.editor.tool() == Tool::Crop || desk.editor.typing().is_some() {
+        if desk.editor.is_cropping() || desk.editor.typing().is_some() {
             return None;
         }
         let places = self.places(&Look::current(self.window));
@@ -794,9 +845,7 @@ impl App {
                 self.page = None;
                 self.came_from_table = self.table_of_photos.is_open;
                 self.show(shown.document.snapshot());
-                if let Some(desk) = self.desk_mut() {
-                    desk.table.view.start_from_the_top();
-                }
+                self.start_readable();
                 let note = match shown.note {
                     Some(Note::Problem(note)) => self.warn(t(note).to_string()),
                     Some(Note::Fact(note)) => self.say_for(t(note).to_string(), LONG_NOTICE),
@@ -817,6 +866,15 @@ impl App {
                 }
                 note
             }
+        }
+    }
+
+    /// A long picture starts at its beginning, large enough to be read.
+    pub(super) fn start_readable(&mut self) {
+        let places = Places::new(self.window, &Look::current(self.window));
+        self.leave_room(&places);
+        if let Some(desk) = self.desk_mut() {
+            desk.table.view.start_readable();
         }
     }
 

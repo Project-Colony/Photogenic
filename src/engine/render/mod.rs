@@ -12,9 +12,11 @@
 
 pub mod aim;
 pub mod card;
+pub mod guide;
 mod masked;
 mod mosaic;
 mod paint;
+mod source;
 pub mod text;
 mod zones;
 
@@ -27,6 +29,7 @@ use iced::{Point, Rectangle, Size};
 use image::RgbaImage;
 use masked::Masked;
 use mosaic::Mosaic;
+use source::Source;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use text::Glyph;
@@ -36,6 +39,15 @@ use zones::{Copy, Highlight, Spot};
 /// The side of a tile. iced sends an image of this size to the graphics card
 /// at once; above 2 MB it does so later, which leaves a hole for a frame.
 const TILE: u32 = 256;
+/// The most pixels of the picture for one of a tile that still has this size.
+/// Beyond, a tile is smaller, or a small change of a large picture that is seen
+/// from far would paint millions of pixels again.
+const LARGEST_SHARE: u32 = 8;
+
+/// The side of a tile in the pixels of the picture.
+fn side_of(reduction: u32) -> u32 {
+    TILE * reduction.clamp(1, LARGEST_SHARE)
+}
 
 /// The finished picture: cropped, with its objects, and without anything the
 /// masks hide.
@@ -44,19 +56,16 @@ const TILE: u32 = 256;
 /// shade when it is painted in a frame that starts elsewhere.
 pub fn flatten(document: &Document) -> RgbaImage {
     let visible = document.visible();
-    let scene = Scene::new(document, &Scene::default());
+    let source = source_of(document);
+    let scene = Scene::new(document, &source, &Scene::default());
     let mut finished = RgbaImage::new(visible.width, visible.height);
     let tiles = tiles_of(visible, document.frame(), 1);
     // One row of tiles at a time, or a picture of 200 million pixels would be
     // in memory once more.
     for row in tiles.chunk_by(|(a, _), (b, _)| a.0 == b.0) {
         let painted = in_parallel(row, |(_, frame)| {
-            RgbaImage::from_raw(
-                frame.width,
-                frame.height,
-                scene.paint(document.picture(), *frame),
-            )
-            .expect("a tile has the size of its frame")
+            RgbaImage::from_raw(frame.width, frame.height, scene.paint(&source, *frame))
+                .expect("a tile has the size of its frame")
         });
         for ((_, frame), tile) in row.iter().zip(painted) {
             image::imageops::replace(
@@ -79,7 +88,7 @@ fn tiles_of(shown: Frame, picture: Frame, reduction: u32) -> Vec<(Place, Frame)>
     if shown.is_empty() {
         return Vec::new();
     }
-    let side = TILE * reduction;
+    let side = side_of(reduction);
     let columns = shown.x / side..=(shown.right() - 1) / side;
     (shown.y / side..=(shown.bottom() - 1) / side)
         .flat_map(|row| columns.clone().map(move |column| (row, column)))
@@ -94,7 +103,7 @@ fn tiles_of(shown: Frame, picture: Frame, reduction: u32) -> Vec<(Place, Frame)>
 /// something changed.
 #[derive(Default)]
 pub struct Canvas {
-    picture: Option<Arc<RgbaImage>>,
+    source: Option<Source>,
     scene: Scene,
     /// Each tile stands for this many pixels of the picture in one of its own,
     /// in both directions.
@@ -114,26 +123,27 @@ impl Canvas {
     /// a very large picture only costs what the window shows of it.
     pub fn update(&mut self, document: &Document, shown: Frame, zoom: f32) {
         let reduction = reduction_at(zoom);
-        let is_same_picture = self
-            .picture
-            .as_ref()
-            .is_some_and(|picture| Arc::ptr_eq(picture, document.picture()));
-        if !is_same_picture || self.reduction != reduction {
-            self.tiles.clear();
-        }
+        let source = source_of(document);
+        // A band that closes leaves what is before it as it was.
+        let same = match &self.source {
+            Some(old) if self.reduction == reduction && old.has_same_picture(&source) => {
+                source.same_as(old)
+            }
+            _ => Frame::default(),
+        };
         self.reduction = reduction;
-        self.picture = Some(document.picture().clone());
 
-        let scene = Scene::new(document, &self.scene);
+        let scene = Scene::new(document, &source, &self.scene);
         let shown = shown.intersection(document.frame());
         let mut wanted = tiles_of(shown, document.frame(), reduction);
         self.tiles.retain(|place, tile| {
-            wanted.iter().any(|(wanted, _)| wanted == place)
+            wanted.contains(&(*place, tile.frame))
+                && same.holds(tile.frame)
                 && !scene.differs(&self.scene, tile.frame)
         });
         wanted.retain(|(place, _)| !self.tiles.contains_key(place));
         let painted = in_parallel(&wanted, |(_, frame)| {
-            let pixels = scene.paint(document.picture(), *frame);
+            let pixels = scene.paint(&source, *frame);
             let (width, height, pixels) = reduce(pixels, *frame, reduction);
             Handle::from_rgba(width, height, pixels)
         });
@@ -141,6 +151,7 @@ impl Canvas {
             self.tiles.insert(place, Tile { frame, handle });
         }
         self.scene = scene;
+        self.source = Some(source);
     }
 
     pub fn tiles(&self) -> impl Iterator<Item = &Tile> {
@@ -154,7 +165,7 @@ impl Canvas {
             return None;
         }
         let (x, y) = (at.x as u32, at.y as u32);
-        let side = TILE * self.reduction.max(1);
+        let side = side_of(self.reduction);
         let tile = self.tiles.get(&(y / side, x / side))?;
         let Handle::Rgba { width, pixels, .. } = &tile.handle else {
             return None;
@@ -291,10 +302,10 @@ impl Marks {
 
 impl Scene {
     /// Reads `document`. What did not change is taken from `previous`.
-    fn new(document: &Document, previous: &Self) -> Self {
-        let mosaics = mosaics(document);
+    fn new(document: &Document, source: &Source, previous: &Self) -> Self {
+        let mosaics = mosaics(document, source);
         let masked = Masked {
-            picture: document.picture(),
+            picture: source,
             mosaics: &mosaics,
         };
         let (scale, visible) = (document.scale(), document.visible());
@@ -403,8 +414,8 @@ impl Scene {
     }
 
     /// The pixels of `frame`, as red, green, blue and alpha.
-    fn paint(&self, picture: &RgbaImage, frame: Frame) -> Vec<u8> {
-        let mut pixels = copy(picture, frame);
+    fn paint(&self, picture: &Source, frame: Frame) -> Vec<u8> {
+        let mut pixels = picture.copy(frame);
         for item in self.touching(frame) {
             if let Marks::Mosaic(mosaic) = &*item.marks {
                 paint::cover(&mut pixels, frame, mosaic);
@@ -452,8 +463,14 @@ impl Scene {
     }
 }
 
+/// The picture before anything is drawn on it.
+fn source_of(document: &Document) -> Source {
+    let tears = document.has_tears().then_some(document.scale());
+    Source::new(document.picture().clone(), document.cuts().clone(), tears)
+}
+
 /// What hides the picture under each mask, in the order of the masks.
-fn mosaics(document: &Document) -> Vec<Arc<Mosaic>> {
+fn mosaics(document: &Document, picture: &Source) -> Vec<Arc<Mosaic>> {
     let masks = || {
         let objects = document.objects().iter();
         objects.filter_map(|object| match &object.shape {
@@ -464,7 +481,7 @@ fn mosaics(document: &Document) -> Vec<Arc<Mosaic>> {
     let hidden: Vec<_> = masks()
         .map(|(mask, _)| mask.frame(document.frame()))
         .collect();
-    let (picture, scale) = (document.picture(), document.scale());
+    let scale = document.scale();
     masks()
         .map(|(mask, colour)| {
             Arc::new(match mask.cover {
@@ -575,21 +592,6 @@ fn drawing(object: &Object, number: usize, scale: f32, has_edges: bool) -> Drawi
         // It is made of pixels, see `mosaics`.
         Shape::Mask(_) => Drawing::default(),
     }
-}
-
-fn copy(picture: &RgbaImage, frame: Frame) -> Vec<u8> {
-    let row_bytes = picture.width() as usize * 4;
-    let columns = frame.x as usize * 4..frame.right() as usize * 4;
-    let mut pixels = Vec::with_capacity(columns.len() * frame.height as usize);
-    for row in picture
-        .as_raw()
-        .chunks_exact(row_bytes)
-        .skip(frame.y as usize)
-        .take(frame.height as usize)
-    {
-        pixels.extend_from_slice(&row[columns.clone()]);
-    }
-    pixels
 }
 
 /// The average of each square of `by` pixels.

@@ -23,6 +23,11 @@ mod programs;
 mod quick;
 mod report;
 mod screens;
+#[cfg_attr(
+    not(target_os = "linux"),
+    allow(dead_code, reason = "no region can be chosen there")
+)]
+mod scrolling;
 mod shortcuts;
 mod trace;
 mod trouble;
@@ -30,7 +35,7 @@ mod ui;
 mod veil;
 
 use app::Session;
-use cli::{Cli, Request, What};
+use cli::{Cli, Request};
 use countdown::Countdown;
 use engine::capture::{self, Capture, CaptureError};
 use engine::last_frame::{self, LastFrame};
@@ -147,7 +152,7 @@ fn capture(request: Request) -> Ended {
         .and_then(|path| preferences::load(&path).ok())
         .unwrap_or_default();
     prefs.apply();
-    if !request.is_straight() || request.what == What::Region {
+    if !request.is_straight() || request.what.is_chosen() {
         warm_up();
     }
     trace::mark("the preferences are read");
@@ -163,7 +168,7 @@ fn capture(request: Request) -> Ended {
     let with_pointer = request.with_pointer || prefs.captures.with_pointer;
     let capture = match capture::take(with_pointer) {
         Ok(capture) => capture,
-        Err(problem) if request.is_straight() && request.what != What::Region => {
+        Err(problem) if request.is_straight() && !request.what.is_chosen() => {
             return quick::fail(&request, &problem.message());
         }
         Err(problem) => return show(Start::Failed(problem), request, lock, None, None),

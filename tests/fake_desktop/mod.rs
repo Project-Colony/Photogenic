@@ -151,6 +151,12 @@ impl FakeDesktop {
         Self { state, runtime }
     }
 
+    /// Changes what a screen shows.
+    #[allow(dead_code, reason = "each test program uses its own part")]
+    pub fn show(&self, screen: usize, frame: RgbaImage) {
+        self.state.lock().unwrap().screens[screen].frame = frame;
+    }
+
     /// What a program that pastes would get, or `None` for an empty clipboard.
     #[allow(dead_code, reason = "each test program uses its own part")]
     pub fn pasted(&self, mime_type: &str) -> Option<Vec<u8>> {

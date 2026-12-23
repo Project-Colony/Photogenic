@@ -6,7 +6,7 @@ use crate::engine::document::area::Kind;
 use crate::engine::document::arrow::Heads;
 use crate::engine::document::badge::Count;
 use crate::engine::document::object::{Cover, Dress};
-use crate::engine::document::variants::Variant;
+use crate::engine::document::variants::{Trim, Variant};
 use iced::widget::canvas::{Frame, LineCap, LineJoin, Path, Stroke, Text};
 use iced::{Color, Point, Size, Vector, alignment};
 
@@ -17,7 +17,8 @@ pub enum Icon {
     Drawn(Variant),
     /// A badge with its number.
     Number(Count, usize),
-    Crop,
+    /// The torn line where a band was cut out.
+    Tear,
     Check,
     Less,
     More,
@@ -33,6 +34,14 @@ pub enum Icon {
 }
 
 const LINE: f32 = 2.4;
+const TEAR: [(f32, f32); 6] = [
+    (-10.0, 2.0),
+    (-6.0, -2.0),
+    (-2.0, 2.0),
+    (2.0, -2.0),
+    (6.0, 2.0),
+    (10.0, -2.0),
+];
 
 /// Draws `icon` around `middle`, one unit of the grid being `unit` pixels.
 pub fn draw(frame: &mut Frame, look: &Look, icon: Icon, middle: Point, unit: f32, color: Color) {
@@ -65,13 +74,7 @@ pub fn draw(frame: &mut Frame, look: &Look, icon: Icon, middle: Point, unit: f32
                     &[(-4.0, 6.0), (0.0, 10.0), (4.0, 6.0)],
                 ],
             ),
-            Icon::Crop => lines(
-                LINE,
-                &[
-                    &[(-5.0, -9.0), (-5.0, 5.0), (9.0, 5.0)],
-                    &[(-9.0, -5.0), (5.0, -5.0), (5.0, 9.0)],
-                ],
-            ),
+            Icon::Tear => lines(LINE, &[&TEAR]),
             Icon::Check => lines(4.0, &[&[(-9.0, 0.0), (-3.0, 7.0), (9.0, -7.0)]]),
             Icon::Cross => lines(
                 LINE,
@@ -318,6 +321,26 @@ fn drawn(frame: &mut Frame, look: &Look, variant: Variant, unit: f32, color: Col
             ] {
                 block(frame, corner, (9.0, 9.0), color);
             }
+        }
+        Variant::Crop(Trim::Frame) => {
+            outline(frame, &[(-5.0, -9.0), (-5.0, 5.0), (9.0, 5.0)], LINE, color);
+            outline(frame, &[(-9.0, -5.0), (5.0, -5.0), (5.0, 9.0)], LINE, color);
+        }
+        Variant::Crop(Trim::Band) => {
+            // Two halves that come together, and the tear between them.
+            outline(
+                frame,
+                &[(-8.0, -5.5), (-8.0, -9.5), (8.0, -9.5), (8.0, -5.5)],
+                LINE,
+                color,
+            );
+            outline(
+                frame,
+                &[(-8.0, 5.5), (-8.0, 9.5), (8.0, 9.5), (8.0, 5.5)],
+                LINE,
+                color,
+            );
+            outline(frame, &TEAR, 1.9, color);
         }
         Variant::Mask(Cover::Block) => block(frame, (-10.0, -5.0), (20.0, 10.0), color),
     }

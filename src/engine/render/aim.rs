@@ -31,7 +31,12 @@ pub struct Glass {
     pub muted: Colour,
     pub font: Font,
     pub bold: Font,
-    /// Pixels in a point.
+    pub warning: Colour,
+    pub accent: Colour,
+    pub on_accent: Colour,
+    /// Pixels in a point of the screen.
+    pub pixels: f32,
+    /// The same for a point of the text, which can be larger.
     pub scale: f32,
 }
 
@@ -188,10 +193,10 @@ pub fn label(words: &[(&str, bool)], swatch: Option<[u8; 4]>, glass: &Glass) -> 
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
 
-    fn glass(scale: f32) -> Glass {
+    pub fn glass(scale: f32) -> Glass {
         text::load_fonts();
         Glass {
             ground: [13, 20, 16, 242],
@@ -199,6 +204,10 @@ mod tests {
             muted: Colour([190; 3]),
             font: colony_ui::ui_font(),
             bold: text::annotation_font(),
+            warning: Colour([240, 120, 110]),
+            accent: Colour::GREEN,
+            on_accent: Colour::WHITE,
+            pixels: scale,
             scale,
         }
     }

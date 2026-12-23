@@ -36,6 +36,9 @@ pub struct Prefs {
     /// A shape gets a thin edge where its colour would be lost.
     #[serde(default = "on", deserialize_with = "on_unless_off")]
     pub edges: bool,
+    /// A torn line shows where a band was cut out.
+    #[serde(default = "on", deserialize_with = "on_unless_off")]
+    pub tears: bool,
     /// The card of the first launch was closed.
     #[serde(default, deserialize_with = "lenient")]
     pub welcomed: bool,
@@ -114,6 +117,7 @@ impl Default for Prefs {
             ink: Ink::default(),
             variants: Variants::default(),
             edges: true,
+            tears: true,
             welcomed: false,
             knows_menu: false,
         }
@@ -270,6 +274,7 @@ pub mod tests {
                 ..Variants::default()
             },
             edges: false,
+            tears: false,
             welcomed: true,
             ..Prefs::default()
         };
@@ -332,7 +337,7 @@ pub mod tests {
         // A file of 0.1.0 does not have these.
         assert_eq!(prefs.variants.text, Dress::Pill);
         assert_eq!(prefs.variants.area, Kind::Outline);
-        assert!(prefs.edges);
+        assert!(prefs.edges && prefs.tears);
         let captures = Captures {
             folder: Some(PathBuf::from("/mnt/Captures")),
             keep_files: true,

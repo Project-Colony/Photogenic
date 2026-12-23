@@ -6,6 +6,7 @@
 //! `PHOTOGENIC_RENDERER=wgpu` draws them with the graphics card.
 
 mod drawing;
+mod long;
 mod table;
 
 use super::opening::Shown;

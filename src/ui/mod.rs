@@ -7,6 +7,7 @@ pub mod glass;
 pub mod icons;
 pub mod look;
 pub mod motion;
+pub mod overview;
 pub mod pile;
 pub mod press;
 pub mod reach;

@@ -968,3 +968,154 @@ fn the_edges_are_not_a_step() {
     assert!(!editor.document().can_undo() && !editor.document().has_unkept_work());
     assert!(!editor.document().snapshot().has_edges());
 }
+
+fn cutting() -> Editor {
+    let mut editor = editor(Tool::Crop);
+    editor.set_variant(Variant::Crop(Trim::Band));
+    editor
+}
+
+fn tops(editor: &Editor) -> Vec<f32> {
+    let objects = editor.document().objects().iter();
+    objects.map(|object| object.bounds(1.0).y).collect()
+}
+
+/// Three bands, one click to put the middle one back, and as many steps back.
+#[test]
+fn a_band_goes_with_what_is_on_it_and_the_rest_follows() {
+    let mut editor = editor(Tool::Number);
+    for y in [100.0, 250.0, 400.0, 500.0] {
+        editor.press(at(300.0, y));
+        editor.release();
+    }
+    let whole = flatten(editor.document());
+    let start = tops(&editor);
+    editor.set_tool(Tool::Crop);
+    editor.set_variant(Variant::Crop(Trim::Band));
+    // Down, then up: the way of the hand does not count.
+    stroke(&mut editor, (400.0, 200.0), (410.0, 300.0));
+    assert_eq!(editor.document().visible(), Frame::new(0, 0, 800, 500));
+    assert_eq!(tops(&editor), [80.0, 280.0, 380.0]);
+    let numbers: Vec<_> = editor.document().objects().iter().collect();
+    let numbers: Vec<_> = numbers
+        .iter()
+        .map(|object| editor.document().number(object.id))
+        .collect();
+    assert_eq!(numbers, [1, 2, 3], "the gap is closed");
+    stroke(&mut editor, (100.0, 350.0), (100.0, 330.0));
+    assert_eq!(tops(&editor), [80.0, 280.0, 360.0]);
+    stroke(&mut editor, (500.0, 90.0), (640.0, 95.0));
+    assert_eq!(editor.document().frame(), Frame::new(0, 0, 660, 480));
+
+    // The first join is at 200.
+    let knob = (330.0, 200.0);
+    assert!(matches!(
+        editor.under(at(knob.0, knob.1)),
+        Under::Handle(Handle::Join(Axis::Rows, 0))
+    ));
+    editor.press(at(knob.0, knob.1));
+    editor.release();
+    assert_eq!(tops(&editor), [80.0, 230.0, 380.0, 460.0]);
+    assert_eq!(editor.document().visible(), Frame::new(0, 0, 660, 580));
+
+    for _ in 0..4 {
+        editor.undo();
+    }
+    assert_eq!(tops(&editor), start);
+    assert!(flatten(editor.document()) == whole);
+    for _ in 0..4 {
+        editor.redo();
+    }
+    assert_eq!(tops(&editor), [80.0, 230.0, 380.0, 460.0]);
+}
+
+#[test]
+fn a_band_that_comes_back_gives_back_what_it_had_made_shorter() {
+    let mut editor = editor(Tool::Rectangle);
+    stroke(&mut editor, (100.0, 100.0), (300.0, 280.0));
+    editor.set_tool(Tool::Mask);
+    stroke(&mut editor, (400.0, 220.0), (600.0, 500.0));
+    let before = editor.document().objects().to_vec();
+    editor.set_tool(Tool::Crop);
+    editor.set_variant(Variant::Crop(Trim::Band));
+    stroke(&mut editor, (50.0, 200.0), (50.0, 300.0));
+    let heights = |editor: &Editor| -> Vec<_> {
+        let objects = editor.document().objects().iter();
+        objects
+            .map(|object| match &object.shape {
+                Shape::Area(area) => area.area.height,
+                Shape::Mask(mask) => mask.area.height,
+                other => panic!("{other:?}"),
+            })
+            .collect()
+    };
+    assert_eq!(heights(&editor), [100.0, 200.0]);
+    editor.press(at(400.0, 200.0));
+    editor.release();
+    assert_eq!(editor.document().objects(), before);
+
+    // What the user has changed since stays as it is.
+    editor.undo();
+    editor.set_tool(Tool::Move);
+    editor.select_at(at(100.0, 150.0));
+    editor.nudge(iced::Vector::new(5.0, 0.0));
+    editor.set_tool(Tool::Crop);
+    editor.press(at(400.0, 200.0));
+    editor.release();
+    assert_eq!(heights(&editor), [100.0, 280.0]);
+}
+
+#[test]
+fn a_band_at_the_end_is_a_crop_and_something_always_stays() {
+    let mut editor = cutting();
+    stroke(&mut editor, (300.0, 450.0), (300.0, 900.0));
+    assert!(editor.document().cuts().is_empty());
+    assert_eq!(editor.document().crop(), Some(Frame::new(0, 0, 800, 450)));
+    // From one end to the other.
+    stroke(&mut editor, (300.0, 0.0), (300.0, 700.0));
+    assert_eq!(editor.document().visible(), Frame::new(0, 0, 800, 450));
+    // A hand that does not move, and one that gives up.
+    editor.press(at(300.0, 200.0));
+    editor.release();
+    editor.press(at(300.0, 200.0));
+    editor.drag(at(300.0, 260.0));
+    assert_eq!(editor.closing().map(|(_, count, _)| count), Some(60));
+    assert!(editor.escape());
+    assert!(editor.document().cuts().is_empty());
+    editor.undo();
+    assert!(!editor.document().can_undo(), "one step in all");
+}
+
+/// Inside the region that was captured, and with what is around it.
+#[test]
+fn a_crop_follows_the_bands() {
+    text::load_fonts();
+    let picture = Arc::new(RgbaImage::new(800, 600));
+    let document = Document::new(picture, 1.0).cropped_to(Frame::new(100, 100, 500, 400));
+    let mut editor = Editor::new(document, Tool::Crop, Ink::default(), Variants::default());
+    editor.set_variant(Variant::Crop(Trim::Band));
+    stroke(&mut editor, (300.0, 200.0), (300.0, 250.0));
+    stroke(&mut editor, (300.0, 300.0), (400.0, 300.0));
+    let document = editor.document();
+    assert_eq!(document.visible(), Frame::new(100, 100, 400, 350));
+    assert_eq!(document.frame(), Frame::new(0, 0, 700, 550));
+    editor.set_variant(Variant::Crop(Trim::Frame));
+    assert!(!editor.has_new_crop());
+    editor.reset_crop();
+    assert_eq!(editor.document().visible(), Frame::new(0, 0, 700, 550));
+}
+
+#[test]
+fn a_mask_drawn_before_a_band_hides_nothing_new_in_an_earlier_photo() {
+    let mut editor = editor(Tool::Mask);
+    stroke(&mut editor, (100.0, 100.0), (300.0, 280.0));
+    let first = editor.document().snapshot();
+    editor.set_tool(Tool::Crop);
+    editor.set_variant(Variant::Crop(Trim::Band));
+    stroke(&mut editor, (50.0, 200.0), (50.0, 400.0));
+    assert!(!editor.document().hides_more_than(&first));
+    // Over the join, one hides the band too, which the first photo shows.
+    editor.set_tool(Tool::Mask);
+    stroke(&mut editor, (500.0, 150.0), (600.0, 250.0));
+    assert!(editor.document().hides_more_than(&first));
+}

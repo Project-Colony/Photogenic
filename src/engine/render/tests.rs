@@ -2,8 +2,9 @@ use super::*;
 use crate::engine::document::area::{Area, Enlarged};
 use crate::engine::document::arrow::Arrow;
 use crate::engine::document::badge::{Badge, Count};
+use crate::engine::document::cuts::Axis;
 use crate::engine::document::object::{Mask, Text, Thickness};
-use crate::engine::document::variants::Variant;
+use crate::engine::document::variants::{Trim, Variant};
 use crate::engine::editor::Tool;
 use crate::engine::geometry::between;
 use crate::engine::{negative, save};
@@ -433,7 +434,7 @@ fn an_emoji_keeps_its_colours_where_the_system_has_one() {
         .pixels()
         .filter(|pixel| pixel[0].abs_diff(pixel[2]) > 60)
         .count();
-    let scene = Scene::new(&document, &Scene::default());
+    let scene = Scene::new(&document, &source_of(&document), &Scene::default());
     let Marks::Drawing(drawing) = &*scene.items[0].marks else {
         panic!("a text is made of letters");
     };
@@ -464,7 +465,15 @@ fn every_variant_looks_like_its_reference() {
     let new = std::env::var_os("PHOTOGENIC_REFERENCES").map(std::path::PathBuf::from);
     for tool in Tool::ALL {
         for (rank, variant) in tool.variants().iter().enumerate() {
+            let mut document = document(two_pages());
             let shape = match *variant {
+                Variant::Crop(trim) => {
+                    match trim {
+                        Trim::Frame => document.set_crop(Some(Frame::new(30, 20, 150, 70))),
+                        Trim::Band => document.cut_out(Axis::Rows, 34..77),
+                    }
+                    area((60.0, 30.0), (110.0, 60.0), Kind::Outline)
+                }
                 Variant::Arrow(heads) => Shape::Arrow(Arrow {
                     heads,
                     ..Arrow::curve(
@@ -490,7 +499,6 @@ fn every_variant_looks_like_its_reference() {
                     seed: 11,
                 }),
             };
-            let mut document = document(two_pages());
             document.add(shape, RED);
             let seen = flatten(&document);
             let name = format!("{tool:?}-{rank}.png").to_lowercase();

@@ -16,6 +16,7 @@ pub mod open;
 pub mod photos;
 pub mod render;
 pub mod save;
+pub mod scroll;
 pub mod span;
 pub mod unfinished;
 pub mod view;

@@ -124,13 +124,20 @@ impl Look {
     /// The same glass for what is drawn without iced, `scale` pixels in a
     /// point.
     pub fn in_pixels(&self, scale: f32) -> Glass {
-        let [red, green, blue, _] = self.glass_muted.into_rgba8();
+        let colour = |color: Color| {
+            let [red, green, blue, _] = color.into_rgba8();
+            Colour([red, green, blue])
+        };
         Glass {
             ground: self.glass.into_rgba8(),
             ink: Colour::WHITE,
-            muted: Colour([red, green, blue]),
+            muted: colour(self.glass_muted),
             font: self.typo.regular,
             bold: self.typo.bold,
+            warning: colour(self.glass_error),
+            accent: colour(self.accent),
+            on_accent: colour(self.accent_ink),
+            pixels: scale,
             scale: scale * self.typo.scale,
         }
     }

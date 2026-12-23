@@ -4,11 +4,11 @@
 use super::masked::Masked;
 use super::mosaic::Mosaic;
 use super::paint::{covered, lay, premultiplied, rounded};
+use super::source::Source;
 use crate::engine::document::area::Area;
 use crate::engine::document::object::Colour;
 use crate::engine::geometry::Frame;
 use iced::Rectangle;
-use image::RgbaImage;
 use std::sync::Arc;
 use tiny_skia::{Path, PixmapMut};
 
@@ -258,7 +258,7 @@ impl Copy {
         })
     }
 
-    pub fn lay(&self, layer: &mut PixmapMut, picture: &RgbaImage, frame: Frame) {
+    pub fn lay(&self, layer: &mut PixmapMut, picture: &Source, frame: Frame) {
         let picture = Masked {
             picture,
             mosaics: &self.mosaics,
@@ -358,13 +358,13 @@ mod tests {
     use crate::engine::document::area::{Enlarged, Kind};
     use crate::engine::geometry::between;
     use iced::Point;
-    use image::Rgba;
+    use image::{Rgba, RgbaImage};
 
     const WHOLE: Frame = Frame::new(0, 0, 80, 40);
 
     fn marked(picture: &RgbaImage, colour: Colour) -> RgbaImage {
         let masked = Masked {
-            picture,
+            picture: &Source::whole(picture.clone()),
             mosaics: &[],
         };
         let area = between(Point::new(10.0, 10.0), Point::new(70.0, 30.0));
@@ -430,7 +430,7 @@ mod tests {
     fn a_marker_does_not_change_its_mind_for_a_shade_or_a_letter() {
         let grounds = |picture: &RgbaImage| {
             let masked = Masked {
-                picture,
+                picture: &Source::whole(picture.clone()),
                 mosaics: &[],
             };
             let whole = Frame::new(0, 0, picture.width(), picture.height());
@@ -475,7 +475,7 @@ mod tests {
             times: 3,
         });
         let masked = Masked {
-            picture,
+            picture: &Source::whole(picture.clone()),
             mosaics: &[],
         };
         Copy::new(&area, 1.0, &masked, visible).unwrap()
@@ -491,7 +491,7 @@ mod tests {
         assert!(!copy.is_smooth);
         let mut layer = vec![0; 80 * 40 * 4];
         let mut target = PixmapMut::from_bytes(&mut layer, 80, 40).unwrap();
-        copy.lay(&mut target, &interface, WHOLE);
+        copy.lay(&mut target, &Source::whole(interface), WHOLE);
         // The pixel 15, 13 of the picture is three by three pixels from 50, 14.
         let seen = |x: usize, y: usize| layer[(y * 80 + x) * 4];
         assert_eq!([49, 50, 52, 53].map(|x| seen(x, 15)), [255, 0, 0, 255]);
@@ -503,7 +503,7 @@ mod tests {
         assert!(copy.is_smooth);
         // Halfway between two pixels, and never past the edge of the detail.
         let masked = Masked {
-            picture: &photo,
+            picture: &Source::whole(photo),
             mosaics: &[],
         };
         let seen = |x: f32| {
@@ -522,7 +522,7 @@ mod tests {
         assert_eq!(copy.place.width, 15.0);
         let area = Area::new(copy.place, Kind::CallOut);
         let masked = Masked {
-            picture: &picture,
+            picture: &Source::whole(picture),
             mosaics: &[],
         };
         let nothing = Copy::new(&area, 1.0, &masked, Frame::new(0, 0, 5, 5));

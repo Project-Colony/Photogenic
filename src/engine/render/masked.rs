@@ -1,15 +1,15 @@
 //! The picture as everything but the masks may see it.
 
 use super::mosaic::Mosaic;
+use super::source::Source;
 use crate::engine::document::object::Colour;
 use crate::engine::geometry::Frame;
-use image::RgbaImage;
 use std::sync::Arc;
 
 /// The capture under its masks. What reads the picture to show it elsewhere, or
 /// to choose a colour, reads this one: a hidden pixel would leak through it.
 pub struct Masked<'a> {
-    pub picture: &'a RgbaImage,
+    pub picture: &'a Source,
     /// In their order: the last one is above the others.
     pub mosaics: &'a [Arc<Mosaic>],
 }
@@ -25,7 +25,7 @@ impl Masked<'_> {
                 let [red, green, blue] = mosaic.tint(x, y).0;
                 [red, green, blue, 255]
             }
-            None => self.picture.get_pixel(x, y).0,
+            None => self.picture.pixel(x, y),
         }
     }
 

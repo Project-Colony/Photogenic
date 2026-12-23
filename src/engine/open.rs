@@ -8,10 +8,15 @@ use std::fs::File;
 use std::io::{self, Cursor, IsTerminal, Read};
 use std::panic;
 use std::path::Path;
+use std::sync::{Mutex, PoisonError};
 
 /// The most bytes read from a file, a pipe or the clipboard.
 const MAX_BYTES: u64 = 256 * 1024 * 1024;
-const MAX_PIXELS: u64 = 200_000_000;
+pub const MAX_PIXELS: u64 = 200_000_000;
+/// The longest side, for a picture that others can open too.
+pub const MAX_SIDE: u32 = 40_000;
+/// A larger one that nobody asked to open waits for its turn, alone.
+const LARGE: u64 = 40_000_000;
 
 /// Why a picture cannot be opened.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,27 +50,32 @@ impl OpenError {
 }
 
 pub fn file(path: &Path) -> Result<RgbaImage, OpenError> {
-    file_up_to(path, MAX_PIXELS).map(|(picture, _)| picture)
+    with_bytes(path).map(|(picture, _)| picture)
 }
 
 /// The same with the bytes of the file.
 pub fn with_bytes(path: &Path) -> Result<(RgbaImage, Vec<u8>), OpenError> {
-    file_up_to(path, MAX_PIXELS)
+    let bytes = bytes_of(path)?;
+    Ok((decode(&bytes)?, bytes))
 }
 
-/// The same for the photos of the pile, which nobody asked to open: a file
-/// that would take a lot of memory is refused.
-pub fn small_file(path: &Path) -> Result<(RgbaImage, Vec<u8>), OpenError> {
-    file_up_to(path, 40_000_000)
+/// The same for the photos of the table, which are read several at a time: of
+/// the large ones, only one is in memory.
+pub fn for_a_photo(path: &Path) -> Result<(RgbaImage, Vec<u8>), OpenError> {
+    static ALONE: Mutex<()> = Mutex::new(());
+    let bytes = bytes_of(path)?;
+    let (width, height) = reader(&bytes)?.into_dimensions().map_err(open_error)?;
+    let is_large = u64::from(width) * u64::from(height) > LARGE;
+    let _alone = is_large.then(|| ALONE.lock().unwrap_or_else(PoisonError::into_inner));
+    Ok((decode(&bytes)?, bytes))
 }
 
-fn file_up_to(path: &Path, max_pixels: u64) -> Result<(RgbaImage, Vec<u8>), OpenError> {
+fn bytes_of(path: &Path) -> Result<Vec<u8>, OpenError> {
     let file = File::open(path).map_err(unreadable)?;
     if file.metadata().is_ok_and(|details| details.is_dir()) {
         return Err(OpenError::NotAPicture);
     }
-    let bytes = read(file)?;
-    Ok((decode_up_to(&bytes, max_pixels)?, bytes))
+    read(file)
 }
 
 /// The picture that another program sends: `grim - | photogenic -`.
@@ -103,25 +113,26 @@ fn unreadable(error: io::Error) -> OpenError {
 /// shortcut: a colour profile is ignored, so a photo from a wide-gamut camera
 /// looks a little dull. Convert it to sRGB if Photogenic gets used on photos.
 pub fn decode(bytes: &[u8]) -> Result<RgbaImage, OpenError> {
-    decode_up_to(bytes, MAX_PIXELS)
-}
-
-fn decode_up_to(bytes: &[u8], max_pixels: u64) -> Result<RgbaImage, OpenError> {
     // A decoder that panics on a hostile file only loses that picture.
-    panic::catch_unwind(|| decode_now(bytes, max_pixels)).unwrap_or(Err(OpenError::Damaged))
+    panic::catch_unwind(|| decode_now(bytes)).unwrap_or(Err(OpenError::Damaged))
 }
 
-fn decode_now(bytes: &[u8], max_pixels: u64) -> Result<RgbaImage, OpenError> {
+fn reader(bytes: &[u8]) -> Result<ImageReader<Cursor<&[u8]>>, OpenError> {
     let mut reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .map_err(|_| OpenError::Damaged)?;
     let mut limits = Limits::default();
-    limits.max_alloc = Some(max_pixels * 4);
+    limits.max_alloc = Some(MAX_PIXELS * 4);
     reader.limits(limits);
+    Ok(reader)
+}
+
+fn decode_now(bytes: &[u8]) -> Result<RgbaImage, OpenError> {
+    let reader = reader(bytes)?;
 
     let mut decoder = reader.into_decoder().map_err(open_error)?;
     let (width, height) = decoder.dimensions();
-    if u64::from(width) * u64::from(height) > max_pixels {
+    if u64::from(width) * u64::from(height) > MAX_PIXELS || width.max(height) > MAX_SIDE {
         return Err(OpenError::TooLarge);
     }
     if width == 0 || height == 0 {
@@ -192,11 +203,34 @@ mod tests {
     /// A few hundred bytes can claim a picture of any size.
     #[test]
     fn a_huge_picture_is_refused_before_it_is_decoded() {
-        let mut png = encoded(ImageFormat::Png);
-        png[16..24].copy_from_slice(&[0, 0, 0x75, 0x30, 0, 0, 0x75, 0x30]);
-        let checksum = crc32(&png[12..29]);
-        png[29..33].copy_from_slice(&checksum.to_be_bytes());
-        assert_eq!(decode(&png), Err(OpenError::TooLarge));
+        let claims = |width: u32, height: u32| {
+            let mut png = encoded(ImageFormat::Png);
+            png[16..20].copy_from_slice(&width.to_be_bytes());
+            png[20..24].copy_from_slice(&height.to_be_bytes());
+            let checksum = crc32(&png[12..29]);
+            png[29..33].copy_from_slice(&checksum.to_be_bytes());
+            decode(&png)
+        };
+        for (width, height) in [
+            (30_000, 30_000),
+            (10, 40_001),
+            (40_001, 1),
+            (u32::MAX >> 1, 9),
+        ] {
+            assert_eq!(claims(width, height), Err(OpenError::TooLarge), "{width}");
+        }
+        // Within the limits, it is only a file without its pixels.
+        assert_eq!(claims(1000, 40_000), Err(OpenError::Damaged));
+    }
+
+    #[test]
+    fn a_strip_as_high_as_the_limit_opens() {
+        let folder = Folder::new("open-strip");
+        let path = folder.0.join("strip.png");
+        let strip = RgbaImage::from_fn(30, MAX_SIDE, |_, y| Rgba([(y / 200) as u8, 9, 9, 255]));
+        strip.save(&path).unwrap();
+        assert!(file(&path) == Ok(strip.clone()));
+        assert!(for_a_photo(&path).unwrap().0 == strip);
     }
 
     fn crc32(bytes: &[u8]) -> u32 {

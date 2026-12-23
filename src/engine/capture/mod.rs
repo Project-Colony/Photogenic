@@ -31,6 +31,8 @@ pub struct Screen {
     pub active: Option<usize>,
     /// A window has the whole screen, a game for one.
     pub is_taken: bool,
+    /// It is turned, on its side for one.
+    pub is_turned: bool,
 }
 
 /// A window that a screen shows.
@@ -137,6 +139,7 @@ pub fn take(with_pointer: bool) -> Result<Capture, CaptureError> {
                 windows,
                 active,
                 is_taken,
+                is_turned: shot.is_turned,
             }
         })
         .collect();
@@ -178,6 +181,24 @@ pub fn window_alone(window: &Window, with_pointer: bool) -> Result<RgbaImage, Ca
 #[cfg(target_os = "linux")]
 pub fn why_not() -> Option<CaptureError> {
     wayland::why_not()
+}
+
+/// The same part of a screen again and again.
+#[cfg(target_os = "linux")]
+pub use wayland::Live;
+
+#[cfg(not(target_os = "linux"))]
+pub struct Live;
+
+#[cfg(not(target_os = "linux"))]
+impl Live {
+    pub fn of(_screen: &str, _frame: Frame) -> Self {
+        Self
+    }
+
+    pub fn next(&mut self) -> Result<RgbaImage, CaptureError> {
+        Err(CaptureError::NotOnThisSystem)
+    }
 }
 
 #[cfg(not(target_os = "linux"))]

@@ -4,6 +4,7 @@
 pub mod area;
 pub mod arrow;
 pub mod badge;
+pub mod cuts;
 pub mod object;
 pub mod variants;
 
@@ -11,10 +12,12 @@ use super::geometry::Frame;
 use area::Kind;
 use arrow::{Arrow, Tie};
 use badge::{Badge, Count};
+use cuts::{Axis, Cuts};
 use iced::{Point, Vector};
 use image::RgbaImage;
 use object::{Ink, Object, ObjectId, Shape};
 use std::collections::BTreeMap;
+use std::ops::Range;
 use std::sync::Arc;
 
 pub struct Document {
@@ -22,6 +25,8 @@ pub struct Document {
     scale: f32,
     /// A shape gets a thin edge where its colour would be lost.
     has_edges: bool,
+    /// A torn line shows where a band was taken out.
+    has_tears: bool,
     state: State,
     /// The states before each step. Whole states and no limit: a list of
     /// objects is small, and dropping the oldest step could drop a mask.
@@ -32,8 +37,9 @@ pub struct Document {
     /// What the last step repeats, see [`Document::commit_run`].
     run: Option<Run>,
     next_id: ObjectId,
-    /// The last state that was copied or saved.
-    kept: State,
+    /// The last state that was copied or saved. `None` when the picture itself
+    /// has cost some work, and is nowhere yet.
+    kept: Option<State>,
 }
 
 /// Small changes of the same kind to the same objects are one step.
@@ -53,6 +59,19 @@ struct State {
     /// In drawing order: the last one is above the others.
     objects: Vec<Object>,
     crop: Option<Frame>,
+    /// The places of the objects and of the crop are the ones that are shown,
+    /// without these bands.
+    cuts: Cuts,
+    /// What the cuts have taken or made shorter, to give it back with a band.
+    aside: Vec<Aside>,
+}
+
+/// An object as it was before the cuts, in the pixels of the capture.
+#[derive(Debug, Clone, PartialEq)]
+struct Aside {
+    original: Object,
+    /// What can still be seen of it, in the same pixels.
+    left: Option<Object>,
 }
 
 impl Document {
@@ -63,13 +82,14 @@ impl Document {
             picture,
             scale,
             has_edges: true,
+            has_tears: true,
             state: State::default(),
             past: Vec::new(),
             future: Vec::new(),
             before: None,
             run: None,
             next_id: 1,
-            kept: State::default(),
+            kept: Some(State::default()),
         }
     }
 
@@ -87,7 +107,7 @@ impl Document {
         document.state.objects = objects;
         document.follow_badges();
         if is_kept {
-            document.kept = document.state.clone();
+            document.kept = Some(document.state.clone());
         }
         document
     }
@@ -96,19 +116,35 @@ impl Document {
     /// The rest can still be brought back with the crop tool.
     pub fn cropped_to(mut self, frame: Frame) -> Self {
         self.set_crop(Some(frame));
-        self.kept = self.state.clone();
+        self.kept = Some(self.state.clone());
         self
     }
 
-    /// The capture as it was taken, with what the masks hide. Only for the
-    /// renderer: everything else has to go through it.
+    /// Closing it asks first, even when nothing was drawn.
+    pub fn with_work(mut self) -> Self {
+        self.kept = None;
+        self
+    }
+
+    /// The capture as it was taken, with what the masks hide and what was cut
+    /// out. Only for the renderer: everything else has to go through it.
     pub(super) fn picture(&self) -> &Arc<RgbaImage> {
         &self.picture
     }
 
-    /// The whole picture, whatever the crop.
+    pub fn cuts(&self) -> &Cuts {
+        &self.state.cuts
+    }
+
+    /// The whole picture without its cuts, whatever the crop.
     pub fn frame(&self) -> Frame {
-        Frame::new(0, 0, self.picture.width(), self.picture.height())
+        let left = |axis, length| self.state.cuts.left(axis, length);
+        Frame::new(
+            0,
+            0,
+            left(Axis::Columns, self.picture.width()),
+            left(Axis::Rows, self.picture.height()),
+        )
     }
 
     pub fn scale(&self) -> f32 {
@@ -122,6 +158,15 @@ impl Document {
     /// Not a step: it is a preference, and applies to the whole picture.
     pub fn set_edges(&mut self, has_edges: bool) {
         self.has_edges = has_edges;
+    }
+
+    pub fn has_tears(&self) -> bool {
+        self.has_tears
+    }
+
+    /// Not a step either.
+    pub fn set_tears(&mut self, has_tears: bool) {
+        self.has_tears = has_tears;
     }
 
     pub fn crop(&self) -> Option<Frame> {
@@ -147,17 +192,32 @@ impl Document {
     fn numbers(&self, series: u32) -> Vec<(ObjectId, usize)> {
         let mut badges: Vec<_> = self
             .badges()
-            .filter(|(_, badge)| badge.series == series)
+            .map(|(id, badge)| (id, badge, true))
+            .chain(self.badges_cut_out().map(|(id, badge)| (id, badge, false)))
+            .filter(|(_, badge, _)| badge.series == series)
             .collect();
-        badges.sort_unstable_by_key(|(id, _)| *id);
-        let mut last = 0;
-        badges
-            .into_iter()
-            .map(|(id, badge)| {
-                last = badge.set.unwrap_or(last + 1);
-                (id, last)
-            })
-            .collect()
+        badges.sort_unstable_by_key(|(id, ..)| *id);
+        let mut next = 1;
+        let mut numbers = Vec::with_capacity(badges.len());
+        for (id, badge, is_shown) in badges {
+            // The one after a badge that was cut out takes the number that this
+            // one was given.
+            next = badge.set.unwrap_or(next);
+            if is_shown {
+                numbers.push((id, next));
+                next += 1;
+            }
+        }
+        numbers
+    }
+
+    fn badges_cut_out(&self) -> impl Iterator<Item = (ObjectId, Badge)> {
+        let gone = self.state.aside.iter();
+        let gone = gone.filter(|aside| aside.left.is_none());
+        gone.filter_map(|aside| match aside.original.shape {
+            Shape::Number(badge) => Some((aside.original.id, badge)),
+            _ => None,
+        })
     }
 
     fn badges(&self) -> impl Iterator<Item = (ObjectId, Badge)> {
@@ -204,6 +264,7 @@ impl Document {
     /// A series that has no badge yet.
     pub fn new_series(&self) -> u32 {
         self.badges()
+            .chain(self.badges_cut_out())
             .map(|(_, badge)| badge.series + 1)
             .max()
             .unwrap_or(0)
@@ -253,7 +314,7 @@ impl Document {
 
     /// Whether something was drawn or cropped since the last copy or save.
     pub fn has_unkept_work(&self) -> bool {
-        self.state != self.kept
+        self.kept.as_ref() != Some(&self.state)
     }
 
     /// The same picture as it is now, without its past: what a thread can
@@ -262,27 +323,39 @@ impl Document {
         Self {
             state: self.state.clone(),
             has_edges: self.has_edges,
+            has_tears: self.has_tears,
             next_id: self.next_id,
             kept: self.kept.clone(),
             ..Self::new(self.picture.clone(), self.scale)
         }
     }
 
+    /// The same picture, with its cuts and its crop, and these objects only.
+    pub(in crate::engine) fn with_only(&self, objects: Vec<Object>) -> Self {
+        let mut document = self.snapshot();
+        document.state.objects = objects;
+        document.state.aside.clear();
+        document.follow_badges();
+        document
+    }
+
     /// Whether a mask hides something that can still be seen in `other`, an
     /// earlier [`Self::snapshot`] of the same picture.
     pub fn hides_more_than(&self, other: &Self) -> bool {
+        // In the pixels of the capture: one of them can be cut.
         let masks = |document: &Self| -> Vec<Frame> {
             let whole = document.frame();
             let objects = document.objects().iter();
             let masks = objects.filter_map(|object| match &object.shape {
-                Shape::Mask(mask) => Some(mask.frame(whole)),
+                Shape::Mask(mask) => Some(document.cuts().frame_to_original(mask.frame(whole))),
                 _ => None,
             });
             masks.collect()
         };
         let covered = masks(other);
+        let visible = other.cuts().frame_to_original(other.visible());
         masks(self).into_iter().any(|mask| {
-            let seen = mask.intersection(other.visible());
+            let seen = mask.intersection(visible);
             !seen.is_empty() && !covered.iter().any(|mask| mask.holds(seen))
         })
     }
@@ -291,7 +364,7 @@ impl Document {
     /// worked. It can be the one of another picture, shown in the meantime.
     pub fn mark_kept(&mut self, finished: &Self) {
         if self.has_same_picture(finished) {
-            self.kept = finished.state.clone();
+            self.kept = Some(finished.state.clone());
         }
     }
 
@@ -333,6 +406,13 @@ impl Document {
         } else {
             self.commit();
             self.run = has_changed.then_some(run);
+        }
+    }
+
+    /// Goes back to where the step began, and stays in it.
+    pub(super) fn restart(&mut self) {
+        if let Some(before) = &self.before {
+            self.state.clone_from(before);
         }
     }
 
@@ -534,6 +614,98 @@ impl Document {
     /// Keeps only `crop`, or the whole picture again.
     pub(super) fn set_crop(&mut self, crop: Option<Frame>) {
         self.state.crop = crop.filter(|crop| *crop != self.frame());
+    }
+
+    /// Takes a band of what is visible out of the picture, from one side to the
+    /// other. At the end of what is visible, there is nothing to join: it is a
+    /// crop. Something always stays.
+    pub(super) fn cut_out(&mut self, axis: Axis, band: Range<u32>) {
+        let visible = self.visible();
+        let whole = axis.of(visible);
+        let band = band.start.max(whole.start)..band.end.min(whole.end);
+        if band.is_empty() || band == whole {
+            return;
+        }
+        if band.start == whole.start {
+            self.set_crop(Some(axis.cropped(visible, band.end..whole.end)));
+        } else if band.end == whole.end {
+            self.set_crop(Some(axis.cropped(visible, whole.start..band.start)));
+        } else {
+            self.set_cuts(self.state.cuts.with(axis, band));
+        }
+    }
+
+    /// Puts the band behind a join back, with what was drawn on it.
+    pub(super) fn put_back(&mut self, axis: Axis, join: usize) {
+        self.set_cuts(self.state.cuts.without(axis, join));
+    }
+
+    /// Everything goes back to the pixels of the capture, then to its place
+    /// without the new bands.
+    fn set_cuts(&mut self, cuts: Cuts) {
+        let scale = self.scale;
+        let old = std::mem::replace(&mut self.state.cuts, cuts);
+        let cuts = &self.state.cuts;
+        let objects = self.state.objects.iter();
+        let mut objects: Vec<_> = objects
+            .map(|object| old.to_original(object, scale))
+            .collect();
+        for aside in std::mem::take(&mut self.state.aside) {
+            aside.give_back(&mut objects);
+        }
+        self.state.objects = objects
+            .into_iter()
+            .filter_map(|original| {
+                let shown = cuts.to_shown(&original, scale);
+                let left = shown.as_ref().map(|shown| cuts.to_original(shown, scale));
+                if left.as_ref() != Some(&original) {
+                    self.state.aside.push(Aside { original, left });
+                }
+                shown
+            })
+            .collect();
+        let crop = self.state.crop;
+        let crop = crop.map(|crop| self.state.cuts.frame_to_shown(old.frame_to_original(crop)));
+        self.set_crop(crop);
+        self.follow_badges();
+    }
+}
+
+impl Aside {
+    /// Puts the object back as it was in `objects`, unless the user has changed
+    /// or deleted what was left of it. Its colour can be another one since.
+    fn give_back(self, objects: &mut Vec<Object>) {
+        let Some(left) = self.left else {
+            // Below the ones that came after it.
+            let after = objects
+                .iter()
+                .position(|object| object.id > self.original.id);
+            objects.insert(after.unwrap_or(objects.len()), self.original);
+            return;
+        };
+        let mut objects = objects.iter_mut();
+        let Some(now) = objects.find(|object| object.id == left.id) else {
+            return;
+        };
+        let is_untouched = match (&now.shape, &left.shape) {
+            (Shape::Mask(now), Shape::Mask(left)) => now.area == left.area,
+            (now, left) => now == left,
+        };
+        if !is_untouched {
+            return;
+        }
+        let ink = now.ink;
+        let cover = match &now.shape {
+            Shape::Mask(mask) => Some(mask.cover),
+            _ => None,
+        };
+        *now = Object {
+            ink,
+            ..self.original
+        };
+        if let (Shape::Mask(mask), Some(cover)) = (&mut now.shape, cover) {
+            mask.cover = cover;
+        }
     }
 }
 

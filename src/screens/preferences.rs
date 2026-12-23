@@ -292,6 +292,14 @@ fn captures<'a>(app: &App, look: &Look) -> Element<'a, Message> {
         edges,
         Message::Edges(!edges),
     );
+    let tears = app.prefs.tears;
+    let tears = switch(
+        look,
+        t("drawing_tears"),
+        t("drawing_tears_desc"),
+        tears,
+        Message::Tears(!tears),
+    );
 
     widgets::category_heading(
         &look.typo,
@@ -316,6 +324,7 @@ fn captures<'a>(app: &App, look: &Look) -> Element<'a, Message> {
     .push(space().height(10))
     .push(glass::bold(look, t("help_draw"), 13.0, look.heading))
     .push(edges)
+    .push(tears)
     .into()
 }
 

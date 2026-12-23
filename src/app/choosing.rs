@@ -14,6 +14,7 @@ use crate::engine::span::{Origin, Span, Taken, spans};
 use crate::i18n::t_with;
 use crate::layer::{Corners, Light, Marks, Sticker};
 use crate::screens::places::Places;
+use crate::scrolling::{Monitor, Plan};
 use crate::ui::Look;
 use iced::advanced::image::Handle;
 use iced::keyboard::Modifiers;
@@ -39,6 +40,8 @@ pub struct Choosing {
     loupe: Option<Loupe>,
     /// The size being typed.
     pub field: Option<Field>,
+    /// What is chosen will be captured while the user scrolls it.
+    pub scrolls: bool,
     /// The hand went on to a screen of another scale.
     is_stopped: bool,
     /// The button was released while a region was drawn, and it is not known
@@ -88,6 +91,7 @@ impl Choosing {
             under: 0,
             loupe: None,
             field: None,
+            scrolls: false,
             is_stopped: false,
             let_go: None,
         };
@@ -110,6 +114,38 @@ impl Choosing {
             screen.is_taken,
         );
         (self.under != self.shown).then_some(place)
+    }
+
+    /// What to follow while the user scrolls it, or the key of the sentence that
+    /// says why it cannot be.
+    pub fn plan(&self, taken: &Taken) -> Result<Plan, &'static str> {
+        /// Less than this, in pixels, has nothing to compare.
+        const SMALLEST: u32 = 60;
+        let part = taken.document.visible();
+        let part = part.placed_in(taken.origin.place.unwrap_or_default());
+        let mut parts = self.span().parts.iter();
+        let first = parts
+            .find(|screen| screen.frame.holds(part))
+            .ok_or("scroll_one_screen")?;
+        if part.width.min(part.height) < SMALLEST {
+            return Err("scroll_too_small");
+        }
+        if self.capture.screens[first.screen].is_turned {
+            return Err("scroll_turned");
+        }
+        let others = (0..self.screens()).filter(|screen| *screen != first.screen);
+        let monitors = [first.screen].into_iter().chain(others).map(|screen| {
+            let screen = &self.capture.screens[screen];
+            Monitor {
+                name: screen.name.clone(),
+                size: screen.place.size(),
+                scale: screen.scale,
+            }
+        });
+        Ok(Plan {
+            region: part.counted_in(first.frame),
+            monitors: monitors.collect(),
+        })
     }
 
     pub fn screens(&self) -> usize {

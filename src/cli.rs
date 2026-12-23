@@ -11,6 +11,7 @@ pub const REGION: &str = "region";
 pub const WINDOW: &str = "window";
 pub const SCREEN: &str = "screen";
 pub const AGAIN: &str = "again";
+pub const SCROLL: &str = "scroll";
 pub const COPY: &str = "--copy";
 const OUTPUT: &str = "--output";
 const STDOUT: &str = "--stdout";
@@ -67,6 +68,15 @@ pub enum What {
     Screen,
     /// The frame of the last capture.
     Again,
+    /// What the user scrolls in a region, which is chosen in the window.
+    Scroll,
+}
+
+impl What {
+    /// Whether the user chooses the region.
+    pub fn is_chosen(self) -> bool {
+        matches!(self, Self::Region | Self::Scroll)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -100,6 +110,7 @@ pub fn parse(args: impl Iterator<Item = OsString>) -> Cli {
             (WINDOW, What::Window),
             (SCREEN, What::Screen),
             (AGAIN, What::Again),
+            (SCROLL, What::Scroll),
         ]
         .into_iter()
         .find(|(name, _)| *name == word)
@@ -205,6 +216,10 @@ impl Request {
 
         let against = |a: &str, b: &str| Err(t_with("options_against", &[("a", a), ("b", b)]));
         let without = |a: &str, b: &str| Err(t_with("option_needs", &[("a", a), ("b", b)]));
+        // It would be there in every part of the strip.
+        if request.with_pointer && what == What::Scroll {
+            return against(SCROLL, CURSOR);
+        }
         if alone && what != What::Window {
             return without(ALONE, WINDOW);
         }
@@ -244,6 +259,7 @@ impl Request {
             What::WindowAlone { transparent: true } => push(&[WINDOW, ALONE, TRANSPARENT]),
             What::Screen => push(&[SCREEN]),
             What::Again => push(&[AGAIN]),
+            What::Scroll => push(&[SCROLL]),
         }
         if let Some(delay) = self.delay {
             push(&[DELAY, &delay.as_secs().to_string()]);
@@ -294,6 +310,7 @@ mod tests {
             ("window", What::Window),
             ("screen", What::Screen),
             ("again", What::Again),
+            ("scroll", What::Scroll),
         ] {
             assert_eq!(request(&[command]), Request::new(what));
         }

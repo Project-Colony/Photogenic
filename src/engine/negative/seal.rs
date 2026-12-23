@@ -24,7 +24,7 @@ pub struct Sealed {
 /// The same picture, with the masks and the crop in its pixels. The other
 /// objects stay as they are, but for these:
 ///
-/// - What the crop has left outside is not there any more.
+/// - What the crop has left outside is not there any more, nor what was cut out.
 /// - What a mask covers goes into the pixels too, or it would come back above the
 ///   mask. So does a text that the crop cuts: its words would tell the rest.
 /// - What touches one of those goes with it, or it could end up on the wrong side
@@ -54,15 +54,8 @@ fn lay(document: &Document) -> Sealed {
             .map(|(object, _)| object.clone())
             .collect()
     };
-    let mut ground = Document::with_objects(
-        document.picture().clone(),
-        document.scale(),
-        of(Fate::Laid),
-        true,
-    );
-    ground.set_edges(document.has_edges());
+    let mut ground = document.with_only(of(Fate::Laid));
     count_the_same(&mut ground, document);
-    let ground = ground.cropped_to(document.visible());
     let mut sealed = with_objects(document, flatten(&ground), of(Fate::Stays));
     count_the_same(&mut sealed, document);
     Sealed {

@@ -34,6 +34,7 @@ pub struct Shot {
     pub y: i32,
     pub width: u32,
     pub height: u32,
+    pub is_turned: bool,
 }
 
 impl Shot {
@@ -267,6 +268,7 @@ fn shoot(
         y: logical.position.y,
         width: logical.size.width,
         height: logical.size.height,
+        is_turned: output.transform != Transform::Normal,
     })
 }
 
@@ -289,6 +291,65 @@ fn upright(picture: DynamicImage, transform: Transform, is_portrait: bool) -> Dy
     let mut picture = picture;
     picture.apply_orientation(turn);
     picture
+}
+
+/// The same part of a screen, seen again each time it is asked for. The mouse
+/// pointer is not in it.
+pub struct Live {
+    ask: mpsc::Sender<()>,
+    pictures: mpsc::Receiver<Result<RgbaImage, Error>>,
+}
+
+impl Live {
+    pub fn of(screen: &str, frame: Frame) -> Self {
+        let (ask, asked) = mpsc::channel();
+        let (sender, pictures) = mpsc::channel();
+        let screen = screen.to_string();
+        // One connection for all of them. It is left behind if the desktop never
+        // answers.
+        thread::spawn(move || {
+            if let Err(error) = look_again(&screen, frame, &asked, &sender) {
+                let _ = sender.send(Err(error));
+            }
+        });
+        Self { ask, pictures }
+    }
+
+    pub fn next(&mut self) -> Result<RgbaImage, CaptureError> {
+        // Without a listener, the answer below says why.
+        let _ = self.ask.send(());
+        self.pictures
+            .recv_timeout(LIMIT)
+            .map_err(|_| CaptureError::TimedOut)?
+            .map_err(capture_error)
+    }
+}
+
+fn look_again(
+    screen: &str,
+    frame: Frame,
+    asked: &mpsc::Receiver<()>,
+    sender: &mpsc::Sender<Result<RgbaImage, Error>>,
+) -> Result<(), Error> {
+    let connection = WayshotConnection::new()?;
+    let mut outputs = connection.get_all_outputs().iter();
+    let output = outputs
+        .find(|output| output.name == screen)
+        .ok_or(Error::NoOutputs)?;
+    let source = SingleOutputInfo::new(output.wl_output.clone());
+    while asked.recv().is_ok() {
+        let picture = connection.screenshot_single_output(&source, false)?;
+        let part = picture.crop_imm(frame.x, frame.y, frame.width, frame.height);
+        let mut part = part.into_rgba8();
+        for pixel in part.as_chunks_mut::<4>().0 {
+            pixel[3] = 255;
+        }
+        if part.dimensions() != (frame.width, frame.height) || sender.send(Ok(part)).is_err() {
+            // The screen has another size now, or nobody looks any more.
+            break;
+        }
+    }
+    Ok(())
 }
 
 fn capture_error(error: Error) -> CaptureError {
@@ -314,6 +375,7 @@ mod tests {
             y,
             width: points,
             height: height * points / width,
+            is_turned: false,
         }
     }
 

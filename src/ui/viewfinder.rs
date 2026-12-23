@@ -36,6 +36,8 @@ pub enum Knob {
     Round(Point),
     /// In the middle of a side of the crop, with the direction of the side.
     Bar(Point, Vector),
+    /// Where a band was cut out, with the way that the two halves come apart.
+    Apart(Point, Vector),
 }
 
 /// The four corners of the design.
@@ -318,6 +320,21 @@ impl<Message> Viewfinder<'_, Message> {
                     frame.stroke(&line, stroke(HALO, 7.0));
                     frame.stroke(&line, stroke(Color::WHITE, 5.0));
                 }
+                Knob::Apart(at, way) => {
+                    frame.fill(&Path::circle(at, 13.0), HALO);
+                    frame.fill(&Path::circle(at, 12.0), Color::WHITE);
+                    let beside = Vector::new(way.y, way.x);
+                    let arrows = Path::new(|path| {
+                        for way in [way, way * -1.0] {
+                            path.move_to(at + way * 4.2 + beside * 3.6);
+                            path.line_to(at + way * 7.6);
+                            path.line_to(at + way * 4.2 - beside * 3.6);
+                        }
+                    });
+                    frame.stroke(&arrows, stroke(self.accent, 2.2));
+                    let line = Path::line(at - beside * 6.0, at + beside * 6.0);
+                    frame.stroke(&line, stroke(self.accent, 1.6));
+                }
             }
         }
         if let Some(corners) = self.corners.as_ref().filter(|corners| corners.is_drawn()) {
@@ -386,7 +403,7 @@ fn sharp<'a>(color: Color, width: f32) -> Stroke<'a> {
 }
 
 /// The four areas of `all` around `hole`.
-fn around(hole: Rectangle, all: Rectangle) -> impl Iterator<Item = Rectangle> {
+pub(super) fn around(hole: Rectangle, all: Rectangle) -> impl Iterator<Item = Rectangle> {
     let hole = hole.intersection(&all).unwrap_or_default();
     let (right, bottom) = (hole.x + hole.width, hole.y + hole.height);
     [

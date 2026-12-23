@@ -109,7 +109,7 @@ fn time_in(name: &str) -> Option<DateTime> {
 /// finished file, where nothing hidden is left, and kept nowhere.
 /// With the bytes of the file, for who has to know it again.
 pub fn thumbnail(photo: &Path, width: u32, height: u32) -> Result<(RgbaImage, Vec<u8>), OpenError> {
-    let (picture, bytes) = open::small_file(photo)?;
+    let (picture, bytes) = open::for_a_photo(photo)?;
     Ok((middle_of(&picture, width, height), bytes))
 }
 

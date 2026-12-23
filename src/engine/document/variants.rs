@@ -6,6 +6,17 @@ use super::badge::Count;
 use super::object::{Cover, Dress, Shape};
 use serde::{Deserialize, Serialize};
 
+/// What the crop tool does.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Trim {
+    /// Keeps a rectangle.
+    #[default]
+    Frame,
+    /// Takes a band out, and joins what is on both sides of it.
+    Band,
+}
+
 /// One of them, with the tool it belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Variant {
@@ -14,6 +25,7 @@ pub enum Variant {
     Text(Dress),
     Number(Count),
     Mask(Cover),
+    Crop(Trim),
 }
 
 impl Variant {
@@ -40,6 +52,7 @@ pub struct Variants {
     pub text: Dress,
     pub number: Count,
     pub mask: Cover,
+    pub crop: Trim,
 }
 
 impl Variants {
@@ -50,6 +63,7 @@ impl Variants {
             Variant::Text(dress) => self.text = dress,
             Variant::Number(count) => self.number = count,
             Variant::Mask(cover) => self.mask = cover,
+            Variant::Crop(trim) => self.crop = trim,
         }
     }
 }
