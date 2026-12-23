@@ -120,6 +120,16 @@ pub fn draw(frame: &mut Frame, look: &Look, icon: Icon, middle: Point, unit: f32
 
 fn drawn(frame: &mut Frame, look: &Look, variant: Variant, unit: f32, color: Color) {
     let pale = color.scale_alpha(0.47);
+    // Cut out of a full shape: the glass, or the disc of the tool in use.
+    let ground = if color == look.accent_ink {
+        look.accent
+    } else {
+        look.glass
+    };
+    let cut = Color {
+        a: color.a,
+        ..mix(ground, Color::BLACK, 0.1)
+    };
     let at = |x: f32, y: f32| Point::new(x * unit, y * unit);
     let block = |frame: &mut Frame, (x, y): (f32, f32), (width, height): (f32, f32), color| {
         let size = Size::new(width * unit, height * unit);
@@ -171,30 +181,28 @@ fn drawn(frame: &mut Frame, look: &Look, variant: Variant, unit: f32, color: Col
             box_of(frame, (-8.0, -6.0), (8.0, 6.0), LINE);
         }
         Variant::Area(Kind::Ellipse) => {
-            let ellipse = Path::new(|path| {
-                path.ellipse(iced::widget::canvas::path::arc::Elliptical {
-                    center: Point::ORIGIN,
-                    radii: Vector::new(9.0, 6.6) * unit,
-                    rotation: iced::Radians(0.0),
-                    start_angle: iced::Radians(0.0),
-                    end_angle: iced::Radians(std::f32::consts::TAU),
-                });
-            });
+            let ellipse = ellipse_of(Vector::new(9.0, 6.6), 0.0, unit);
             frame.stroke(&ellipse, line(color, LINE * unit));
         }
         Variant::Area(Kind::Highlight) => {
-            block(frame, (-10.0, -4.6), (20.0, 9.2), pale);
-            outline(frame, &[(-6.5, 0.0), (6.5, 0.0)], LINE, color);
+            // A line of text with its colour, between two others.
+            block(frame, (-10.0, -4.6), (20.0, 9.2), color);
+            outline(frame, &[(-6.5, 0.0), (6.5, 0.0)], LINE, cut);
             outline(frame, &[(-8.0, -8.6), (8.0, -8.6)], 1.5, pale);
             outline(frame, &[(-8.0, 8.6), (3.0, 8.6)], 1.5, pale);
         }
         Variant::Area(Kind::Spotlight) => {
-            // The dark around, then the light.
-            block(frame, (-10.0, -8.0), (20.0, 4.0), pale);
-            block(frame, (-10.0, 4.0), (20.0, 4.0), pale);
-            block(frame, (-10.0, -4.0), (4.0, 8.0), pale);
-            block(frame, (6.0, -4.0), (4.0, 8.0), pale);
-            block(frame, (-6.0, -4.0), (12.0, 8.0), color);
+            // A lamp, its beam, and what it lights.
+            let beam = Path::new(|path| {
+                path.move_to(at(-3.0, -8.5));
+                path.line_to(at(3.0, -8.5));
+                path.line_to(at(9.5, 5.5));
+                path.line_to(at(-9.5, 5.5));
+                path.close();
+            });
+            frame.fill(&beam, pale);
+            outline(frame, &[(-3.0, -8.5), (3.0, -8.5)], 3.4, color);
+            frame.fill(&ellipse_of(Vector::new(9.8, 3.8), 5.5, unit), color);
         }
         Variant::Area(Kind::CallOut) => {
             box_of(frame, (-10.0, 4.0), (-5.0, 8.0), 1.8);
@@ -210,18 +218,8 @@ fn drawn(frame: &mut Frame, look: &Look, variant: Variant, unit: f32, color: Col
             let size = Size::new(22.0 * unit, 18.0 * unit);
             let pill = Path::rounded_rectangle(at(-11.0, -9.0), size, (5.0 * unit).into());
             frame.fill(&pill, color);
-            // Cut out of the pill: the glass, or the disc of the tool in use.
-            let ground = if color == look.accent_ink {
-                look.accent
-            } else {
-                look.glass
-            };
-            let ink = Color {
-                a: color.a,
-                ..mix(ground, Color::BLACK, 0.1)
-            };
-            outline(frame, &[(-4.6, -4.4), (4.6, -4.4)], LINE, ink);
-            outline(frame, &[(0.0, -4.4), (0.0, 5.0)], LINE, ink);
+            outline(frame, &[(-4.6, -4.4), (4.6, -4.4)], LINE, cut);
+            outline(frame, &[(0.0, -4.4), (0.0, 5.0)], LINE, cut);
         }
         Variant::Number(count) => {
             let number = if count == Count::Fixed { 4 } else { 1 };
@@ -239,6 +237,19 @@ fn drawn(frame: &mut Frame, look: &Look, variant: Variant, unit: f32, color: Col
         }
         Variant::Mask(Cover::Block) => block(frame, (-10.0, -5.0), (20.0, 10.0), color),
     }
+}
+
+/// An ellipse `down` from the middle.
+fn ellipse_of(radii: Vector, down: f32, unit: f32) -> Path {
+    Path::new(|path| {
+        path.ellipse(iced::widget::canvas::path::arc::Elliptical {
+            center: Point::new(0.0, down * unit),
+            radii: radii * unit,
+            rotation: iced::Radians(0.0),
+            start_angle: iced::Radians(0.0),
+            end_angle: iced::Radians(std::f32::consts::TAU),
+        });
+    })
 }
 
 fn badge(frame: &mut Frame, look: &Look, count: Count, number: usize, unit: f32, color: Color) {

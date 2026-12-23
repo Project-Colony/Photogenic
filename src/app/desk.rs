@@ -217,6 +217,15 @@ impl Desk {
             .collect()
     }
 
+    /// Where the selected objects are in the window.
+    pub fn selected_areas(&self) -> Vec<Rectangle> {
+        let scale = self.editor.document().scale();
+        self.editor
+            .selection()
+            .map(|object| self.to_window(object.bounds(scale)))
+            .collect()
+    }
+
     /// The handles of the selected object.
     pub fn knobs(&self) -> Vec<Knob> {
         let is_text = matches!(

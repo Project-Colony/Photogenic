@@ -27,7 +27,7 @@ pub fn sheet<'a>(
 ) -> Element<'a, Message> {
     match (sheet, app.desk()) {
         (Sheet::Colours, Some(desk)) => bar::colours(desk.editor.ink(), look, places),
-        (Sheet::Variants, Some(desk)) => bar::variants(&desk.editor, look, places),
+        (Sheet::Variants, Some(desk)) => bar::variants(desk, look, places),
         (Sheet::Endings, Some(_)) => bar::endings(look, places),
         (Sheet::Question(after), _) => question(app, after, look, places),
         (Sheet::Help, _) => help(app, look, places),
@@ -125,6 +125,7 @@ pub fn keys_of_the_editor() -> [Keys; 5] {
                 (t("key_alt").to_string(), "help_alt"),
                 (t("key_double_click").to_string(), "help_double_click"),
                 (t("key_badge").to_string(), "help_badge"),
+                (t("key_click_badge").to_string(), "help_click_badge"),
                 (t("key_wheel_over").to_string(), "help_wheel"),
                 (t("key_thickness").to_string(), "help_thickness"),
                 (command("key_z"), "help_undo"),
@@ -261,25 +262,26 @@ fn help<'a>(app: &App, look: &Look, places: &Places) -> Element<'a, Message> {
         row![
             words(look, key, 12.0, look.glass_ink)
                 .font(look.typo.bold)
-                .width(look.px(136.0)),
+                .width(look.px(128.0)),
             words(look, t(does), 12.0, look.glass_muted).width(Length::Fill),
         ]
-        .spacing(look.px(10.0))
+        .spacing(look.px(8.0))
         .into()
     };
     let group = |keys: Keys| -> Element<'a, Message> {
         let title = bold(look, t(keys.title), 13.0, look.accent_on_glass);
         column![title]
             .extend(keys.lines.into_iter().map(line))
-            .spacing(look.px(6.0))
+            .spacing(look.px(5.0))
             .into()
     };
     let groups =
         |keys: Vec<Keys>| Column::with_children(keys.into_iter().map(group)).spacing(look.px(14.0));
     let is_wide = places.window.width > look.px(900.0);
-    let in_two = |left: Vec<Keys>, right: Vec<Keys>| {
-        let both = row![groups(left), groups(right)].spacing(look.px(32.0));
-        (both.into(), 900.0)
+    let in_columns = |columns: Vec<Vec<Keys>>| {
+        let width = 90.0 + 350.0 * columns.len() as f32;
+        let columns = columns.into_iter().map(|keys| groups(keys).into());
+        (row(columns).spacing(look.px(24.0)).into(), width)
     };
     let (lists, width): (Element<'a, Message>, f32) = match &app.stage {
         Stage::Home { .. } => {
@@ -291,14 +293,19 @@ fn help<'a>(app: &App, look: &Look, places: &Places) -> Element<'a, Message> {
                 keys_of_the_choice(choosing.knows_windows(), choosing.screens());
             let cross = keys_of_the_cross();
             if is_wide {
-                in_two(vec![choose, cross], vec![adjust, take])
+                in_columns(vec![vec![choose, cross], vec![adjust, take]])
             } else {
                 (groups(vec![choose, adjust, take, cross]).into(), 500.0)
             }
         }
         Stage::Editing(_) if is_wide => {
             let [draw, select, end, view, program] = keys_of_the_editor();
-            in_two(vec![draw, select], vec![end, view, program])
+            // The three of them are whole in the window of the design.
+            if places.window.width > look.px(1100.0) {
+                in_columns(vec![vec![draw], vec![select, program], vec![end, view]])
+            } else {
+                in_columns(vec![vec![draw, select], vec![end, view, program]])
+            }
         }
         Stage::Editing(_) => (groups(keys_of_the_editor().into()).into(), 460.0),
     };
@@ -393,19 +400,35 @@ pub fn how_to_end_a_text<'a>(desk: &Desk, look: &Look, places: &Places) -> Eleme
     };
     let words = words(look, t("text_ends"), 12.0, look.glass_ink);
     let label = panel(look, words).padding(Padding::from([look.px(6.0), look.px(12.0)]));
-    let height = look.sz(12.0) * 1.3 + look.px(12.0);
-    let below = typing.at.y + typing.height + look.px(10.0);
-    let end = places.window.height - places.above_bar(0.0);
-    let y = if below + height < end {
-        below
-    } else {
-        (typing.at.y - height - look.px(10.0)).max(4.0)
+    let letters = t("text_ends").chars().count() as f32 * look.sz(12.0) * 0.62;
+    let size = Size::new(letters + look.px(24.0), look.sz(12.0) * 1.3 + look.px(12.0));
+    let text = Rectangle::new(typing.at, Size::new(typing.width, typing.height));
+    pin(label)
+        .position(beside_a_text(text, size, places))
+        .into()
+}
+
+/// Under the text, or above it where the bar or the photos would hide a label
+/// of this size, or else beside the photos.
+fn beside_a_text(text: Rectangle, size: Size, places: &Places) -> Point {
+    const GAP: f32 = 10.0;
+    let photos = places.shows_pile.then(|| places.pile());
+    let hidden_by = |corner: Point| {
+        let label = Rectangle::new(corner, size);
+        photos.filter(|photos| label.intersects(photos))
     };
-    let x = typing
-        .at
-        .x
-        .clamp(4.0, (places.window.width - look.px(320.0)).max(4.0));
-    pin(label).position(Point::new(x, y)).into()
+    let end = places.window.height - places.above_bar(0.0);
+    let last = (places.window.width - size.width - 4.0).max(4.0);
+    let x = text.x.clamp(4.0, last);
+    let below = Point::new(x, text.y + text.height + GAP);
+    let above = Point::new(x, (text.y - size.height - GAP).max(4.0));
+    if below.y + size.height < end && hidden_by(below).is_none() {
+        return below;
+    }
+    match hidden_by(above) {
+        Some(photos) => Point::new((photos.x - size.width).max(4.0), above.y),
+        None => above,
+    }
 }
 
 /// A pill in the middle of the window, `bottom` points above its end.
@@ -693,4 +716,27 @@ pub fn row_of_a_notice(notice: &Notice, choosing: &Choosing, look: &Look, places
 
 fn notice_width(look: &Look, places: &Places) -> f32 {
     (places.window.width - look.px(130.0)).min(look.px(760.0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::tests::with_globals;
+    use crate::ui::look::DRAWN_FOR;
+
+    #[test]
+    fn the_words_beside_a_text_are_never_under_the_photos() {
+        with_globals(|| {
+            let places = Places::new(DRAWN_FOR, &Look::current(DRAWN_FOR));
+            let size = Size::new(270.0, 28.0);
+            for (x, y) in (0..11).flat_map(|x| (1..11).map(move |y| (x, y))) {
+                let corner = Point::new(100.0 * x as f32, 40.0 * y as f32);
+                let text = Rectangle::new(corner, Size::new(150.0, 40.0));
+                let label = Rectangle::new(beside_a_text(text, size, &places), size);
+                assert!(!label.intersects(&places.pile()), "{text:?} {label:?}");
+                assert!(!label.intersects(&places.bar), "{text:?} {label:?}");
+                assert!(!label.intersects(&text), "{text:?} {label:?}");
+            }
+        });
+    }
 }

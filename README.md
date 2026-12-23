@@ -100,7 +100,9 @@ In the editor:
 
 - The bar has seven tools: move, arrow, rectangle, text, number, mask and crop.
   Keys 1 to 7 choose them. A second press on a tool, or on its key, shows its
-  variants. The same key or the arrow keys then go from one to the next.
+  variants. The same key or the arrow keys then go from one to the next. The variant is
+  for what you draw next, and what you have just drawn keeps its own. To change an
+  object, select it first: with the move tool, or by a right click.
 
   | Tool | Variants |
   |---|---|
@@ -113,14 +115,20 @@ In the editor:
   ![The variants of the rectangle, with an enlarged detail and an arrow tied to a number](assets/screenshots/variants.png)
 
 - An arrow follows the curve of your hand. Shift turns it by steps of 15 degrees, three
-  handles change it afterwards, and a double click turns it around.
+  handles change it afterwards, and a double click turns it around. With the number
+  tool, this works on the arrow you have just pulled.
 - A drag from a number pulls an arrow that stays tied to it. When a number is removed,
   the next ones close the gap, except with the fixed variant. The wheel over a number
   changes it, and the ones after it follow. In a picture larger than the window, select
-  the number first, or the wheel moves the picture. Shift+click starts another series.
+  the number first, or the wheel moves the picture.
+- Shift+click starts another series of numbers. To go back to an earlier one, click one
+  of its numbers. Another way to count also starts a series: after 1 2 3, choosing
+  a b c gives an a, and choosing 1 2 3 again gives a 4. To count a series that is there
+  in another way, click one of its numbers first.
 - The marker goes straight along a line of text, and keeps black letters black and
-  white letters white. Everything outside of the spotlights is darker. An enlarged
-  detail is 2 to 6 times larger, by the wheel, and moves apart from its frame.
+  white letters white, also when the line goes from a light window to a dark one.
+  Everything outside of the spotlights is darker. An enlarged detail is 2 to 6 times
+  larger, by the wheel, and moves apart from its frame.
 - A text goes to a new line when you pull its side, or once it is as wide as the
   picture. A double click opens it again.
 - Every object can be moved, changed or deleted until the end. Shift+click or a frame
@@ -133,7 +141,8 @@ In the editor:
   tool, which crops too.
 - There are eight colours and three thicknesses: click the colour in use to see
   them. The wheel over the colours changes the thickness. A shape whose colour would be
-  lost on the picture gets a thin edge, which Preferences can turn off.
+  lost on the picture gets a thin edge, which Preferences can turn off. A colour or a
+  thickness also changes what is selected, which includes what you have just drawn.
 - The bar fades when a stroke comes near it, and goes to the top of the window when it
   would hide the lower edge of the crop. `H` held hides everything but the picture.
 - The round button, or Enter, copies the picture, saves it as a new PNG in

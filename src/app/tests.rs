@@ -1807,6 +1807,44 @@ fn the_key_of_a_tool_opens_its_variants_and_goes_through_them() {
     });
 }
 
+/// How much of a list is out of sight.
+struct Hidden(Arc<Mutex<Vec<f32>>>);
+
+impl iced::advanced::widget::Operation for Hidden {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation)) {
+        operate(self);
+    }
+
+    fn scrollable(
+        &mut self,
+        _id: Option<&iced::widget::Id>,
+        bounds: Rectangle,
+        content: Rectangle,
+        _translation: Vector,
+        _state: &mut dyn iced::advanced::widget::operation::Scrollable,
+    ) {
+        self.0.lock().unwrap().push(content.height - bounds.height);
+    }
+}
+
+#[test]
+fn the_keys_are_all_in_sight_in_the_window_of_the_design() {
+    with_globals(|| {
+        let folder = Folder::new("app-help");
+        for locale in [Locale::En, Locale::Fr] {
+            set_locale(locale);
+            let mut bench = editing(&folder);
+            bench.named(Named::F1);
+            let hidden = Arc::new(Mutex::new(Vec::new()));
+            bench.run(iced::advanced::widget::operate(Hidden(hidden.clone())).discard());
+            let hidden = hidden.lock().unwrap();
+            assert_eq!(hidden.len(), 1);
+            assert!(hidden[0] <= 0.5, "{locale:?}: {hidden:?}");
+        }
+        set_locale(Locale::En);
+    });
+}
+
 #[test]
 fn the_wheel_changes_a_number_and_leaves_a_long_page_alone() {
     with_globals(|| {

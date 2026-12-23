@@ -118,6 +118,41 @@ impl Places {
         self
     }
 
+    /// The corner of a panel of this size beside the bar, in the middle of
+    /// `tool`, which is a distance from the left. When it would cover one of the
+    /// `areas`, it goes along the bar, then to the other side of the window. It
+    /// goes by large steps, or its buttons would move under the pointer when a
+    /// press makes an object a little larger.
+    pub fn beside_bar(&self, size: Size, tool: f32, areas: &[Rectangle]) -> Point {
+        const EDGE: f32 = 8.0;
+        const STEP: f32 = 48.0;
+        let gap = 12.0 * self.unit;
+        let below = |bar: Rectangle| bar.y + bar.height + gap;
+        let last = (self.window.width - size.width - EDGE).max(EDGE);
+        let usual = (tool - size.width / 2.0).clamp(EDGE, last);
+        let rows = if self.bar_on_top {
+            [below(self.bar), self.window.height - gap - size.height]
+        } else {
+            let top = self.under_header + 10.0 * self.unit;
+            [self.bar.y - gap - size.height, top]
+        };
+        let is_free = |corner: &Point| {
+            let panel = Rectangle::new(*corner, size);
+            let hides_the_photos =
+                corner.x != usual && self.shows_pile && panel.intersects(&self.pile());
+            !hides_the_photos && !areas.iter().any(|area| panel.intersects(area))
+        };
+        let steps = (self.window.width / STEP) as u16;
+        let along = move |step: u16| {
+            let by = f32::from(step) * STEP;
+            [usual - by, usual + by].map(|x| x.clamp(EDGE, last))
+        };
+        let mut corners = rows
+            .into_iter()
+            .flat_map(|y| (0..=steps).flat_map(along).map(move |x| Point::new(x, y)));
+        corners.find(is_free).unwrap_or(Point::new(usual, rows[0]))
+    }
+
     /// The bottom of what can lie above the bar, from the end of the window.
     pub fn above_bar(&self, gap: f32) -> f32 {
         let top = if self.bar_on_top {
@@ -170,6 +205,36 @@ mod tests {
             assert_eq!(places.bar, bar);
             assert_eq!(places.pile_raised, 0.0);
             assert!(!places.folded && places.shows_size && places.shows_pile);
+        });
+    }
+
+    #[test]
+    fn a_panel_beside_the_bar_leaves_what_it_changes_in_sight() {
+        with_globals(|| {
+            let places = Places::new(DRAWN_FOR, &Look::current(DRAWN_FOR));
+            let size = Size::new(160.0, 58.0);
+            let at = |areas: &[Rectangle]| places.beside_bar(size, 486.0, areas);
+            let over_the_bar = 452.0 - 12.0 - 58.0;
+            assert_eq!(at(&[]), Point::new(406.0, over_the_bar));
+
+            let area =
+                |x, y, width, height| Rectangle::new(Point::new(x, y), Size::new(width, height));
+            let text = area(395.0, 376.0, 260.0, 48.0);
+            assert_eq!(at(&[text]), Point::new(406.0 - 4.0 * 48.0, over_the_bar));
+            // The same place while a letter or two are typed.
+            let longer = area(395.0, 376.0, 280.0, 48.0);
+            assert_eq!(at(&[longer]), at(&[text]));
+            // The right end is for the photos: next is the other side.
+            let wide = area(100.0, 376.0, 700.0, 48.0);
+            let moved = at(&[wide]);
+            assert!(moved.y < 150.0 && moved.x == 406.0, "{moved:?}");
+            // Everywhere: its usual place.
+            assert_eq!(at(&[area(0.0, 0.0, 1160.0, 560.0)]), at(&[]));
+
+            let on_top = places.with_bar_on_top();
+            let title = area(400.0, 130.0, 200.0, 60.0);
+            let moved = on_top.beside_bar(size, 486.0, &[title]);
+            assert!(!Rectangle::new(moved, size).intersects(&title));
         });
     }
 

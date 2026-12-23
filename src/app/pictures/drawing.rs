@@ -16,6 +16,7 @@ fn drawing_pictures() {
         variants(studio);
         selection(studio);
         the_bar(studio);
+        out_of_the_way(studio);
         help_and_preferences(studio);
         readme(studio);
     });
@@ -158,19 +159,11 @@ fn variants(studio: &Studio) {
                     "colour_white",
                 ][index],
             ));
-            if index == 0 {
-                bench.tool(Tool::Number);
-            }
-            for step in 0..3 {
-                bench.hold(if step == 0 {
-                    Modifiers::SHIFT
-                } else {
-                    Modifiers::empty()
-                });
-                bench.click(520.0 + 60.0 * step as f32, y);
-                bench.hold(Modifiers::empty());
-            }
+            bench.tool(Tool::Number);
             bench.update(Message::Variant(Variant::Number(count)));
+            for step in 0..3 {
+                bench.click(520.0 + 60.0 * step as f32, y);
+            }
             bench.named(Named::Escape);
         }
         let covers = [Cover::Squares, Cover::Block];
@@ -285,6 +278,99 @@ fn the_bar(studio: &Studio) {
     bench.tool(Tool::Rectangle);
     bench.tool(Tool::Rectangle);
     studio.save(bench, "79b-variants-in-a-narrow-window");
+}
+
+/// What opens beside the bar, and what is under the hand.
+fn out_of_the_way(studio: &Studio) {
+    let mut bench = studio.main();
+    bench.tool(Tool::Text);
+    bench.click(400.0, 400.0);
+    bench.write("Sous la capsule");
+    bench.tool(Tool::Text);
+    studio.save(bench, "83-capsule-beside-a-text");
+
+    let mut bench = studio.main();
+    bench.tool(Tool::Text);
+    bench.update(Message::Variant(Variant::Text(Dress::Pill)));
+    bench.click(940.0, 300.0);
+    bench.write("Tout au bord");
+    studio.save(bench, "83b-a-text-above-the-photos");
+
+    // An ellipse that was chosen, with another variant and colour for the next.
+    let mut bench = studio.main();
+    bench.update(colour("settings_accent_red"));
+    draw(
+        &mut bench,
+        Tool::Rectangle,
+        Variant::Area(Kind::Ellipse),
+        &[(300.0, 120.0), (350.0, 160.0), (450.0, 230.0)],
+    );
+    bench.update(Message::Variant(Variant::Area(Kind::Outline)));
+    bench.update(colour("settings_accent_green"));
+    bench.point_at(375.0, 120.0);
+    bench.button(mouse::Button::Right, true);
+    bench.named(Named::Escape);
+    bench.tool(Tool::Rectangle);
+    studio.save(bench, "84-capsule-of-a-chosen-ellipse");
+
+    // A frame, then the marker: two objects.
+    let mut bench = blank_page(studio, white_page(1160, 560));
+    bench.update(colour("settings_accent_red"));
+    bench.tool(Tool::Rectangle);
+    bench.drag(&[(300.0, 180.0), (400.0, 200.0), (560.0, 260.0)]);
+    bench.tool(Tool::Rectangle);
+    bench.click(438.0 + 24.0, 410.0);
+    bench.drag(&[(300.0, 320.0), (400.0, 322.0), (700.0, 320.0)]);
+    studio.save(bench, "85-frame-then-marker");
+
+    // A page beside a dark window: the marker, and a detail in the middle.
+    let (page, dark) = (white_page(1160, 560), dark_page(1160, 560));
+    let both = RgbaImage::from_fn(1160, 560, |x, y| {
+        *if x < 580 { &page } else { &dark }.get_pixel(x, y)
+    });
+    let mut bench = blank_page(studio, Arc::new(both));
+    let marker = Variant::Area(Kind::Highlight);
+    for (index, name) in [
+        "colour_white",
+        "settings_accent_green",
+        "settings_accent_red",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        bench.update(colour(name));
+        let y = 90.0 + 40.0 * index as f32;
+        let path = [(300.0, y), (500.0, y), (860.0 - 120.0 * index as f32, y)];
+        draw(&mut bench, Tool::Rectangle, marker, &path);
+    }
+    bench.update(Message::Colour(Colour::WHITE));
+    let all = [(100.0, 200.0), (300.0, 230.0), (660.0, 270.0)];
+    draw(&mut bench, Tool::Rectangle, marker, &all);
+    bench.update(colour("settings_accent_red"));
+    bench.tool(Tool::Rectangle);
+    bench.update(Message::Variant(Variant::Area(Kind::CallOut)));
+    bench.drag(&[(470.0, 310.0), (500.0, 330.0), (680.0, 440.0)]);
+    studio.save(bench, "86-marker-on-two-grounds");
+
+    // The largest letters.
+    let mut bench = studio.main();
+    bench.update(Message::Preference(Change::TextSize(
+        TextSize::ALL[TextSize::ALL.len() - 1],
+    )));
+    bench.tool(Tool::Rectangle);
+    bench.update(Message::Variant(Variant::Area(Kind::CallOut)));
+    bench.drag(&[(440.0, 260.0), (460.0, 280.0), (500.0, 300.0)]);
+    bench.tool(Tool::Rectangle);
+    studio.save(bench, "87-largest-capsule");
+    Prefs::default().apply();
+    set_locale_french();
+
+    let mut app = studio.app(Size::new(1920.0, 1080.0));
+    app.show(Document::new(landscape_on(1920, 1080), 1.0));
+    let mut bench = studio.bench(app);
+    bench.update(Message::Thickness(Thickness::Thick));
+    bench.point_at(960.0, 500.0);
+    studio.save(bench, "88-thick-line-on-a-large-screen");
 }
 
 /// The one of the README.

@@ -57,7 +57,7 @@ pub fn view<'a>(app: &App, desk: &Desk, look: &Look, places: &Places) -> Element
         }
         // Named after what it draws now.
         let name = match desk.editor.variant(each) {
-            Some(variant) if each != Tool::Number => name_of(variant),
+            Some(variant) if each != Tool::Number => name_of(variant, ink.colour),
             _ => name(each),
         };
         hint(look, button, t(name), &key, beside(places))
@@ -231,8 +231,8 @@ fn icon(tool: Tool, editor: &Editor) -> Icon {
     }
 }
 
-/// The key of the name of a variant.
-fn name_of(variant: Variant) -> &'static str {
+/// The key of the name of a variant, drawn with `colour`.
+fn name_of(variant: Variant, colour: Colour) -> &'static str {
     match variant {
         Variant::Arrow(Heads::End | Heads::Start) => "tool_arrow",
         Variant::Arrow(Heads::Both) => "arrow_both",
@@ -240,6 +240,7 @@ fn name_of(variant: Variant) -> &'static str {
         Variant::Area(Kind::Outline) => "tool_rectangle",
         Variant::Area(Kind::Full) => "area_full",
         Variant::Area(Kind::Ellipse) => "area_ellipse",
+        Variant::Area(Kind::Highlight) if colour == Colour::WHITE => "area_highlight_white",
         Variant::Area(Kind::Highlight) => "area_highlight",
         Variant::Area(Kind::Spotlight) => "area_spotlight",
         Variant::Area(Kind::CallOut) => "area_call_out",
@@ -306,13 +307,15 @@ fn tool_button<'a>(
 
 /// The variants of the tool in use, in a small bar beside its icon, then the
 /// number of the selected badge or the size of the selected copy.
-pub fn variants<'a>(editor: &Editor, look: &Look, places: &Places) -> Element<'a, Message> {
+pub fn variants<'a>(desk: &Desk, look: &Look, places: &Places) -> Element<'a, Message> {
     const SIDE: f32 = 10.0;
     const STEP: f32 = 30.0;
     const VALUE: f32 = 40.0;
     let unit = places.bar_unit;
+    let editor = &desk.editor;
     let tool = editor.tool();
-    let now = editor.variant(tool);
+    let now = editor.variant_in_use();
+    let colour = editor.ink().colour;
     let all = tool.variants();
     let buttons = all.iter().map(|variant| {
         let is_chosen = Some(*variant) == now;
@@ -337,7 +340,8 @@ pub fn variants<'a>(editor: &Editor, look: &Look, places: &Places) -> Element<'a
         .width(DISC * unit)
         .height(DISC * unit)
         .on_press(Message::Variant(*variant));
-        hint(look, button, t(name_of(*variant)), "", beside(places))
+        let name = t(name_of(*variant, colour));
+        hint(look, button, name, "", beside(places))
     });
     let mut width = all.len() as f32 * (DISC + GAP) - GAP + 2.0 * SIDE;
     let mut content = row(buttons).spacing(GAP * unit).align_y(Vertical::Center);
@@ -372,24 +376,14 @@ pub fn variants<'a>(editor: &Editor, look: &Look, places: &Places) -> Element<'a
         width += SIDE + 2.0 * STEP + VALUE + 4.0 * GAP;
     }
 
-    // In the middle of its tool, as far as the window allows.
     let size = Size::new(width, DISC + 2.0 * SIDE * 0.7) * unit;
     let rank = Tool::ALL.iter().position(|each| *each == tool);
     let tool = places.bar.x + centre_of(rank.unwrap_or(0) as f32) * unit;
-    let last = (places.window.width - size.width - 8.0).max(8.0);
-    let x = (tool - size.width / 2.0).clamp(8.0, last);
-    let gap = 12.0 * places.unit;
-    let y = if places.bar_on_top {
-        places.bar.y + places.bar.height + gap
-    } else {
-        places.bar.y - gap - size.height
-    };
+    let place = places.beside_bar(size, tool, &desk.selected_areas());
     let panel = glass::panel(look, content)
         .center_x(size.width)
         .center_y(size.height);
-    pin(iced::widget::opaque(panel))
-        .position(Point::new(x, y))
-        .into()
+    pin(iced::widget::opaque(panel)).position(place).into()
 }
 
 /// The middle of a tool in the bar, from its rank.
@@ -455,9 +449,8 @@ fn draw_dot(
         let grown = 1.0 + 0.14 * status.hover - if status.pressed { 0.1 } else { 0.0 };
         match chosen {
             Some(thickness) => {
-                let radius = [5.0, 9.6, 9.6][thickness as usize] * unit;
-                let ring = [11.0, 11.0, 12.5][thickness as usize] * unit;
-                let width = [2.0, 3.0, 5.0][thickness as usize] * unit;
+                let (radius, ring, width) = RINGS[thickness as usize];
+                let [radius, ring, width] = [radius, ring, width].map(|size| size * unit);
                 frame.fill(&Path::circle(middle, radius), fill);
                 frame.stroke(
                     &Path::circle(middle, ring),
@@ -468,7 +461,7 @@ fn draw_dot(
                 if colour_is(look.accent_on_glass, fill) {
                     // The ring would be lost against a dot of its own colour.
                     frame.stroke(
-                        &Path::circle(middle, 9.0 * unit),
+                        &Path::circle(middle, ring - width / 2.0 - 0.5 * unit),
                         Stroke::default()
                             .with_color(look.glass)
                             .with_width(1.5 * unit),
@@ -491,6 +484,10 @@ fn draw_dot(
         }
     }
 }
+
+/// The dot of the colour in use, the ring around it and the width of this ring,
+/// for each thickness.
+const RINGS: [(f32, f32, f32); 3] = [(5.0, 11.0, 2.0), (9.6, 11.0, 3.0), (8.0, 10.4, 5.0)];
 
 /// Whether two colours look the same.
 fn colour_is(a: Color, b: Color) -> bool {
@@ -604,6 +601,9 @@ const _: () = {
     let tools = START + 7.0 * DISC + 6.0 * GAP;
     let rest = 33.0 + 4.0 * DOT + 17.0 + DISC + 10.0;
     assert!(tools + rest == BAR.width);
+    // A ring is whole in the room of its colour, with a smooth edge.
+    let (_, ring, width) = RINGS[2];
+    assert!(ring + width / 2.0 < DOT / 2.0);
     // Folded, one disc stands for the four colours.
     assert!(4.0 * DOT - DISC == FOLDED);
 };
