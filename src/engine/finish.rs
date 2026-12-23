@@ -58,17 +58,23 @@ pub struct Finished {
 pub struct SaveError {
     pub path: PathBuf,
     pub kind: io::ErrorKind,
-    /// The name was the one of a script, and it is taken.
-    pub is_taken: bool,
+    /// A script or the user gave this name, and no other will do.
+    pub is_exact: bool,
 }
 
 impl SaveError {
     pub fn message(&self) -> String {
         let path = self.path.display().to_string();
-        if self.is_taken {
+        if self.is_exact && self.kind == io::ErrorKind::AlreadyExists {
             return t_with("output_taken", &[("path", &path)]);
         }
-        let reason = trouble::plain(self.kind);
+        let has_folder = self.path.parent().is_some_and(Path::is_dir);
+        let reason = match self.kind {
+            io::ErrorKind::NotFound if self.is_exact && !has_folder => t("cause_no_folder"),
+            // A folder that is there and refuses new files, as in /proc.
+            io::ErrorKind::NotFound if has_folder => t("cause_refused"),
+            kind => trouble::plain(kind),
+        };
         t_with("save_failed", &[("path", &path), ("reason", reason)])
     }
 }
@@ -97,6 +103,10 @@ impl Finished {
 
     pub fn is_copied(&self) -> bool {
         matches!(self.copied, Some(Ok(())))
+    }
+
+    pub fn is_piped(&self) -> bool {
+        matches!(self.piped, Some(Ok(())))
     }
 }
 
@@ -166,7 +176,7 @@ fn failed(wanted: &Wanted, kind: io::ErrorKind) -> Finished {
             Err(SaveError {
                 path: path.clone(),
                 kind,
-                is_taken: false,
+                is_exact: matches!(destination, Destination::Exactly(_)),
             })
         }),
         piped: wanted.pipe.then_some(Err(kind)),
@@ -200,7 +210,7 @@ fn save_to(
         SaveError {
             path,
             kind,
-            is_taken: is_exact && kind == io::ErrorKind::AlreadyExists,
+            is_exact,
         }
     })
 }
@@ -242,8 +252,13 @@ mod tests {
             assert!(expected.is_none_or(|expected| expected == file));
         }
         let taken = finish(&picture, saving(Destination::Exactly(named)));
-        assert!(taken.saved.as_ref().unwrap().as_ref().unwrap_err().is_taken);
-        assert!(taken.problems()[0].contains("my picture.png"));
+        let problem = &taken.problems()[0];
+        assert!(problem.contains("my picture.png") && problem.contains("already exists"));
+
+        // A folder is made for the captures, not for a name typed by hand.
+        let nowhere = folder.0.join("no such folder").join("a.png");
+        let failed = finish(&picture, saving(Destination::Exactly(nowhere)));
+        assert!(failed.problems()[0].contains("folder does not exist"));
     }
 
     #[test]

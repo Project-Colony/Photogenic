@@ -17,13 +17,14 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
          \x20 --delay SECONDS  Wait from 1 to 60 seconds first\n\
          \x20 --cursor         Show the mouse pointer in the picture\n\
          \x20 --alone          With window: without what covers it, as it is now\n\
-         \x20 --transparent    With --alone: keep what can be seen through\n\n\
-         Where it goes, without the editor:\n\
+         \x20 --transparent    With --alone: keep the transparency of the window\n\n\
+         Where it goes. With one of these, the editor does not open:\n\
          \x20 --copy           Copy it, and save it as Preferences say\n\
          \x20 --output FILE    Save it as this file, which must not exist yet\n\
          \x20 --stdout         Write the PNG to standard output\n\n\
          Other options:\n\
-         \x20 --json           Print what was done: file, size, screen, program\n\
+         \x20 --json           Print what was done: file, size, screen, program.\n\
+         \x20                  Alone, it still opens the editor\n\
          \x20 -h, --help       Print this help and exit\n\
          \x20 -V, --version    Print the version and exit\n\n\
          Exit status: 0 done, 1 failed, 2 wrong use, 3 cancelled.",
@@ -99,6 +100,10 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     (
         "cause_missing",
         "It is no longer there. Check that its disk is connected.",
+    ),
+    (
+        "cause_no_folder",
+        "This folder does not exist. Check its name, or make it first.",
     ),
     (
         "cause_not_a_folder",

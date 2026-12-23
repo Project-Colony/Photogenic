@@ -820,7 +820,7 @@ fn a_file_that_fails_brings_the_picture_back_and_says_what_worked() {
         let error = crate::engine::finish::SaveError {
             path: folder.0.clone(),
             kind: std::io::ErrorKind::StorageFull,
-            is_taken: false,
+            is_exact: false,
         };
         let finished = Finished {
             copied: Some(Ok(())),
@@ -1362,6 +1362,72 @@ fn a_script_gets_the_region_in_its_file_without_the_editor() {
         assert!(bench.app.notice.as_ref().unwrap().is_problem);
         assert_eq!(bench.app.outcome.take(), None);
         assert_eq!(kept(&bench), Frame::new(200, 100, 100, 50));
+        bench.named(Named::Escape);
+        assert!(bench.has_ended);
+        assert_eq!(bench.app.outcome.take(), Some(Ended::Failed));
+    });
+}
+
+/// `photogenic region --copy --output f.png && upload f.png`
+#[test]
+fn a_script_is_not_told_that_a_missing_file_is_there() {
+    with_globals(|| {
+        let folder = Folder::new("app-output-missing");
+        let file = folder.0.join("region.png");
+        let copied = || Finished {
+            copied: Some(Ok(())),
+            ..Finished::default()
+        };
+        let half = Finished {
+            saved: Some(Err(crate::engine::finish::SaveError {
+                path: file.clone(),
+                kind: std::io::ErrorKind::StorageFull,
+                is_exact: true,
+            })),
+            ..copied()
+        };
+        // As after the choice, without a copy for real.
+        let after = |finished: Finished| {
+            let mut bench = editing(&folder);
+            bench.app.request = Some(Request {
+                ending: Ending::Straight {
+                    copy: true,
+                    to: Place::File(file.clone()),
+                },
+                ..Request::new(What::Region)
+            });
+            bench.app.outcome.set(Ended::Failed);
+            tell(&mut bench, finished);
+            bench
+        };
+        fn tell(bench: &mut Bench, finished: Finished) {
+            let snapshot = bench.app.desk().unwrap().editor.document().snapshot();
+            bench.app.finishing = 1;
+            bench.update(Message::Finished(Arc::new(snapshot), Some(finished)));
+        }
+
+        let mut bench = after(half.clone());
+        assert!(bench.app.notice.as_ref().unwrap().is_problem);
+        // The editor ends as it always does, and the script still waits for
+        // its file.
+        let document = bench.app.desk().unwrap().editor.document();
+        let wanted = bench.app.wanted(Way::Done, document).unwrap();
+        assert!(matches!(wanted.save, Some(Destination::Folder { .. })));
+        let elsewhere = Finished {
+            saved: Some(Ok(folder.0.join("other.png"))),
+            ..copied()
+        };
+        tell(&mut bench, elsewhere);
+        assert_eq!(bench.app.outcome.take(), Some(Ended::Failed));
+
+        // "Save as" with this very name.
+        let mut bench = after(half);
+        bench.update(Message::Finish(Way::SaveAs(file.clone()), After::Stay));
+        let Some(Ended::Done(report)) = bench.app.outcome.take() else {
+            panic!("everything is there");
+        };
+        assert!(report.copied, "it was copied before");
+        assert_eq!(report.path.as_deref(), Some(&*file));
     });
 }
 

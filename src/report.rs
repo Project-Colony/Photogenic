@@ -1,10 +1,11 @@
 //! What a capture ends with, for the program that asked for it.
 
-use crate::cli::Request;
+use crate::cli::{Ending, Place, Request};
 use crate::engine::finish::Finished;
 use crate::engine::geometry::Frame;
 use crate::engine::span::Origin;
 use serde::Serialize;
+use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -25,11 +26,48 @@ pub struct Report {
     pub program: Option<String>,
 }
 
-impl Report {
-    pub fn new(finished: &Finished, visible: Frame, origin: &Origin) -> Self {
-        Self {
-            path: finished.file().map(PathBuf::from),
-            copied: finished.is_copied(),
+/// What was done with one picture: the editor can copy it and save it more
+/// than once.
+#[derive(Debug, Clone, Default)]
+pub struct Done {
+    is_copied: bool,
+    is_piped: bool,
+    files: Vec<PathBuf>,
+}
+
+impl Done {
+    pub fn add(&mut self, finished: &Finished) {
+        self.is_copied |= finished.is_copied();
+        self.is_piped |= finished.is_piped();
+        self.files.extend(finished.file().map(PathBuf::from));
+    }
+
+    /// Whether nothing is missing of what a command asked for. A script goes
+    /// on with a file as soon as the status is 0.
+    pub fn has_everything(&self, ending: &Ending, keep_files: bool) -> bool {
+        let Ending::Straight { copy, to } = ending else {
+            return true;
+        };
+        let is_there = match to {
+            Place::File(file) => self.files.contains(file),
+            Place::Pipe => self.is_piped,
+            Place::Folder => !keep_files || !self.files.is_empty(),
+        };
+        is_there && (self.is_copied || !copy)
+    }
+
+    /// For `ending`, which names the file to tell of when there are several.
+    pub fn report(&self, ending: Option<&Ending>, visible: Frame, origin: &Origin) -> Report {
+        let asked = match ending {
+            Some(Ending::Straight {
+                to: Place::File(file),
+                ..
+            }) => self.files.iter().find(|path| *path == file),
+            _ => None,
+        };
+        Report {
+            path: asked.or(self.files.last()).cloned(),
+            copied: self.is_copied,
             width: visible.width,
             height: visible.height,
             monitor: origin.screen_of(visible).map(|((name, _), _)| name.clone()),
@@ -56,23 +94,35 @@ impl Ended {
     pub fn answer(self, wants_json: bool) -> ExitCode {
         match self {
             Self::Done(report) => {
-                if wants_json {
-                    match serde_json::to_string(&report) {
-                        Ok(line) => println!("{line}"),
-                        Err(error) => {
-                            // A path that is not Unicode cannot be told.
-                            eprintln!("{error}");
-                            return ExitCode::from(FAILED);
-                        }
+                if !wants_json {
+                    return ExitCode::SUCCESS;
+                }
+                match serde_json::to_string(&report) {
+                    Ok(line) => print(&line),
+                    Err(error) => {
+                        // A path that is not Unicode cannot be told.
+                        eprintln!("{error}");
+                        ExitCode::from(FAILED)
                     }
                 }
-                ExitCode::SUCCESS
             }
             Self::Failed => ExitCode::from(FAILED),
             Self::WrongUse => ExitCode::from(WRONG_USE),
             Self::Cancelled => ExitCode::from(CANCELLED),
             Self::Later(request) => ExitCode::from(start_again(&request)),
         }
+    }
+}
+
+/// Writes `line` on standard output. A reader that has left did not want it,
+/// and what the program had to do is done.
+pub fn print(line: &str) -> ExitCode {
+    match writeln!(io::stdout(), "{line}") {
+        Err(error) if error.kind() != io::ErrorKind::BrokenPipe => {
+            eprintln!("{error}");
+            ExitCode::from(FAILED)
+        }
+        _ => ExitCode::SUCCESS,
     }
 }
 
@@ -125,10 +175,75 @@ mod tests {
             place: Some(Frame::new(0, 0, 100, 50)),
             program: Some("kitty".to_string()),
         };
-        let report = Report::new(&finished, Frame::new(5, 5, 30, 20), &origin);
+        let mut done = Done::default();
+        done.add(&finished);
+        let report = done.report(None, Frame::new(5, 5, 30, 20), &origin);
         assert_eq!(
             serde_json::to_string(&report).unwrap(),
             r#"{"path":"/tmp/a \"b\".png","copied":true,"width":30,"height":20,"monitor":"DP-1","program":"kitty"}"#
         );
+    }
+
+    #[test]
+    fn nothing_that_was_asked_for_can_be_missing() {
+        let done = |copied: bool, saved: Option<&str>, piped: bool| {
+            let mut done = Done::default();
+            done.add(&Finished {
+                copied: copied.then_some(Ok(())),
+                saved: saved.map(|path| Ok(path.into())),
+                piped: piped.then_some(Ok(())),
+            });
+            done
+        };
+        let straight = |copy, to| Ending::Straight { copy, to };
+        let file = || Place::File("/a.png".into());
+        for (done, ending, has_everything) in [
+            (
+                done(true, Some("/a.png"), false),
+                straight(true, file()),
+                true,
+            ),
+            (done(true, None, false), straight(true, file()), false),
+            (
+                done(true, Some("/b.png"), false),
+                straight(true, file()),
+                false,
+            ),
+            (
+                done(false, Some("/a.png"), false),
+                straight(true, file()),
+                false,
+            ),
+            (
+                done(true, Some("/b.png"), false),
+                straight(false, Place::Pipe),
+                false,
+            ),
+            (done(false, None, true), straight(false, Place::Pipe), true),
+            (
+                done(true, None, false),
+                straight(true, Place::Folder),
+                false,
+            ),
+            (done(true, None, false), Ending::Editor, true),
+        ] {
+            assert_eq!(
+                done.has_everything(&ending, true),
+                has_everything,
+                "{done:?} for {ending:?}"
+            );
+        }
+        // Preferences say that nothing is saved.
+        let copied = done(true, None, false);
+        assert!(copied.has_everything(&straight(true, Place::Folder), false));
+
+        // The file that was asked for is told, whatever was saved after it.
+        let mut two = done(false, Some("/a.png"), false);
+        two.files.push("/b.png".into());
+        let origin = Origin::default();
+        let asked = straight(false, file());
+        let path = |ending| two.report(ending, Frame::default(), &origin).path;
+        assert_eq!(path(Some(&asked)), Some("/a.png".into()));
+        assert_eq!(path(None), Some("/b.png".into()));
     }
 }

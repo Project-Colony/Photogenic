@@ -85,13 +85,15 @@ These options go after a capture command:
 | `--copy` | copies the picture and saves it as Preferences say, without the editor. A notification has a button to annotate it and one to open the folder |
 | `--output FILE` | writes this file, without the editor. An existing file is never replaced: the command fails |
 | `--stdout` | writes the PNG to standard output, without the editor |
-| `--json` | prints the file, the size, the monitor and the program that was captured. The title of a window is never read |
+| `--json` | prints the file, the size, the monitor and the program that was captured. The title of a window is never read. Alone, it still opens the editor |
 | `--delay SECONDS` | waits from 1 to 60 seconds. The corners of the viewfinder close over the desktop, which stays usable, and are gone before the capture |
 | `--cursor` | shows the mouse pointer in the picture |
 | `--transparent` | with `window --alone`, keeps what can be seen through |
 
-The status is 0 when something was copied, saved or written, 1 after a failure, 2 for
-a command that makes no sense and 3 when you cancel.
+The status is 0 when everything that the command asked for was done, 1 when a part of
+it failed, 2 for a command that makes no sense and 3 when you cancel. After a failure
+of `region --output FILE`, the editor opens so that the picture is not lost: the status
+stays 1 unless you save it as that file.
 
 In the editor:
 

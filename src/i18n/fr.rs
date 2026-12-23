@@ -19,13 +19,14 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
          \x20 --delay SECONDES  Attend d’abord de 1 à 60 secondes\n\
          \x20 --cursor          Montre le pointeur de la souris dans l’image\n\
          \x20 --alone           Avec window\u{a0}: sans ce qui la couvre, telle qu’elle est maintenant\n\
-         \x20 --transparent     Avec --alone\u{a0}: garde ce qui laisse voir au travers\n\n\
-         Où elle va, sans l’éditeur\u{a0}:\n\
+         \x20 --transparent     Avec --alone\u{a0}: garde la transparence de la fenêtre\n\n\
+         Où elle va. Avec une de ces options, l’éditeur ne s’ouvre pas\u{a0}:\n\
          \x20 --copy            La copie, et l’enregistre selon les Préférences\n\
          \x20 --output FICHIER  L’enregistre sous ce nom, qui ne doit pas encore exister\n\
          \x20 --stdout          Écrit le PNG sur la sortie standard\n\n\
          Autres options\u{a0}:\n\
-         \x20 --json            Affiche ce qui a été fait\u{a0}: fichier, taille, écran, programme\n\
+         \x20 --json            Affiche ce qui a été fait\u{a0}: fichier, taille, écran, programme.\n\
+         \x20                   Seule, elle ouvre quand même l’éditeur\n\
          \x20 -h, --help        Affiche cette aide et quitte\n\
          \x20 -V, --version     Affiche la version et quitte\n\n\
          Code de sortie\u{a0}: 0 terminé, 1 échec, 2 mauvais usage, 3 annulé.",
@@ -107,6 +108,10 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     (
         "cause_missing",
         "Il n’y a plus rien à cet endroit. Vérifiez que son disque est branché.",
+    ),
+    (
+        "cause_no_folder",
+        "Ce dossier n’existe pas. Vérifiez son nom, ou créez-le d’abord.",
     ),
     (
         "cause_not_a_folder",

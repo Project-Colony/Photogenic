@@ -27,7 +27,7 @@ use crate::engine::span::{Origin, Taken};
 use crate::i18n::{self, t, t_with};
 use crate::layer::Seen;
 use crate::preferences::{self, Captures, Language, Prefs};
-use crate::report::Outcome;
+use crate::report::{Done, Outcome};
 use crate::screens::places::Places;
 use crate::shortcuts::{self, Desktop};
 use crate::ui::look::Look;
@@ -125,6 +125,10 @@ pub struct App {
     lock: Option<CaptureLock>,
     /// The capture that this window was opened for.
     request: Option<Request>,
+    /// It could not end without the editor, which goes on with the picture.
+    has_failed: bool,
+    /// What was copied, saved or sent of this picture so far.
+    done: Done,
     /// Where the picture on the table comes from.
     origin: Origin,
     /// Where the frame of the last capture is kept. `None` in the tests.
@@ -420,6 +424,8 @@ impl App {
             saved_tool,
             lock: None,
             request: None,
+            has_failed: false,
+            done: Done::default(),
             origin: Origin::default(),
             last_frame: None,
             has_last_frame: false,
@@ -486,6 +492,7 @@ impl App {
         self.lock = None;
         self.origin = Origin::default();
         self.saved = None;
+        self.done = Done::default();
         (self.cross, self.sheet) = (None, None);
         self.motion.flight.jump(0.0);
     }

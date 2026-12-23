@@ -3,7 +3,7 @@
 
 use super::keys::Action;
 use super::{After, App, FIELD, Message, Sheet, Stage, Way, desk::Desk, dialogs};
-use crate::cli::{Ending, Request, USUAL_DELAY, What};
+use crate::cli::{Request, USUAL_DELAY, What};
 use crate::engine::background;
 use crate::engine::capture::{self, CaptureError};
 use crate::engine::clipboard::{self, Copy};
@@ -19,7 +19,7 @@ use crate::engine::view::Zoom;
 use crate::i18n::{t, t_with};
 use crate::layer::Seen;
 use crate::quick;
-use crate::report::{Ended, Report};
+use crate::report::Ended;
 use crate::screens::{self, places::Places};
 use crate::trouble;
 use crate::ui::viewfinder::Pointed;
@@ -285,6 +285,8 @@ impl App {
             self.veil = None;
         }
         if self.is_straight() {
+            // Until everything that was asked for is done.
+            self.outcome.set(Ended::Failed);
             return self.finish(Way::Done, After::Close);
         }
         moved
@@ -292,7 +294,7 @@ impl App {
 
     /// Whether the capture ends without the editor.
     fn is_straight(&self) -> bool {
-        self.request.as_ref().is_some_and(Request::is_straight)
+        !self.has_failed && self.request.as_ref().is_some_and(Request::is_straight)
     }
 
     fn act_on_desk(&mut self, action: Action) -> Task<Message> {
@@ -704,7 +706,8 @@ impl App {
     pub(super) fn wanted(&self, way: Way, document: &Document) -> Option<Wanted> {
         let captures = &self.prefs.captures;
         if way == Way::Done
-            && let Some(request) = self.request.as_ref().filter(|asked| asked.is_straight())
+            && self.is_straight()
+            && let Some(request) = &self.request
         {
             return quick::wanted(request, captures, &self.origin);
         }
@@ -748,14 +751,20 @@ impl App {
         let is_lost = matches!(finished.saved, Some(Err(_)));
         let file = finished.file().map(Path::to_path_buf);
         let is_new = file.is_some();
-        let is_piped = matches!(finished.piped, Some(Ok(())));
-        if copied || is_new || is_piped {
+        self.done.add(&finished);
+        if copied || is_new || finished.is_piped() {
             if let Some(desk) = self.desk_mut() {
                 desk.editor.mark_kept(document);
             }
             let visible = document.visible();
-            let report = Report::new(&finished, visible, &self.origin);
-            self.outcome.set(Ended::Done(report));
+            let ending = self.request.as_ref().map(|request| &request.ending);
+            if ending.is_none_or(|ending| {
+                self.done
+                    .has_everything(ending, self.prefs.captures.keep_files)
+            }) {
+                let report = self.done.report(ending, visible, &self.origin);
+                self.outcome.set(Ended::Done(report));
+            }
             if let Some(path) = &self.last_frame {
                 quick::remember(path, &self.origin, visible);
             }
@@ -768,10 +777,12 @@ impl App {
             // The picture comes back: nothing is lost.
             self.leaving = None;
             self.motion.flight.go(0.0, self.now);
-            // The editor is there now: it ends as it always does.
-            if let Some(request) = &mut self.request {
-                request.ending = Ending::Editor;
+            if self.is_straight() {
+                // Whoever started the program reads it there.
+                eprintln!("{}", problems.join("\n"));
             }
+            // The editor is there now: it ends as it always does.
+            self.has_failed = true;
             // What worked is said too, and where else the picture can go.
             let copied = copied.then(|| t("copied").to_string());
             let saved = shown.map(|path| t_with("saved_to", &[("path", &path)]));

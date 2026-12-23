@@ -341,6 +341,77 @@ fn a_script_gets_its_file_its_picture_or_its_report() {
     assert!(wrong.stdout.is_empty());
 }
 
+/// A reader that leaves early is not a failure of the capture, and no reason
+/// for the words of a crash.
+#[test]
+fn a_report_that_nobody_reads_changes_nothing() {
+    let folder = Folder::new("unread");
+    let desktop = FakeDesktop::start(
+        &folder.0,
+        vec![screen("DP-1", 0, picture(64, 64))],
+        Clipboard::Empty,
+    );
+    let file = folder.0.join("a.png");
+    let capture = ["screen", "--json", "--output", file.to_str().unwrap()];
+    for args in [&capture[..], &["--help"], &["--version"]] {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let mut command = command(&folder, &desktop.runtime, args);
+        let done = command.stdout(writer).output().unwrap();
+        assert_eq!(done.status.code(), Some(0), "{args:?}: {done:?}");
+        let said = String::from_utf8_lossy(&done.stderr);
+        assert!(!said.contains("panicked"), "{args:?}: {said}");
+    }
+    assert!(file.is_file());
+}
+
+/// Three quick captures are three files, even when the first one waits for a
+/// slow disk: here, for a program that does not read its picture.
+#[test]
+fn a_capture_that_is_being_written_does_not_refuse_the_next_one() {
+    let folder = Folder::new("quick");
+    // More than a pipe holds.
+    let noise = RgbaImage::from_fn(700, 500, |x, y| {
+        let mixed = (x * 7919 + y * 104_729).wrapping_mul(2_654_435_761);
+        let [red, green, blue, _] = mixed.to_be_bytes();
+        Rgba([red, green, blue, 255])
+    });
+    let desktop = FakeDesktop::start(&folder.0, vec![screen("DP-1", 0, noise)], Clipboard::Empty);
+    let mut slow = command(&folder, &desktop.runtime, &["screen", "--stdout"]);
+    let mut slow = slow.stdout(std::process::Stdio::piped()).spawn().unwrap();
+    let mut first = [0; 8];
+    slow.stdout
+        .as_mut()
+        .unwrap()
+        .read_exact(&mut first)
+        .unwrap();
+    assert!(slow.try_wait().unwrap().is_none(), "it still writes");
+
+    let next = photogenic(&folder, &desktop.runtime, &["screen", "--copy"]);
+    assert_eq!(next.status.code(), Some(0), "{next:?}");
+    assert_eq!(folder.saved().len(), 1);
+    drop(slow.stdout.take());
+    assert_eq!(slow.wait().unwrap().code(), Some(1));
+}
+
+/// Before anybody draws a region for nothing.
+#[test]
+fn a_file_in_a_folder_that_does_not_exist_is_refused_at_once() {
+    let folder = Folder::new("no-folder");
+    let desktop = FakeDesktop::start(
+        &folder.0,
+        vec![screen("DP-1", 0, picture(64, 64))],
+        Clipboard::Empty,
+    );
+    let file = folder.0.join("captrues/a.png");
+    let args = ["region", "--output", file.to_str().unwrap()];
+    let refused = photogenic(&folder, &desktop.runtime, &args);
+    assert_eq!(refused.status.code(), Some(1));
+    let reason = String::from_utf8(refused.stderr).unwrap();
+    assert!(reason.contains("folder does not exist"), "{reason}");
+    assert!(desktop.state.lock().unwrap().events.is_empty());
+}
+
 /// The corners of the countdown are over the desktop. They must have left it
 /// before the capture, or they would be in the picture.
 #[test]

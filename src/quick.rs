@@ -4,7 +4,7 @@
 use crate::cli::{COPY, Ending, Place, Request, SCREEN, What};
 use crate::engine::capture::{self, Capture, CaptureError};
 use crate::engine::document::Document;
-use crate::engine::finish::{Copied, Destination, Wanted, finish};
+use crate::engine::finish::{Copied, Destination, SaveError, Wanted, finish};
 use crate::engine::geometry::Frame;
 use crate::engine::last_frame::{self, LastFrame};
 use crate::engine::render::flatten;
@@ -12,10 +12,11 @@ use crate::engine::span::{Origin, Span, Taken, spans};
 use crate::i18n::{t, t_with};
 use crate::notification;
 use crate::preferences::Captures;
-use crate::report::{Ended, Report};
+use crate::report::{Done, Ended};
 use crate::shortcuts;
 use image::RgbaImage;
-use std::path::{Path, PathBuf};
+use std::io;
+use std::path::Path;
 use std::sync::Arc;
 
 /// What a capture gives before anybody chooses.
@@ -145,7 +146,9 @@ pub fn end(request: &Request, captures: &Captures, taken: &Taken) -> Ended {
     if let Some(path) = last_frame::file_path() {
         remember(&path, &taken.origin, visible);
     }
-    Ended::Done(Report::new(&finished, visible, &taken.origin))
+    let mut done = Done::default();
+    done.add(&finished);
+    Ended::Done(done.report(Some(&request.ending), visible, &taken.origin))
 }
 
 /// Gives the reason to whoever can read it: a key has no terminal.
@@ -167,14 +170,27 @@ pub fn remember(path: &Path, origin: &Origin, visible: Frame) {
     }
 }
 
-/// The file of `--output`, when there is one already. Said before anybody
-/// chooses a region for nothing.
-pub fn taken_output(request: &Request) -> Option<PathBuf> {
-    match &request.ending {
-        Ending::Straight {
-            to: Place::File(file),
-            ..
-        } if file.symlink_metadata().is_ok() => Some(file.clone()),
-        _ => None,
-    }
+/// Why the file of `--output` cannot be written, when that is known before
+/// anybody chooses a region for nothing.
+pub fn wrong_output(request: &Request) -> Option<String> {
+    let Ending::Straight {
+        to: Place::File(file),
+        ..
+    } = &request.ending
+    else {
+        return None;
+    };
+    let kind = if file.symlink_metadata().is_ok() {
+        io::ErrorKind::AlreadyExists
+    } else if file.parent().is_some_and(|folder| !folder.exists()) {
+        io::ErrorKind::NotFound
+    } else {
+        return None;
+    };
+    let error = SaveError {
+        path: file.clone(),
+        kind,
+        is_exact: true,
+    };
+    Some(error.message())
 }

@@ -102,14 +102,8 @@ fn main() -> ExitCode {
                 Err(_) => ExitCode::FAILURE,
             };
         }
-        Cli::Version => {
-            println!("{VERSION_LINE}");
-            return ExitCode::SUCCESS;
-        }
-        Cli::Help => {
-            println!("{VERSION_LINE}\n\n{}", usage());
-            return ExitCode::SUCCESS;
-        }
+        Cli::Version => return report::print(VERSION_LINE),
+        Cli::Help => return report::print(&format!("{VERSION_LINE}\n\n{}", usage())),
         Cli::Wrong(sentence) => {
             let bin = env!("CARGO_PKG_NAME");
             eprintln!("{sentence}\n{}", t_with("see_help", &[("bin", bin)]));
@@ -125,10 +119,8 @@ fn main() -> ExitCode {
 
 /// Freezes the screens, then ends the work or shows the window that does.
 fn capture(request: Request) -> Ended {
-    if let Some(file) = quick::taken_output(&request) {
-        let path = file.display().to_string();
-        eprintln!("{}", t_with("output_taken", &[("path", &path)]));
-        return Ended::Failed;
+    if let Some(problem) = quick::wrong_output(&request) {
+        return quick::fail(&request, &problem);
     }
     let Some(lock) = capture_lock::take() else {
         // The other one waits for a choice, or counts down: that one stops.
@@ -170,6 +162,8 @@ fn capture(request: Request) -> Ended {
     let last = last_frame::file_path().and_then(|path| LastFrame::load(&path));
     let start = match quick::pick(request.what, with_pointer, &capture, last.as_ref()) {
         Shot::Taken(taken) if request.is_straight() => {
+            // The pixels are here: a slow disk must not refuse the next one.
+            drop(lock);
             return quick::end(&request, &prefs.captures, &taken);
         }
         Shot::Taken(taken) => {
