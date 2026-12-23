@@ -2,7 +2,7 @@
 
 use super::{Editor, Pointer, REACH, Tool};
 use crate::engine::document::Run;
-use crate::engine::document::object::{Object, ObjectId};
+use crate::engine::document::object::{Object, ObjectId, Shape};
 use iced::{Rectangle, Vector};
 
 /// From an object to its copy, in points.
@@ -23,6 +23,17 @@ impl Editor {
             .filter_map(|id| self.document.object(*id))
     }
 
+    /// Selects what the user asked for.
+    pub(super) fn choose(&mut self, ids: Vec<ObjectId>) {
+        self.selection = ids;
+        self.is_chosen = true;
+    }
+
+    pub(super) fn is_selected_arrow(&self, id: Option<ObjectId>) -> bool {
+        self.selected()
+            .is_some_and(|object| Some(object.id) == id && matches!(object.shape, Shape::Arrow(_)))
+    }
+
     pub(super) fn drop_lost_selection(&mut self) {
         self.selection
             .retain(|id| self.document.object(*id).is_some());
@@ -35,8 +46,10 @@ impl Editor {
             return;
         }
         let below = self.document.object_at(pointer.at, REACH * pointer.pixel);
-        if let Some(below) = below.filter(|id| !self.selection.contains(id)) {
-            self.selection = vec![below];
+        match below {
+            Some(below) if !self.selection.contains(&below) => self.choose(vec![below]),
+            Some(_) => self.is_chosen = true,
+            None => {}
         }
     }
 
@@ -44,7 +57,7 @@ impl Editor {
     pub fn select_all(&mut self) {
         self.set_tool(Tool::Move);
         let all = self.document.objects().iter();
-        self.selection = all.map(|object| object.id).collect();
+        self.choose(all.map(|object| object.id).collect());
     }
 
     /// Everything that is whole in `area`, and what was selected before.
@@ -57,7 +70,7 @@ impl Editor {
             .filter(|object| object.bounds(scale).is_within(&area))
             .map(|object| object.id)
             .filter(|id| !kept.contains(id));
-        self.selection = kept.iter().copied().chain(inside).collect();
+        self.choose(kept.iter().copied().chain(inside).collect());
     }
 
     pub fn delete_selected(&mut self) {
@@ -91,9 +104,10 @@ impl Editor {
         }
         let by = BESIDE * self.document.scale();
         self.document.begin();
-        self.selection = self
+        let copies = self
             .document
             .duplicate(&self.selection, Vector::new(by, by));
+        self.choose(copies);
         self.document.commit();
     }
 

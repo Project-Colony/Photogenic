@@ -1765,10 +1765,19 @@ fn the_key_of_a_tool_opens_its_variants_and_goes_through_them() {
         assert!(!is_open(&bench));
         assert_eq!(bench.objects().len(), 1);
         assert_eq!(bench.app.prefs.variants.area, Kind::Full);
+        let kinds = |bench: &Bench| -> Vec<_> {
+            let objects = bench.objects().iter();
+            objects
+                .map(|object| match &object.shape {
+                    Shape::Area(area) => area.kind,
+                    other => panic!("{other:?}"),
+                })
+                .collect()
+        };
 
         // With the mouse: a press on the tool opens it, another one closes it,
-        // and what is chosen changes the selected object. The third tool is
-        // 438 points from the side.
+        // and what is chosen is for the next object. The third tool is 438
+        // points from the side.
         let on_the_tool = (438.0, 484.0);
         bench.click(on_the_tool.0, on_the_tool.1);
         assert!(is_open(&bench));
@@ -1779,10 +1788,17 @@ fn the_key_of_a_tool_opens_its_variants_and_goes_through_them() {
         // Six variants, 48 points apart, around the tool. The third one.
         bench.click(438.0 - 24.0, 410.0);
         assert!(!is_open(&bench));
-        let Shape::Area(area) = bench.objects()[0].shape else {
-            panic!("an area");
-        };
-        assert_eq!(area.kind, Kind::Ellipse);
+        assert_eq!(kinds(&bench), [Kind::Full]);
+        bench.drag(&[(500.0, 200.0), (580.0, 260.0), (660.0, 280.0)]);
+        assert_eq!(kinds(&bench), [Kind::Full, Kind::Ellipse]);
+        // An object that was chosen, by its line and a right click, changes.
+        bench.point_at(500.0, 240.0);
+        bench.button(mouse::Button::Right, true);
+        bench.button(mouse::Button::Right, false);
+        bench.named(Named::Escape);
+        bench.click(on_the_tool.0, on_the_tool.1);
+        bench.click(438.0 - 120.0, 410.0);
+        assert_eq!(kinds(&bench), [Kind::Full, Kind::Outline]);
 
         // The move tool has nothing more to offer.
         bench.tool(Tool::Move);

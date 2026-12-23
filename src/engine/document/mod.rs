@@ -174,9 +174,10 @@ impl Document {
             .map_or(1, |(_, number)| number + 1)
     }
 
-    /// The badge that was placed last, in any series.
-    pub fn last_badge(&self) -> Option<Badge> {
+    /// The badge that was placed last among the ones counted in this way.
+    pub fn last_badge(&self, count: Count) -> Option<Badge> {
         self.badges()
+            .filter(|(_, badge)| badge.count == count)
             .max_by_key(|(id, _)| *id)
             .map(|(_, badge)| badge)
     }
@@ -489,6 +490,9 @@ impl Document {
         self.state.crop = crop.filter(|crop| *crop != self.frame());
     }
 }
+
+#[cfg(test)]
+mod sessions;
 
 #[cfg(test)]
 mod tests {

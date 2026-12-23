@@ -3,7 +3,7 @@
 use super::area::Kind;
 use super::arrow::Heads;
 use super::badge::Count;
-use super::object::{Cover, Dress};
+use super::object::{Cover, Dress, Shape};
 use serde::{Deserialize, Serialize};
 
 /// One of them, with the tool it belongs to.
@@ -14,6 +14,21 @@ pub enum Variant {
     Text(Dress),
     Number(Count),
     Mask(Cover),
+}
+
+impl Variant {
+    /// The one that `shape` has. An arrow that was turned around has no variant
+    /// of its own.
+    pub fn of(shape: &Shape) -> Self {
+        match shape {
+            Shape::Arrow(arrow) if arrow.heads == Heads::Start => Self::Arrow(Heads::End),
+            Shape::Arrow(arrow) => Self::Arrow(arrow.heads),
+            Shape::Area(area) => Self::Area(area.kind),
+            Shape::Text(text) => Self::Text(text.dress),
+            Shape::Number(badge) => Self::Number(badge.count),
+            Shape::Mask(mask) => Self::Mask(mask.cover),
+        }
+    }
 }
 
 /// The ones in use, for the next objects.

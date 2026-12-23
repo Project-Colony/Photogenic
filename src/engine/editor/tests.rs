@@ -407,9 +407,13 @@ fn every_variant_is_drawn_and_undone() {
 }
 
 #[test]
-fn a_variant_changes_what_is_selected_and_what_comes() {
+fn a_variant_changes_what_the_user_chose_and_what_comes() {
     let mut editor = editor(Tool::Rectangle);
     stroke(&mut editor, (100.0, 100.0), (300.0, 200.0));
+    // A click on its line with the tool that moves, then its own tool again.
+    editor.set_tool(Tool::Move);
+    click(&mut editor, at(150.0, 100.0));
+    editor.set_tool(Tool::Rectangle);
     for variant in Tool::Rectangle.variants().iter().rev() {
         editor.set_variant(*variant);
         let kind = match shapes(&editor)[..] {
@@ -436,6 +440,111 @@ fn a_variant_changes_what_is_selected_and_what_comes() {
     editor.set_tool(Tool::Move);
     editor.step_variant(true);
     assert_eq!(editor.variant(Tool::Move), None);
+}
+
+/// Each variant is a tool of its own: choosing the next one must not undo the
+/// work of the last one.
+#[test]
+fn a_variant_chosen_after_a_drawing_is_for_the_next_one() {
+    let mut editor = editor(Tool::Rectangle);
+    let kinds = |editor: &Editor| -> Vec<_> {
+        let areas = shapes(editor).into_iter().filter_map(|shape| match shape {
+            Shape::Area(area) => Some(area.kind),
+            _ => None,
+        });
+        areas.collect()
+    };
+    stroke(&mut editor, (100.0, 100.0), (300.0, 200.0));
+    editor.set_variant(Variant::Area(Kind::Outline));
+    assert!(editor.selected().is_some(), "nothing changed");
+    // By the keys, through every variant on the way.
+    for _ in 0..3 {
+        editor.step_variant(true);
+    }
+    assert_eq!(
+        editor.variant_in_use(),
+        Some(Variant::Area(Kind::Highlight))
+    );
+    stroke(&mut editor, (100.0, 300.0), (300.0, 300.0));
+    assert_eq!(kinds(&editor), [Kind::Outline, Kind::Highlight]);
+    editor.undo();
+    editor.undo();
+    assert!(!editor.document().can_undo(), "one step for each drawing");
+    editor.redo();
+    editor.redo();
+
+    // The tool that moves and back is not a choice either, nor is the colour of
+    // another tool for it.
+    editor.set_variant(Variant::Area(Kind::Outline));
+    stroke(&mut editor, (100.0, 400.0), (300.0, 500.0));
+    editor.set_tool(Tool::Move);
+    assert!(editor.selected().is_some(), "it can be moved at once");
+    editor.set_tool(Tool::Arrow);
+    editor.set_colour(Colour::GREEN);
+    editor.set_tool(Tool::Rectangle);
+    editor.set_variant(Variant::Area(Kind::Spotlight));
+    assert_eq!(kinds(&editor)[2], Kind::Outline);
+    let green = |object: &Object| object.ink.colour == Colour::GREEN;
+    assert!(!editor.document().objects().iter().any(green));
+
+    // A right click on it is one.
+    editor.set_variant(Variant::Area(Kind::Outline));
+    stroke(&mut editor, (500.0, 400.0), (700.0, 500.0));
+    editor.select_at(at(600.0, 400.0));
+    editor.set_variant(Variant::Area(Kind::Ellipse));
+    assert_eq!(kinds(&editor)[3], Kind::Ellipse);
+
+    // A text keeps changing while it is typed, and not after.
+    editor.set_tool(Tool::Text);
+    click(&mut editor, at(500.0, 100.0));
+    editor.type_text("ici");
+    editor.set_variant(Variant::Text(Dress::Pill));
+    editor.finish_text();
+    editor.set_variant(Variant::Text(Dress::Plain));
+    let dress = |editor: &Editor| match shapes(editor).last() {
+        Some(Shape::Text(text)) => text.dress,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(dress(&editor), Dress::Pill);
+}
+
+/// The bar shows the selected object, and the arrow keys start from it.
+#[test]
+fn the_variant_and_the_ink_in_use_are_the_ones_of_what_is_selected() {
+    let red = Colour([224, 85, 85]);
+    let mut editor = editor(Tool::Rectangle);
+    editor.set_variant(Variant::Area(Kind::Ellipse));
+    editor.set_colour(red);
+    stroke(&mut editor, (100.0, 100.0), (300.0, 200.0));
+    editor.escape();
+    editor.set_variant(Variant::Area(Kind::Outline));
+    editor.set_colour(Colour::GREEN);
+    editor.select_at(at(200.0, 100.0));
+    assert_eq!(editor.variant_in_use(), Some(Variant::Area(Kind::Ellipse)));
+    assert_eq!(editor.ink().colour, red);
+    let next = editor.variant(Tool::Rectangle);
+    assert_eq!(next, Some(Variant::Area(Kind::Outline)));
+    editor.step_variant(true);
+    assert_eq!(
+        editor.variant_in_use(),
+        Some(Variant::Area(Kind::Highlight))
+    );
+    // Another tool only shows its own variants.
+    editor.set_tool(Tool::Arrow);
+    assert_eq!(editor.variant_in_use(), Some(Variant::Arrow(Heads::End)));
+
+    // A spotlight has no colour: the one that comes shows.
+    editor.set_tool(Tool::Rectangle);
+    editor.escape();
+    editor.set_colour(Colour::GREEN);
+    editor.set_variant(Variant::Area(Kind::Spotlight));
+    stroke(&mut editor, (400.0, 100.0), (500.0, 200.0));
+    assert_eq!(editor.ink().colour, Colour::GREEN);
+    // An arrow that was turned around is still one with one head.
+    editor.set_tool(Tool::Arrow);
+    stroke(&mut editor, (100.0, 400.0), (300.0, 400.0));
+    editor.double_click(at(150.0, 400.0));
+    assert_eq!(editor.variant_in_use(), Some(Variant::Arrow(Heads::End)));
 }
 
 #[test]
@@ -489,7 +598,20 @@ fn a_drag_from_a_badge_pulls_an_arrow_that_stays_attached() {
     click(&mut editor, at(500.0, 100.0));
     assert_eq!(numbers(&editor), ["1", "2"]);
 
-    // From a badge that is there: no other badge.
+    // From a badge that is there, just beside the start of its first arrow: no
+    // other badge, and this arrow stays as it is.
+    click(&mut editor, at(200.0, 100.0));
+    editor.undo();
+    editor.set_tool(Tool::Move);
+    click(&mut editor, at(200.0, 100.0));
+    editor.set_tool(Tool::Number);
+    let first = arrow(&editor);
+    assert!(first.shown().from.distance(Point::new(118.0, 100.0)) < HANDLE_REACH);
+    stroke(&mut editor, (118.0, 100.0), (118.0, 300.0));
+    assert_eq!(arrow(&editor), first);
+    assert_eq!(shapes(&editor).len(), 4);
+    // An arrow that ends on another badge leaves it free too.
+    editor.undo();
     stroke(&mut editor, (100.0, 100.0), (100.0, 300.0));
     assert_eq!(numbers(&editor), ["1", "2"]);
     assert_eq!(shapes(&editor).len(), 4);
@@ -523,32 +645,84 @@ fn a_drag_from_a_badge_pulls_an_arrow_that_stays_attached() {
 }
 
 #[test]
+fn a_double_click_turns_the_arrow_that_was_just_pulled() {
+    let mut editor = editor(Tool::Number);
+    stroke(&mut editor, (100.0, 100.0), (400.0, 100.0));
+    let on_the_line = at(200.0, 100.0);
+    click(&mut editor, on_the_line);
+    editor.press(on_the_line);
+    editor.double_click(on_the_line);
+    editor.release();
+    assert_eq!(numbers(&editor), ["1"], "no badge on it");
+    assert!(matches!(
+        shapes(&editor)[..],
+        [_, Shape::Arrow(arrow)] if arrow.heads == Heads::Start && arrow.tie.is_some()
+    ));
+    // Once it is let go, a click there is a number like anywhere else.
+    editor.escape();
+    click(&mut editor, on_the_line);
+    assert_eq!(numbers(&editor), ["1", "2"]);
+}
+
+#[test]
+fn another_way_to_count_starts_a_list_and_leaves_the_one_that_is_there() {
+    let mut editor = editor(Tool::Number);
+    for x in [100.0, 200.0, 300.0] {
+        click(&mut editor, at(x, 100.0));
+    }
+    editor.set_variant(Variant::Number(Count::Small));
+    assert_eq!(numbers(&editor), ["1", "2", "3"]);
+    assert_eq!(editor.next_number(), (Count::Small, 1));
+    click(&mut editor, at(100.0, 200.0));
+    click(&mut editor, at(200.0, 200.0));
+    assert_eq!(numbers(&editor), ["1", "2", "3", "a", "b"]);
+
+    // Back to digits: the list with digits goes on.
+    editor.set_variant(Variant::Number(Count::Digits));
+    assert_eq!(editor.next_number(), (Count::Digits, 4));
+    click(&mut editor, at(400.0, 100.0));
+    assert_eq!(numbers(&editor), ["1", "2", "3", "a", "b", "4"]);
+
+    // A list that was chosen by one of its badges changes as a whole.
+    click(&mut editor, at(100.0, 200.0));
+    assert_eq!(editor.variant_in_use(), Some(Variant::Number(Count::Small)));
+    editor.set_variant(Variant::Number(Count::Capital));
+    assert_eq!(numbers(&editor), ["1", "2", "3", "A", "B", "4"]);
+    click(&mut editor, at(300.0, 200.0));
+    click(&mut editor, at(400.0, 200.0));
+    assert_eq!(numbers(&editor)[6..], ["C", "D"]);
+}
+
+#[test]
 fn shift_starts_another_series_and_a_selected_badge_goes_on_with_its_own() {
     let mut editor = editor(Tool::Number);
     click(&mut editor, at(100.0, 100.0));
     click(&mut editor, at(200.0, 100.0));
     click(&mut editor, shift(100.0, 300.0));
-    editor.set_variant(Variant::Number(Count::Capital));
     click(&mut editor, at(200.0, 300.0));
-    assert_eq!(numbers(&editor), ["1", "2", "A", "B"]);
-    assert_eq!(editor.next_number(), (Count::Capital, 3));
+    assert_eq!(numbers(&editor), ["1", "2", "1", "2"]);
 
     // A press on a badge of the first series goes back to it.
     click(&mut editor, at(200.0, 100.0));
     assert_eq!(editor.next_number(), (Count::Digits, 3));
     click(&mut editor, at(300.0, 100.0));
-    assert_eq!(numbers(&editor), ["1", "2", "A", "B", "3"]);
+    assert_eq!(numbers(&editor), ["1", "2", "1", "2", "3"]);
+    click(&mut editor, at(300.0, 300.0));
+    assert_eq!(numbers(&editor)[5], "4", "and stays with it");
 
-    // Without a selection, the last series is the one that changes.
-    editor.escape();
+    click(&mut editor, at(100.0, 100.0));
     editor.set_variant(Variant::Number(Count::Fixed));
-    assert_eq!(editor.next_number(), (Count::Fixed, 4));
+    assert_eq!(editor.next_number(), (Count::Fixed, 5));
     editor.set_tool(Tool::Move);
     click(&mut editor, at(100.0, 100.0));
     editor.delete_selected();
-    assert_eq!(numbers(&editor), ["2", "A", "B", "3"], "each keeps its own");
+    assert_eq!(
+        numbers(&editor),
+        ["2", "1", "2", "3", "4"],
+        "each keeps its own"
+    );
     editor.undo();
-    assert_eq!(numbers(&editor), ["1", "2", "A", "B", "3"]);
+    assert_eq!(numbers(&editor), ["1", "2", "1", "2", "3", "4"]);
 }
 
 #[test]

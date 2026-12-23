@@ -143,6 +143,9 @@ pub struct Editor {
     variants: Variants,
     /// In the order they were chosen.
     selection: Vec<ObjectId>,
+    /// Whether the user chose what is selected. An object that was just drawn is
+    /// selected too, but the variant that is chosen next is not for it.
+    is_chosen: bool,
     typing: Option<ObjectId>,
     gesture: Option<Gesture>,
     /// The tool and the crop from before the crop tool.
@@ -158,6 +161,7 @@ impl Editor {
             ink,
             variants,
             selection: Vec::new(),
+            is_chosen: false,
             typing: None,
             gesture: None,
         }
@@ -180,8 +184,18 @@ impl Editor {
         self.tool
     }
 
+    /// The colour and the thickness to show: the ones of the only selected
+    /// object, or of the next one.
     pub fn ink(&self) -> Ink {
-        self.ink
+        let object = self.selected();
+        Ink {
+            colour: object
+                .filter(|object| object.has_colour())
+                .map_or(self.ink.colour, |object| object.ink.colour),
+            thickness: object
+                .filter(|object| object.has_thickness())
+                .map_or(self.ink.thickness, |object| object.ink.thickness),
+        }
     }
 
     pub fn variants(&self) -> Variants {
@@ -198,6 +212,15 @@ impl Editor {
             Tool::Number => Variant::Number(self.next_number().0),
             Tool::Mask => Variant::Mask(self.variants.mask),
         })
+    }
+
+    /// The variant to show for the tool in use: the one of the only selected
+    /// object that it could have drawn, or of the next one.
+    pub fn variant_in_use(&self) -> Option<Variant> {
+        let selected = self.selected().map(|object| Variant::of(&object.shape));
+        selected
+            .filter(|variant| self.tool.variants().contains(variant))
+            .or_else(|| self.variant(self.tool))
     }
 
     /// The text being typed. The window lays its field over it.
@@ -221,6 +244,9 @@ impl Editor {
             if self.tool != Tool::Crop {
                 self.before_crop = (self.tool, self.document.crop());
             }
+        } else if tool != self.tool && tool != Tool::Move && !self.is_chosen {
+            // The colour that comes is for what this tool will draw.
+            self.selection.clear();
         }
         self.tool = tool;
     }
@@ -261,8 +287,14 @@ impl Editor {
         });
     }
 
-    /// For the next objects, and for the selected ones of the same tool.
+    /// For the next objects, and for the selected ones of the same tool. The
+    /// variants of a tool draw very different things: an object that nobody chose
+    /// keeps its own, and is let go.
     pub fn set_variant(&mut self, variant: Variant) {
+        self.release();
+        if !self.is_chosen && self.typing.is_none() && self.variant_in_use() != Some(variant) {
+            self.selection.clear();
+        }
         self.variants.set(variant);
         let (visible, gap) = (self.document.visible(), self.gap());
         self.change_all(|object| match (&mut object.shape, variant) {
@@ -281,11 +313,7 @@ impl Editor {
         });
         if let Variant::Number(count) = variant {
             // A list with two ways to count would not be one.
-            let chosen = self
-                .selection
-                .iter()
-                .filter_map(|id| self.document.badge(*id));
-            let chosen = chosen.chain(self.badge_in_use());
+            let chosen = self.selection().filter_map(|object| self.badge_of(object));
             let series: Vec<_> = chosen.map(|badge| badge.series).collect();
             self.as_a_step(|document| {
                 for series in series {
@@ -298,7 +326,7 @@ impl Editor {
     /// The next variant of the tool in use, or the one before.
     pub fn step_variant(&mut self, forward: bool) {
         let all = self.tool.variants();
-        let now = self.variant(self.tool);
+        let now = self.variant_in_use();
         let place = all.iter().position(|variant| Some(*variant) == now);
         let Some(count) = (!all.is_empty()).then_some(all.len()) else {
             return;
@@ -452,13 +480,15 @@ impl Editor {
     }
 
     /// With a tool that draws by a drag, a double click changes what is there:
-    /// it opens a text again and turns an arrow around.
+    /// it opens a text again and turns an arrow around. A click with the number
+    /// tool places a badge, except on the arrow that was just pulled.
     pub fn double_click(&mut self, pointer: Pointer) {
-        let can_change = matches!(
-            self.tool,
-            Tool::Move | Tool::Arrow | Tool::Rectangle | Tool::Mask
-        );
         let below = self.document.object_at(pointer.at, REACH * pointer.pixel);
+        let can_change = match self.tool {
+            Tool::Move | Tool::Arrow | Tool::Rectangle | Tool::Mask => true,
+            Tool::Number => self.is_selected_arrow(below),
+            Tool::Text | Tool::Crop => false,
+        };
         let Some(object) = below
             .filter(|_| can_change)
             .and_then(|id| self.document.object(id))
@@ -481,7 +511,7 @@ impl Editor {
                     }
                 });
                 self.document.commit();
-                self.selection = vec![id];
+                self.choose(vec![id]);
             }
             _ => {}
         }
@@ -507,6 +537,7 @@ impl Editor {
             self.document.add(Shape::Text(text), self.ink)
         });
         self.selection = vec![id];
+        self.is_chosen = existing.is_some();
         self.typing = Some(id);
     }
 

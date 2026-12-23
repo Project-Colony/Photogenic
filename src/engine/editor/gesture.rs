@@ -129,7 +129,7 @@ impl Editor {
             let inside = bounds.shrink(TEXT_EDGE * pointer.pixel);
             matches!(object.shape, Shape::Text(_)) && inside.contains(pointer.at)
         });
-        if is_in_text && self.tool != Tool::Crop {
+        if is_in_text && self.tool != Tool::Crop || self.is_in_a_badge(pointer.at) {
             return None;
         }
         self.handles()
@@ -138,6 +138,21 @@ impl Editor {
             .filter(|(_, distance)| *distance <= HANDLE_REACH * pointer.pixel)
             .min_by(|(_, a), (_, b)| a.total_cmp(b))
             .map(|(handle, _)| handle)
+    }
+
+    /// Whether a press is for a badge and not for the selected arrow, whose ends
+    /// can be very close to it: the one that the arrow starts from, or any one
+    /// with the tool that pulls arrows from them.
+    fn is_in_a_badge(&self, at: Point) -> bool {
+        let Some(Shape::Arrow(arrow)) = self.selected().map(|object| &object.shape) else {
+            return false;
+        };
+        let own = arrow.tie.map(|tie| tie.badge);
+        let mut badges = self.document.objects().iter().filter(|object| {
+            matches!(object.shape, Shape::Number(_))
+                && (self.tool == Tool::Number || own == Some(object.id))
+        });
+        badges.any(|badge| badge.is_at(at, 0.0, self.document.scale()))
     }
 
     /// The frame that is drawn to select what is in it.
@@ -228,12 +243,14 @@ impl Editor {
         match self.selection.iter().position(|id| *id == below) {
             Some(place) if is_more => {
                 self.selection.remove(place);
+                self.is_chosen = true;
                 return;
             }
             Some(_) => {}
             None if is_more => self.selection.push(below),
             None => self.selection = vec![below],
         }
+        self.is_chosen = true;
         let part = match self.selected().map(|object| &object.shape) {
             Some(Shape::Area(area)) if area.kind == Kind::CallOut => {
                 if area.is_on_copy(pointer.at, REACH * pointer.pixel) {
@@ -264,13 +281,20 @@ impl Editor {
     /// A badge where there is none, then the arrow that a drag pulls from it.
     /// With Shift, it is the first one of another series.
     fn press_a_badge(&mut self, pointer: Pointer, below: Option<ObjectId>) {
-        let existing = below.filter(|id| self.document.badge(*id).is_some());
-        let id = existing.unwrap_or_else(|| {
+        if self.is_selected_arrow(below) {
+            // For a double click, which turns it around.
+            return;
+        }
+        let existing = below.and_then(|id| Some((id, self.document.badge(id)?)));
+        let (id, badge) = existing.unwrap_or_else(|| {
             let badge = self.next_badge(pointer.at, pointer.straight);
-            self.document.add(Shape::Number(badge), self.ink)
+            (self.document.add(Shape::Number(badge), self.ink), badge)
         });
         self.selection = vec![id];
-        let at = self.document.badge(id).map_or(pointer.at, |badge| badge.at);
+        self.is_chosen = existing.is_some();
+        // The next one goes on in the same way.
+        self.variants.number = badge.count;
+        let at = badge.at;
         self.gesture = Some(Gesture::DrawArrow {
             path: vec![at],
             badge: Some(id),
@@ -279,11 +303,10 @@ impl Editor {
     }
 
     fn next_badge(&self, at: Point, is_new_series: bool) -> Badge {
-        let last = self.badge_in_use().filter(|_| !is_new_series);
-        let (series, count) = match last {
-            Some(badge) => (badge.series, badge.count),
-            None => (self.document.new_series(), self.variants.number),
-        };
+        let (count, last) = self.series_in_use();
+        let series = last
+            .filter(|_| !is_new_series)
+            .unwrap_or_else(|| self.document.new_series());
         let is_fixed = count == Count::Fixed;
         Badge {
             at,
@@ -293,23 +316,33 @@ impl Editor {
         }
     }
 
-    /// The badge after which the next one is counted: the selected one, the one
-    /// of the selected arrow, or the last that was placed.
-    pub(super) fn badge_in_use(&self) -> Option<Badge> {
-        let selected = self.selected().and_then(|object| match &object.shape {
+    /// A badge, or the one that an arrow was pulled from.
+    pub(super) fn badge_of(&self, object: &Object) -> Option<Badge> {
+        match &object.shape {
             Shape::Number(badge) => Some(*badge),
             Shape::Arrow(arrow) => self.document.badge(arrow.tie?.badge),
             _ => None,
-        });
-        selected.or_else(|| self.document.last_badge())
+        }
+    }
+
+    /// How the next badge is counted, and the series it goes on with: the one of
+    /// the selected badge, or the last one that is counted in the way in use.
+    /// `None` starts another series.
+    fn series_in_use(&self) -> (Count, Option<u32>) {
+        let selected = self.selected().and_then(|object| self.badge_of(object));
+        if let Some(badge) = selected {
+            return (badge.count, Some(badge.series));
+        }
+        let count = self.variants.number;
+        let last = self.document.last_badge(count);
+        (count, last.map(|badge| badge.series))
     }
 
     /// The number of the next badge, and how it is written.
     pub fn next_number(&self) -> (Count, usize) {
-        match self.badge_in_use() {
-            Some(badge) => (badge.count, self.document.next_number(badge.series)),
-            None => (self.variants.number, 1),
-        }
+        let (count, series) = self.series_in_use();
+        let number = series.map_or(1, |series| self.document.next_number(series));
+        (count, number)
     }
 
     pub fn drag(&mut self, pointer: Pointer) {
@@ -508,6 +541,7 @@ impl Editor {
             (None, None) => {}
         }
         self.selection = drawn.iter().copied().collect();
+        self.is_chosen &= drawn.is_none();
     }
 
     /// A crop always keeps one pixel at least.
