@@ -193,7 +193,7 @@ fn cuts(studio: &Studio) {
 
 /// What is over the screens while a page is followed.
 fn scrolling(studio: &Studio) {
-    use crate::engine::scroll::Strip;
+    use crate::engine::scroll::{Missing, Strip, sentences};
     use crate::scrolling::tests::seen;
     use crate::scrolling::{Monitor, Plan, Word};
     use image::imageops::{crop_imm, replace};
@@ -240,6 +240,7 @@ fn scrolling(studio: &Studio) {
     let some = strip(beside.region, &[300, 700, 1100, 1500, 1800]);
     save(&beside, 0, Some(&some), Word::Going, "120b-scroll-going");
     save(&beside, 0, Some(&some), Word::Lost, "120c-scroll-too-fast");
+    save(&beside, 0, Some(&some), Word::Sure, "120i-scroll-give-up");
     let gap = strip(beside.region, &[300, 1900, 1900, 1900, 1900, 2300]);
     save(&beside, 0, Some(&gap), Word::Gap, "120d-scroll-with-a-gap");
     let at_the_right = Plan {
@@ -259,6 +260,13 @@ fn scrolling(studio: &Studio) {
     };
     let page_wide = Strip::new((*landscape_on(1920, 920)).clone());
     save(&wide, 0, Some(&page_wide), Word::Gap, "120f-scroll-above");
+    save(
+        &wide,
+        0,
+        Some(&page_wide),
+        Word::Sure,
+        "120j-scroll-give-up-above",
+    );
     let whole = Plan {
         region: Frame::new(0, 0, 1920, 1080),
         ..beside.clone()
@@ -296,7 +304,19 @@ fn scrolling(studio: &Studio) {
     bench.point_at(700.0, 400.0);
     bench.write("s");
     studio.save(bench, "121b-choice-of-what-scrolls");
-    let mut bench = opened(studio, SCREEN, gap.finish());
-    bench.named(Named::PageDown);
-    studio.save(bench, "122-strip-with-a-gap");
+    let missing = [Missing::Rest, Missing::Gaps];
+    let said = format!("{} {}", sentences(&missing), t("scroll_cut_them"));
+    let gap = gap.finish();
+    for (window, name) in [
+        (SCREEN, "122-strip-with-a-gap"),
+        (DESIGN, "122b-all-that-is-missing"),
+        (Size::new(420.0, 700.0), "122c-all-that-is-missing-narrow"),
+    ] {
+        let mut bench = opened(studio, window, gap.clone());
+        bench.named(Named::PageDown);
+        if window != SCREEN {
+            drop(bench.app.say_for(said.clone(), LONG_NOTICE));
+        }
+        studio.save(bench, name);
+    }
 }

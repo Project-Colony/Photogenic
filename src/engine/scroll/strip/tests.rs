@@ -1,6 +1,8 @@
 //! Pages that are made up, seen through a small screen, and compared with what
 //! comes out.
 
+mod lists;
+
 use super::*;
 use image::Rgba;
 use image::imageops::{crop_imm, replace, rotate90, rotate270};

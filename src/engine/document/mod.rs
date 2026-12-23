@@ -178,6 +178,12 @@ impl Document {
         self.state.crop.unwrap_or_else(|| self.frame())
     }
 
+    /// The part of the capture that it comes from, with the bands that were cut out
+    /// of it.
+    pub fn visible_in_the_capture(&self) -> Frame {
+        self.cuts().frame_to_original(self.visible())
+    }
+
     pub fn objects(&self) -> &[Object] {
         &self.state.objects
     }

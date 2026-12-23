@@ -1280,7 +1280,8 @@ impl App {
                     (crop, desk.editor.is_busy())
                 } else {
                     // A band closes under the hand: they stay on the picture.
-                    (around(part, AROUND), desk.editor.is_closing())
+                    let corners = places.clear_of_the_labels(around(part, AROUND));
+                    (corners, desk.editor.is_closing())
                 }
             }
         }
@@ -1295,7 +1296,6 @@ impl App {
             Stage::Editing(desk) => desk.editor.is_cropping(),
             Stage::Home { .. } => false,
         };
-        let letter = look.sz(15.0) * 0.62;
         let ground = look.ground.relative_luminance();
         let ink = |tone: Tone| {
             let is_beside = tone.uneven < 0.002 && (tone.brightness - ground).abs() < 0.002;
@@ -1306,7 +1306,10 @@ impl App {
             }
         };
         let label = |letters: f32, at_the_right| {
-            let tone = table.tone(places.label(letters * letter, at_the_right), look.ground);
+            let tone = table.tone(
+                places.label(letters * places.letter, at_the_right),
+                look.ground,
+            );
             Label {
                 ink: ink(tone),
                 on_glass: look.strong || is_shaded || tone.uneven > 0.09,

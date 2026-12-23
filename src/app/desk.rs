@@ -282,12 +282,20 @@ impl Desk {
     }
 
     /// Where the selected objects are in the window.
-    pub fn selected_areas(&self) -> Vec<Rectangle> {
+    /// And the handle of each join, which gives a band back.
+    pub fn areas_in_use(&self) -> Vec<Rectangle> {
+        const HANDLE: f32 = 32.0;
         let scale = self.editor.document().scale();
-        self.editor
-            .selection()
-            .map(|object| self.to_window(object.bounds(scale)))
-            .collect()
+        let selected = self.editor.selection();
+        let selected = selected.map(|object| self.to_window(object.bounds(scale)));
+        let joins = self.knobs().into_iter().filter_map(|knob| match knob {
+            Knob::Apart(at, _) => Some(Rectangle::new(
+                at - Vector::new(HANDLE, HANDLE) * 0.5,
+                Size::new(HANDLE, HANDLE),
+            )),
+            _ => None,
+        });
+        selected.chain(joins).collect()
     }
 
     /// The handles of the selected object.

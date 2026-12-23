@@ -17,13 +17,14 @@ use crate::engine::geometry::{Grip, distance_to_segment};
 use crate::engine::last_frame::LastFrame;
 use crate::engine::negative::{Drawer, Mark};
 use crate::engine::render::{aim, flatten};
+use crate::engine::scroll::sentences;
 use crate::engine::span::{Origin, Taken};
 use crate::engine::view::Zoom;
 use crate::i18n::{t, t_with};
 use crate::layer::Seen;
 use crate::on_screen;
 use crate::quick;
-use crate::report::Ended;
+use crate::report::{Ended, Report};
 use crate::screens;
 use crate::screens::places::Places;
 use crate::trouble;
@@ -1033,17 +1034,16 @@ impl App {
             if let Some(desk) = self.desk_mut() {
                 desk.editor.mark_kept(document);
             }
-            let visible = document.visible();
             let ending = self.request.as_ref().map(|request| &request.ending);
             if ending.is_none_or(|ending| {
                 self.done
                     .has_everything(ending, self.prefs.captures.keep_files)
             }) {
-                let report = self.done.report(ending, visible, &self.origin);
-                self.outcome.set(Ended::Done(report));
+                let report = self.done.report(ending, document, &self.origin);
+                self.outcome.set(self.ended(report));
             }
             if let Some(path) = &self.last_frame {
-                quick::remember(path, &self.origin, visible);
+                quick::remember(path, &self.origin, document);
             }
         }
         let files = file.as_ref().map(|file| Some(file.clone()));
@@ -1106,6 +1106,18 @@ impl App {
             None => self.load_photos(is_new),
         };
         Task::batch([next, self.say(said)])
+    }
+
+    /// A page with something missing is not what a script asked for. In the editor,
+    /// the user has seen it.
+    fn ended(&self, report: Report) -> Ended {
+        match report.missing.as_deref() {
+            Some(missing) if !missing.is_empty() && self.is_straight() => {
+                eprintln!("{}", sentences(missing));
+                Ended::Partly(report)
+            }
+            _ => Ended::Done(report),
+        }
     }
 
     /// A new capture. This window would be on it, so another Photogenic takes

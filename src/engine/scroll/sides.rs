@@ -2,25 +2,38 @@
 //! rest scrolls. They are shown once, beside the start of the strip, and not cut
 //! in slices all along it.
 
-use super::motion::Page;
+use super::page::Page;
 use std::collections::HashMap;
 use std::ops::Range;
 
-/// How many pixels of a column were not the expected ones so far.
+/// What the pixels of a column have done so far.
 #[derive(Debug, Clone, Copy, Default)]
 struct Column {
-    /// If it stays on the screen.
-    as_a_bar: usize,
-    /// If it moves with the page.
-    as_the_page: usize,
+    /// Not the same as before: it does not stay on the screen.
+    changed: usize,
+    /// Not the ones of the page.
+    stayed: usize,
+    /// A contour that has moved with the page. The lines of a log can all start with
+    /// the same words: these do not change either.
+    moved: usize,
 }
 
 impl Column {
     /// A scroll bar has a part that moves too, but not much.
-    const LITTLE: usize = 2;
+    fn is_page(self) -> bool {
+        const LITTLE: usize = 2;
+        self.changed * LITTLE > self.stayed
+    }
 
-    fn may_stay(self) -> bool {
-        self.as_a_bar * Self::LITTLE <= self.as_the_page
+    /// Two links of a menu can be as far from each other as the page has gone, so a
+    /// few contours can seem to move.
+    fn is_bar(self) -> bool {
+        const FEW: usize = 4;
+        !self.is_page() && self.stayed > 0 && self.moved <= FEW * self.stayed
+    }
+
+    fn has_ink(self) -> bool {
+        self.stayed + self.moved > 0
     }
 }
 
@@ -37,21 +50,31 @@ impl Sides {
     }
 
     /// Learns from two pictures, the page having moved by so many lines. Only these
-    /// `lines` count: the words of a header are not in a side bar.
-    pub fn look(&mut self, old: &Page, new: &Page, by: isize, lines: Range<usize>) {
+    /// `lines` count: the words of a header are not in a side bar. And only a line that
+    /// `has_moved` proves that something on it has not.
+    pub fn look<'a>(
+        &mut self,
+        old: &'a Page,
+        new: &'a Page,
+        by: isize,
+        lines: Range<usize>,
+        has_moved: &[bool],
+    ) {
         let differ = |a: &[u8; 4], b: &[u8; 4]| a.iter().zip(b).any(|(a, b)| a.abs_diff(*b) > SAME);
         for line in lines.clone().step_by(STEP) {
-            let now = new.line(line).as_chunks::<4>().0;
-            let before = old.line(line).as_chunks::<4>().0;
-            for (column, (now, before)) in self.0.iter_mut().zip(now.iter().zip(before)) {
-                column.as_a_bar += usize::from(differ(now, before));
-            }
-            let moved = usize::try_from(line as isize + by).ok();
-            if let Some(moved) = moved.filter(|line| lines.contains(line)) {
-                let moved = old.line(moved).as_chunks::<4>().0;
-                for (column, (now, moved)) in self.0.iter_mut().zip(now.iter().zip(moved)) {
-                    column.as_the_page += usize::from(differ(now, moved));
-                }
+            let there = usize::try_from(line as isize + by).ok();
+            let there = there.filter(|there| has_moved[line] && lines.contains(there));
+            let Some(there) = there else {
+                continue;
+            };
+            let pixels = |page: &'a Page, line| page.line(line).as_chunks::<4>().0;
+            let (now, before) = (pixels(new, line), pixels(old, line));
+            let (above, page) = (pixels(new, line.saturating_sub(1)), pixels(old, there));
+            for (index, column) in self.0.iter_mut().enumerate() {
+                let is_page = !differ(&now[index], &page[index]);
+                column.changed += usize::from(differ(&now[index], &before[index]));
+                column.stayed += usize::from(!is_page);
+                column.moved += usize::from(is_page && differ(&now[index], &above[index]));
             }
         }
     }
@@ -59,10 +82,14 @@ impl Sides {
     /// The columns of the two bars, each from its side of the page.
     pub fn bars(&self) -> [Range<usize>; 2] {
         let width = |columns: &mut dyn Iterator<Item = &Column>| {
-            // A blank column can be a part of either: the last sure one counts.
-            let stay = columns.take_while(|column| column.may_stay()).enumerate();
-            let last = stay.filter(|(_, column)| column.as_the_page > 0).last();
-            last.map_or(0, |(index, _)| index + 1)
+            // The others can be a part of either: the last sure one counts, with the end
+            // of the letter that it is in.
+            let columns: Vec<_> = columns.take_while(|column| !column.is_page()).collect();
+            let last = columns.iter().rposition(|column| column.is_bar());
+            last.map_or(0, |last| {
+                let rest = columns[last..].iter();
+                last + rest.take_while(|column| column.has_ink()).count()
+            })
         };
         let count = self.0.len();
         let (left, right) = (width(&mut self.0.iter()), width(&mut self.0.iter().rev()));

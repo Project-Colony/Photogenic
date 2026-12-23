@@ -1,8 +1,9 @@
 //! What a capture ends with, for the program that asked for it.
 
 use crate::cli::{Ending, Place, Request};
+use crate::engine::document::Document;
 use crate::engine::finish::Finished;
-use crate::engine::geometry::Frame;
+use crate::engine::scroll::Missing;
 use crate::engine::span::Origin;
 use serde::Serialize;
 use std::io::{self, Write};
@@ -24,6 +25,9 @@ pub struct Report {
     pub height: u32,
     pub monitor: Option<String>,
     pub program: Option<String>,
+    /// Only for a page that was scrolled, and empty when it is whole.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub missing: Option<Vec<Missing>>,
 }
 
 /// What was done with one picture: the editor can copy it and save it more
@@ -57,7 +61,7 @@ impl Done {
     }
 
     /// For `ending`, which names the file to tell of when there are several.
-    pub fn report(&self, ending: Option<&Ending>, visible: Frame, origin: &Origin) -> Report {
+    pub fn report(&self, ending: Option<&Ending>, document: &Document, origin: &Origin) -> Report {
         let asked = match ending {
             Some(Ending::Straight {
                 to: Place::File(file),
@@ -65,13 +69,16 @@ impl Done {
             }) => self.files.iter().find(|path| *path == file),
             _ => None,
         };
+        let visible = document.visible();
+        let screen = origin.screen_of(document.visible_in_the_capture());
         Report {
             path: asked.or(self.files.last()).cloned(),
             copied: self.is_copied,
             width: visible.width,
             height: visible.height,
-            monitor: origin.screen_of(visible).map(|((name, _), _)| name.clone()),
+            monitor: screen.map(|((name, _), _)| name.clone()),
             program: origin.program.clone(),
+            missing: origin.missing.clone(),
         }
     }
 }
@@ -79,6 +86,8 @@ impl Done {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Ended {
     Done(Report),
+    /// It is there, but not whole. The reason has already been given.
+    Partly(Report),
     /// The reason has already been given.
     Failed,
     /// Nothing was copied or saved, and nothing went wrong.
@@ -93,23 +102,30 @@ impl Ended {
     /// Answers whoever started the program.
     pub fn answer(self, wants_json: bool) -> ExitCode {
         match self {
-            Self::Done(report) => {
-                if !wants_json {
-                    return ExitCode::SUCCESS;
+            Self::Done(report) if wants_json => tell(&report),
+            Self::Done(_) => ExitCode::SUCCESS,
+            Self::Partly(report) => {
+                if wants_json {
+                    // It has failed already.
+                    let _ = tell(&report);
                 }
-                match serde_json::to_string(&report) {
-                    Ok(line) => print(&line),
-                    Err(error) => {
-                        // A path that is not Unicode cannot be told.
-                        eprintln!("{error}");
-                        ExitCode::from(FAILED)
-                    }
-                }
+                ExitCode::from(FAILED)
             }
             Self::Failed => ExitCode::from(FAILED),
             Self::WrongUse => ExitCode::from(WRONG_USE),
             Self::Cancelled => ExitCode::from(CANCELLED),
             Self::Later(request) => ExitCode::from(start_again(&request)),
+        }
+    }
+}
+
+fn tell(report: &Report) -> ExitCode {
+    match serde_json::to_string(report) {
+        Ok(line) => print(&line),
+        Err(error) => {
+            // A path that is not Unicode cannot be told.
+            eprintln!("{error}");
+            ExitCode::from(FAILED)
         }
     }
 }
@@ -162,6 +178,12 @@ impl Outcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::geometry::Frame;
+    use image::RgbaImage;
+
+    fn blank(width: u32, height: u32) -> Document {
+        Document::new(Arc::new(RgbaImage::new(width, height)), 1.0)
+    }
 
     #[test]
     fn a_script_finds_what_it_needs_and_no_title() {
@@ -174,14 +196,28 @@ mod tests {
             screens: vec![("DP-1".to_string(), Frame::new(0, 0, 100, 50))],
             place: Some(Frame::new(0, 0, 100, 50)),
             program: Some("kitty".to_string()),
+            missing: None,
         };
         let mut done = Done::default();
         done.add(&finished);
-        let report = done.report(None, Frame::new(5, 5, 30, 20), &origin);
-        assert_eq!(
-            serde_json::to_string(&report).unwrap(),
-            r#"{"path":"/tmp/a \"b\".png","copied":true,"width":30,"height":20,"monitor":"DP-1","program":"kitty"}"#
-        );
+        let document = blank(100, 50).cropped_to(Frame::new(5, 5, 30, 20));
+        let line = |origin: &Origin| {
+            let report = done.report(None, &document, origin);
+            serde_json::to_string(&report).unwrap()
+        };
+        let usual = r#""path":"/tmp/a \"b\".png","copied":true,"width":30,"height":20,"monitor":"DP-1","program":"kitty""#;
+        assert_eq!(line(&origin), format!("{{{usual}}}"));
+        // A page that was scrolled says whether it is whole.
+        for (missing, words) in [
+            (vec![], "[]"),
+            (vec![Missing::Rest, Missing::Gaps], r#"["rest","gaps"]"#),
+        ] {
+            let origin = Origin {
+                missing: Some(missing),
+                ..origin.clone()
+            };
+            assert_eq!(line(&origin), format!(r#"{{{usual},"missing":{words}}}"#));
+        }
     }
 
     #[test]
@@ -243,7 +279,7 @@ mod tests {
         two.files.push("/b.png".into());
         let origin = Origin::default();
         let asked = straight(false, file());
-        let path = |ending| two.report(ending, Frame::default(), &origin).path;
+        let path = |ending| two.report(ending, &blank(1, 1), &origin).path;
         assert_eq!(path(Some(&asked)), Some("/a.png".into()));
         assert_eq!(path(None), Some("/b.png".into()));
     }

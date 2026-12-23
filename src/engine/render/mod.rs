@@ -466,7 +466,8 @@ impl Scene {
 /// The picture before anything is drawn on it.
 fn source_of(document: &Document) -> Source {
     let tears = document.has_tears().then_some(document.scale());
-    Source::new(document.picture().clone(), document.cuts().clone(), tears)
+    let source = Source::new(document.picture().clone(), document.cuts().clone(), tears);
+    source.seen_in(document.visible())
 }
 
 /// What hides the picture under each mask, in the order of the masks.

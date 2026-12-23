@@ -414,7 +414,7 @@ pub fn variants<'a>(desk: &Desk, look: &Look, places: &Places) -> Element<'a, Me
     let size = Size::new(width, DISC + 2.0 * SIDE * 0.7) * unit;
     let rank = Tool::ALL.iter().position(|each| *each == tool);
     let tool = places.bar.x + centre_of(rank.unwrap_or(0) as f32) * unit;
-    let place = places.beside_bar(size, tool, &desk.selected_areas());
+    let place = places.beside_bar(size, tool, &desk.areas_in_use());
     let panel = glass::panel(look, content)
         .center_x(size.width)
         .center_y(size.height);

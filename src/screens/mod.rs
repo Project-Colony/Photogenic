@@ -47,7 +47,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
             layers = layers.push(panels::opening(&look, &places));
         } else if let Some(notice) = app.notice.as_ref().filter(|notice| shows(app, notice)) {
             let bottom = places.above_bar(14.0);
-            layers = layers.push(panels::notice(notice, bottom, &look, &places));
+            layers = layers.push(panels::notice(notice, bottom, None, &look, &places));
         }
         return layers.into();
     }
@@ -113,7 +113,8 @@ pub fn view(app: &App) -> Element<'_, Message> {
             Stage::Choosing(choosing) => panels::row_of_a_notice(notice, choosing, &look, &places),
             Stage::Editing(_) => places.above_bar(if places.bar_on_top { 26.0 } else { 14.0 }),
         };
-        layers = layers.push(panels::notice(notice, bottom, &look, &places));
+        let paper = small.map(|(_, small)| small.paper);
+        layers = layers.push(panels::notice(notice, bottom, paper, &look, &places));
     }
     layers.into()
 }

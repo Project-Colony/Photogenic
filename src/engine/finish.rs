@@ -21,6 +21,8 @@ pub struct Wanted {
     pub pipe: bool,
     /// Whether a notification says that it is done.
     pub announce: bool,
+    /// Said with it: something is not as it should be.
+    pub note: Option<String>,
     /// Also as a photo, in a white frame with this line under it. The copy is
     /// this one, and it is saved beside the other file.
     pub photo: Option<Caption>,
@@ -205,8 +207,10 @@ pub fn finish(picture: &RgbaImage, wanted: Wanted) -> Finished {
     finished.leaves_a_file = binned.count() < wanted.bin.len();
     if let Some(kept) = kept.filter(|_| wanted.announce && finished.problems().is_empty()) {
         let file = finished.file();
+        let said = [Some(done(file)), wanted.note];
+        let said: Vec<_> = said.into_iter().flatten().collect();
         kept.announce(&Announcement {
-            text: done(file),
+            text: said.join("\n"),
             file: file.map(Path::to_path_buf),
         });
     }

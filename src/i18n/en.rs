@@ -460,7 +460,10 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("scroll_on", "a page to scroll"),
     ("scroll_off", "an ordinary capture"),
     ("scroll_start", "Scroll the page, at your pace."),
-    ("scroll_going", "Go on to the end. Going back adds nothing."),
+    (
+        "scroll_going",
+        "Go on to the end. Going over a part again adds nothing.",
+    ),
     ("scroll_lost", "Too fast. Go back a little, then go on."),
     (
         "scroll_gap",
@@ -468,11 +471,17 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     ("scroll_done", "Done"),
     ("scroll_cancel", "Cancel"),
+    (
+        "scroll_sure",
+        "Throw this page away? Nothing of it is saved.",
+    ),
+    ("scroll_drop", "Throw away"),
+    ("scroll_keep", "Go on"),
     ("scroll_begin", "Start"),
     ("scroll_alone_title", "This region fills the screen"),
     (
         "scroll_alone",
-        "Nothing can be shown beside it. Scroll the page, then press a capture key of Photogenic again to end.",
+        "Nothing can be shown beside it. Scroll the page, then press a capture key of Photogenic to end. This command ends it too: {command}",
     ),
     (
         "scroll_one_screen",
@@ -488,8 +497,9 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "scroll_has_gaps",
-        "The striped bands are parts of the page that went by too fast. The Crop tool can cut them out.",
+        "The striped bands are parts of the page that went by too fast. What they separate may not be in order.",
     ),
+    ("scroll_cut_them", "The Crop tool can cut them out."),
     (
         "scroll_full",
         "The picture has reached the largest size, 40,000 pixels or 200 million in all, so the capture has stopped.",

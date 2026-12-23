@@ -94,18 +94,25 @@ viewfinder stay around the region, and a card beside it shows the page so far, w
 Done and Cancel. Nothing is drawn inside the region.
 
 - Going back adds nothing. Going above the place where you started adds what is there.
-- A header, a footer or a side bar that stays on the screen is in the picture once.
+- A header, a footer or a side bar that stays on the screen is in the picture once, also
+  when its words change on the way, like the status line of `less`.
 - What the page loads late replaces the empty space it had left.
 - When the page goes too fast to be followed, the card says so. If you go on, a striped
-  band takes the place of the missing part, and going back over it fills it.
+  band takes the place of the missing part, and going back over it fills it. Photogenic
+  cannot see which way a large jump went, so check the order of the parts that a band
+  separates.
+- Rows that are all identical cannot be told apart. The card then says that it is too
+  fast. A number or a date in the region is enough to follow a table.
 - The first movement decides between down and to the right.
 - When the region leaves no room for the card, it goes to the other monitor. With only
-  one monitor, a message says before the start that a capture key ends it.
+  one monitor, a message says before the start that a capture key ends it, and shows the
+  command that does the same.
 - It stops by itself at 40,000 pixels on a side, or 200 million in all.
 
 The strip then opens in the editor, from its top. Closing it without a copy or a file
-asks first. `--copy`, `--output` and `--stdout` work here too, `--cursor` does not. A
-rotated monitor is refused, and so is a region over two monitors.
+asks first, and so does Cancel on the card. `--copy`, `--output` and `--stdout` work here
+too, `--cursor` does not. A rotated monitor is refused, and so is a region over two
+monitors.
 
 ![A page followed while it scrolls, with the card beside it](assets/screenshots/scroll.png)
 
@@ -118,13 +125,15 @@ These options go after a capture command:
 | `--copy` | copies the picture and saves it as Preferences say, without the editor. A notification has a button to annotate it and one to open the folder |
 | `--output FILE` | writes this file, without the editor. An existing file is never replaced: the command fails |
 | `--stdout` | writes the PNG to standard output, without the editor |
-| `--json` | prints the file, the size, the monitor and the program that was captured. The title of a window is never read. Alone, it still opens the editor |
+| `--json` | prints the file, the size, the monitor and the program that was captured. The title of a window is never read. For `scroll`, `missing` lists what the page lacks: `gaps`, `rest` when the largest size was reached, `screen` when the monitor stopped answering. Alone, it still opens the editor |
 | `--delay SECONDS` | waits from 1 to 60 seconds. The corners of the viewfinder close over the desktop, which stays usable, and are gone before the capture |
 | `--cursor` | shows the mouse pointer in the picture |
 | `--transparent` | with `window --alone`, keeps what can be seen through |
 
 The status is 0 when everything that the command asked for was done, 1 when a part of
-it failed, 2 for a command that makes no sense and 3 when you cancel. After a failure
+it failed, 2 for a command that makes no sense and 3 when you cancel. A page that was
+scrolled and is not whole is still copied or written: the status is 1, and the error
+output says what is missing. After a failure
 of `region --output FILE`, the editor opens so that the picture is not lost: the status
 stays 1 unless you save it as that file.
 

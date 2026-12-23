@@ -63,6 +63,27 @@ impl Source {
         }
     }
 
+    /// Nothing is torn at the edge of what is `visible`: the other half is not there.
+    pub fn seen_in(mut self, visible: Frame) -> Self {
+        if let Some(tears) = &mut self.tears {
+            for (axis, joins) in [
+                (Axis::Rows, &mut tears.rows),
+                (Axis::Columns, &mut tears.columns),
+            ] {
+                let edges = axis.of(visible);
+                joins.retain(|join| *join != edges.start && *join != edges.end);
+            }
+        }
+        self
+    }
+
+    fn torn(&self, axis: Axis) -> &[u32] {
+        self.tears.as_ref().map_or(&[], |tears| match axis {
+            Axis::Rows => &tears.rows,
+            Axis::Columns => &tears.columns,
+        })
+    }
+
     #[cfg(test)]
     pub fn whole(picture: RgbaImage) -> Self {
         Self::new(Arc::new(picture), Cuts::default(), None)
@@ -87,7 +108,8 @@ impl Source {
             let whole = axis.of(self.frame);
             let pieces = self.cuts.pieces(axis, whole.clone());
             let others = other.cuts.pieces(axis, axis.of(other.frame));
-            if pieces == others {
+            let (torn, before) = (self.torn(axis), other.torn(axis));
+            if pieces == others && torn == before {
                 return whole.end;
             }
             let mut place = 0;
@@ -99,6 +121,9 @@ impl Source {
                     break;
                 }
             }
+            let is_new = |join: &&u32| !(torn.contains(*join) && before.contains(*join));
+            let first = torn.iter().chain(before).filter(is_new).min();
+            let place = first.map_or(place, |join| place.min(*join));
             place.saturating_sub(self.reach().max(other.reach()))
         };
         Frame::new(0, 0, along(Axis::Columns), along(Axis::Rows))
@@ -269,6 +294,20 @@ mod tests {
                 assert!((0..12).chain(28..50).all(|y| !differs(y)));
             }
         }
+    }
+
+    #[test]
+    fn half_a_tear_is_not_left_at_the_edge() {
+        let whole = Source::new(picture(), cuts(), Some(1.0));
+        let plain = Source::new(picture(), cuts(), None);
+        let cropped = whole.clone().seen_in(Frame::new(0, 40, 50, 120));
+        for (x, y) in (40..55).flat_map(|y| (0..50).map(move |x| (x, y))) {
+            assert_eq!(cropped.pixel(x, y), plain.pixel(x, y), "{x}, {y}");
+        }
+        assert_eq!(cropped.pixel(20, 59), whole.pixel(20, 59));
+        // What was drawn before is only kept up to there.
+        assert!(cropped.same_as(&whole).bottom() < 40);
+        assert_eq!(cropped.same_as(&cropped.clone()), cropped.frame());
     }
 
     #[test]

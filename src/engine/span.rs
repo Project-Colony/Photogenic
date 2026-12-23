@@ -6,6 +6,7 @@ use super::capture::{Capture, Window};
 use super::choice::Ground;
 use super::document::Document;
 use super::geometry::{Frame, Pixel};
+use super::scroll::Missing;
 use iced::{Point, Rectangle, Vector};
 use image::RgbaImage;
 use std::sync::Arc;
@@ -49,6 +50,8 @@ pub struct Origin {
     pub place: Option<Frame>,
     /// The program of the window that was taken.
     pub program: Option<String>,
+    /// What a page that was scrolled lacks. `None` for any other picture.
+    pub missing: Option<Vec<Missing>>,
 }
 
 impl Origin {
@@ -186,6 +189,7 @@ impl Span {
                 screens: screens.collect(),
                 place: Some(place),
                 program: self.program_at(frame).map(str::to_string),
+                missing: None,
             },
         }
     }

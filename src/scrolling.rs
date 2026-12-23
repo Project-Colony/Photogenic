@@ -8,14 +8,16 @@
 //! when there is no room for the card.
 
 use crate::capture_lock;
+use crate::cli::SCROLL;
 use crate::engine::capture::{CaptureError, Live};
 use crate::engine::geometry::Frame;
 use crate::engine::render::aim::Glass;
-use crate::engine::render::guide::{BAR, CARD, Drawn, Guide};
-use crate::engine::scroll::{Step, Strip};
+use crate::engine::render::guide::{BAR, CARD, Drawn, Guide, Usual};
+use crate::engine::scroll::{Missing, Step, Strip};
 use crate::i18n::{t, t_with};
 use crate::layer::{Corners, Layers, Marks, Place, Seen, Spec, Sticker, Touch};
 use crate::screens::places::Places;
+use crate::shortcuts;
 use crate::trace;
 use crate::ui::Look;
 use iced::{Point, Rectangle, Size, Vector};
@@ -55,12 +57,8 @@ pub struct Plan {
 /// What came out.
 pub struct Scrolled {
     pub picture: RgbaImage,
-    /// How many places are missing in it.
-    pub gaps: usize,
-    /// It could not be longer.
-    pub is_full: bool,
-    /// Why it ended before the user wanted.
-    pub problem: Option<CaptureError>,
+    /// Nothing for a whole page.
+    pub missing: Vec<Missing>,
 }
 
 /// Where the card goes.
@@ -81,6 +79,8 @@ enum Wish {
     GoOn,
     Done,
     Cancel,
+    /// Not to cancel after all.
+    Keep,
 }
 
 impl Plan {
@@ -164,8 +164,8 @@ struct Overlay {
     sizes: Vec<Option<(Size, f32)>>,
     /// Where the pointer is.
     pointer: Option<(usize, Point)>,
-    /// The sheet of the card, and its buttons in points.
-    card: Option<(usize, Rectangle, Rectangle)>,
+    /// The sheet of the card, and its buttons in points, with what they mean.
+    card: Option<(usize, [(Rectangle, Wish); 2])>,
     look: Look,
 }
 
@@ -206,16 +206,11 @@ impl Overlay {
                 }
                 Ok(Seen::Moved(sheet, at)) => self.pointer = Some((sheet, at)),
                 Ok(Seen::Pressed) => {
-                    if let (Some((sheet, at)), Some((card, done, cancel))) =
-                        (self.pointer, self.card)
+                    if let (Some((sheet, at)), Some((card, buttons))) = (self.pointer, self.card)
                         && sheet == card
+                        && let Some((_, wish)) = buttons.iter().find(|(area, _)| area.contains(at))
                     {
-                        if done.contains(at) {
-                            return Wish::Done;
-                        }
-                        if cancel.contains(at) {
-                            return Wish::Cancel;
-                        }
+                        return *wish;
                     }
                 }
                 Ok(Seen::Escape) => return Wish::Cancel,
@@ -238,10 +233,14 @@ impl Overlay {
                 continue;
             };
             let (marks, buttons) = marks(plan, spot, *monitor, size, &self.look, guide);
-            if let Some([done, cancel]) = buttons {
-                self.card = Some((sheet, done, cancel));
+            if let Some([first, second]) = buttons {
+                let wishes = match guide.usual {
+                    Usual::First => [Wish::Done, Wish::Cancel],
+                    Usual::Second => [Wish::Cancel, Wish::Keep],
+                };
+                self.card = Some((sheet, [(first, wishes[0]), (second, wishes[1])]));
                 let whole = Frame::new(0, 0, size.0.width as u32, size.0.height as u32);
-                let touch = Frame::covering(done.union(&cancel), whole);
+                let touch = Frame::covering(first.union(&second), whole);
                 self.layers.touch(sheet, Touch::Only(touch));
             }
             self.layers.show(sheet, marks);
@@ -277,8 +276,8 @@ fn marks(
     let glass: Glass = look.in_pixels(pixels);
     let Drawn {
         picture,
-        done,
-        cancel,
+        first,
+        second,
     } = guide.draw(room.size(), &glass);
     let card = Size::new(picture.width() as f32, picture.height() as f32) * (1.0 / pixels);
     let corner = match spot {
@@ -295,7 +294,7 @@ fn marks(
         y: (corner.y * pixels) as i32,
         picture: Arc::new(picture),
     });
-    let buttons = [done, cancel].map(|button| button * (1.0 / pixels) + (corner - Point::ORIGIN));
+    let buttons = [first, second].map(|button| button * (1.0 / pixels) + (corner - Point::ORIGIN));
     (marks, Some(buttons))
 }
 
@@ -334,13 +333,21 @@ pub fn run(plan: &Plan) -> Result<Option<Scrolled>, CaptureError> {
     ended
 }
 
-fn before_the_start() -> Guide<'static> {
+/// The command is there with its path: somebody who has not bound any key has no
+/// other way to end.
+fn how_to_end() -> String {
+    let command = format!("{} {SCROLL}", shortcuts::program_in_shell());
+    t_with("scroll_alone", &[("command", &command)])
+}
+
+fn before_the_start(sentence: &str) -> Guide<'_> {
     Guide {
         size: t("scroll_alone_title"),
-        sentence: t("scroll_alone"),
+        sentence,
         is_warning: false,
-        done: t("scroll_begin"),
-        cancel: t("scroll_cancel"),
+        first: t("scroll_begin"),
+        second: t("scroll_cancel"),
+        usual: Usual::First,
         strip: None,
     }
 }
@@ -356,7 +363,7 @@ fn may_start(plan: &Plan) -> bool {
     while wish == Wish::GoOn {
         wish = overlay.listen(Instant::now() + PACE);
         if !is_shown && overlay.sizes[0].is_some() {
-            overlay.show(plan, Spot::Middle, &before_the_start());
+            overlay.show(plan, Spot::Middle, &before_the_start(&how_to_end()));
             is_shown = true;
         }
         if capture_lock::is_asked_to_stop() {
@@ -374,6 +381,8 @@ pub enum Word {
     Going,
     Lost,
     Gap,
+    /// Whether all of it can go: there is no way back.
+    Sure,
 }
 
 impl Word {
@@ -383,7 +392,24 @@ impl Word {
             Self::Going => "scroll_going",
             Self::Lost => "scroll_lost",
             Self::Gap => "scroll_gap",
+            Self::Sure => "scroll_sure",
         }
+    }
+}
+
+/// What `wish` comes to. A page that has grown is not given up by one press: the
+/// question comes first, with the harmless answer under the pointer.
+fn once_sure(wish: Wish, is_asked: &mut bool, has_grown: bool) -> Wish {
+    match wish {
+        Wish::Cancel if has_grown && !*is_asked => {
+            *is_asked = true;
+            Wish::GoOn
+        }
+        Wish::Keep => {
+            *is_asked = false;
+            Wish::GoOn
+        }
+        wish => wish,
     }
 }
 
@@ -416,19 +442,20 @@ fn follow(
     }
     let mut live = Live::of(&plan.monitors[0].name, plan.region);
     let mut strip = Strip::new(live.next()?);
+    let (first, mut is_asked) = (strip.size(), false);
     let (mut lost, mut word) = (0, Word::Start);
     let mut shown = None;
-    let mut problem = None;
-    let mut is_full = false;
+    let mut cut_short = None;
     let mut count = 1;
     trace::mark("the page is followed");
     while wish == Wish::GoOn {
-        let now = (word, strip.size(), strip.gaps());
+        let said = if is_asked { Word::Sure } else { word };
+        let now = (said, strip.size(), strip.gaps());
         let has_sizes = |overlay: &&mut Overlay| overlay.sizes.iter().all(Option::is_some);
         if let Some(overlay) = overlay.as_deref_mut().filter(has_sizes)
             && shown != Some(now)
         {
-            with_guide(&strip, word, |guide| overlay.show(plan, spot, guide));
+            with_guide(&strip, said, |guide| overlay.show(plan, spot, guide));
             shown = Some(now);
         }
         let next = Instant::now() + PACE;
@@ -438,7 +465,8 @@ fn follow(
                 strip.push(picture)
             }
             Err(error) => {
-                problem = Some(error);
+                tracing::warn!("the strip has ended: {error:?}");
+                cut_short = Some(Missing::Screen);
                 break;
             }
         };
@@ -452,19 +480,22 @@ fn follow(
             _ => Word::Going,
         };
         if step == Step::Full {
-            is_full = true;
+            cut_short = Some(Missing::Rest);
             break;
         }
-        wish = wait(next, &mut overlay);
+        wish = once_sure(
+            wait(next, &mut overlay),
+            &mut is_asked,
+            strip.size() != first,
+        );
     }
     trace::mark(&format!("it was seen {count} times"));
     if wish == Wish::Cancel {
         return Ok(None);
     }
+    let gaps = (strip.gaps() > 0).then_some(Missing::Gaps);
     Ok(Some(Scrolled {
-        gaps: strip.gaps(),
-        is_full,
-        problem,
+        missing: cut_short.into_iter().chain(gaps).collect(),
         picture: strip.finish(),
     }))
 }
@@ -476,12 +507,17 @@ fn with_guide<T>(strip: &Strip, word: Word, show: impl FnOnce(&Guide<'_>) -> T) 
         ("width", &*width.to_string()),
         ("height", &*height.to_string()),
     ];
+    let (first, second, usual) = match word {
+        Word::Sure => ("scroll_drop", "scroll_keep", Usual::Second),
+        _ => ("scroll_done", "scroll_cancel", Usual::First),
+    };
     show(&Guide {
         size: &t_with("size", &size),
         sentence: t(word.key()),
         is_warning: matches!(word, Word::Lost | Word::Gap),
-        done: t("scroll_done"),
-        cancel: t("scroll_cancel"),
+        first: t(first),
+        second: t(second),
+        usual,
         strip: Some(&|width, height| strip.small(width, height)),
     })
 }
@@ -557,8 +593,29 @@ pub mod tests {
         let marks = |spot, guide: &Guide<'_>| marks(plan, spot, monitor, size, &look, guide).0;
         match strip {
             Some(strip) => with_guide(strip, word, |guide| marks(plan.spot(zoom), guide)),
-            None => marks(Spot::Middle, &before_the_start()),
+            None => {
+                let command = "/home/ada/.local/share/colony/apps/Photogenic/photogenic scroll";
+                let said = t_with("scroll_alone", &[("command", command)]);
+                marks(Spot::Middle, &before_the_start(&said))
+            }
         }
+    }
+
+    /// A double click on Cancel changes nothing.
+    #[test]
+    fn a_page_is_given_up_after_a_question() {
+        let mut is_asked = false;
+        assert_eq!(once_sure(Wish::Cancel, &mut is_asked, true), Wish::GoOn);
+        assert!(is_asked);
+        assert_eq!(once_sure(Wish::Keep, &mut is_asked, true), Wish::GoOn);
+        assert!(!is_asked);
+        once_sure(Wish::Cancel, &mut is_asked, true);
+        assert_eq!(once_sure(Wish::GoOn, &mut is_asked, true), Wish::GoOn);
+        assert!(is_asked, "it waits for an answer");
+        assert_eq!(once_sure(Wish::Cancel, &mut is_asked, true), Wish::Cancel);
+        // Nothing would be lost.
+        let mut is_asked = false;
+        assert_eq!(once_sure(Wish::Cancel, &mut is_asked, false), Wish::Cancel);
     }
 
     /// Not even their dark line.
@@ -598,7 +655,7 @@ pub mod tests {
     fn follow_here() {
         let plan = plan(REGION, vec![monitor("A", 700.0, 320.0, 1.0)]);
         let strip = run(&plan).unwrap().expect("a strip");
-        assert!(strip.problem.is_none());
+        assert_eq!(strip.missing, []);
         let file = std::env::var_os("PHOTOGENIC_STRIP").unwrap();
         strip.picture.save(file).unwrap();
     }

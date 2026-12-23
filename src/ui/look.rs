@@ -50,6 +50,9 @@ pub struct Look {
     pub accent_on_glass: Color,
 }
 
+/// How much of what is behind the glass it hides.
+const GLASS: f32 = 0.95;
+
 impl Look {
     pub fn current(window: Size) -> Self {
         let palette = active_palette();
@@ -68,6 +71,8 @@ impl Look {
         } else {
             mix(ground, Color::BLACK, 0.45)
         };
+        // What is behind it shows a little: a white page makes it lighter.
+        let glass_over_white = mix(glass, Color::WHITE, if strong { 0.0 } else { 1.0 - GLASS });
         let end = if light { Color::BLACK } else { Color::WHITE };
         let heading = mix(palette.text_primary, end, if strong { 0.9 } else { 0.35 });
         let floor = if strong { 7.0 } else { 4.5 };
@@ -85,7 +90,7 @@ impl Look {
             },
             error: readable(palette.error, ground, heading, floor),
             glass: Color {
-                a: if strong { 1.0 } else { 0.95 },
+                a: if strong { 1.0 } else { GLASS },
                 ..glass
             },
             glass_ink: Color::WHITE,
@@ -94,7 +99,7 @@ impl Look {
                 a: if strong { 0.75 } else { 0.27 },
                 ..Color::WHITE
             },
-            glass_error: readable(palette.error, glass, Color::WHITE, floor),
+            glass_error: readable(palette.error, glass_over_white, Color::WHITE, floor),
             accent,
             accent_ink: if contrast_ratio(Color::WHITE, accent) >= if strong { 4.5 } else { 3.0 } {
                 Color::WHITE
@@ -102,7 +107,12 @@ impl Look {
                 contrast_on(accent)
             },
             accent_on_white: readable(accent, Color::WHITE, Color::BLACK, 3.0),
-            accent_on_glass: readable(accent, glass, Color::WHITE, if strong { 4.5 } else { 3.0 }),
+            accent_on_glass: readable(
+                accent,
+                glass_over_white,
+                Color::WHITE,
+                if strong { 4.5 } else { 3.0 },
+            ),
         }
     }
 
@@ -201,13 +211,15 @@ mod tests {
             {
                 set_active_theme(family, variant);
                 let look = Look::current(DRAWN_FOR);
+                let glass = mix(look.glass, Color::WHITE, 1.0 - look.glass.a);
+                let glass = Color { a: 1.0, ..glass };
                 for (what, color, ground, floor) in [
                     ("names", look.heading, look.ground, 4.5),
                     ("sentences", look.muted, look.ground, 4.5),
                     ("errors", look.error, look.ground, 4.5),
-                    ("bar", look.glass_ink, look.glass, 7.0),
-                    ("bar, quiet", look.glass_muted, look.glass, 4.5),
-                    ("bar, errors", look.glass_error, look.glass, 4.5),
+                    ("bar", look.glass_ink, glass, 7.0),
+                    ("bar, quiet", look.glass_muted, glass, 4.5),
+                    ("bar, errors", look.glass_error, glass, 4.5),
                     ("the tool in use", look.accent_ink, look.accent, 3.0),
                     ("done", look.accent_on_white, Color::WHITE, 3.0),
                 ] {

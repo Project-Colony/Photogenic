@@ -5,9 +5,9 @@ use crate::cli::{COPY, Ending, Place, Request, SCREEN, What};
 use crate::engine::capture::{self, Capture, CaptureError};
 use crate::engine::document::Document;
 use crate::engine::finish::{Copied, Destination, SaveError, Wanted, finish};
-use crate::engine::geometry::Frame;
 use crate::engine::last_frame::{self, LastFrame};
 use crate::engine::render::flatten;
+use crate::engine::scroll::sentences;
 use crate::engine::span::{Origin, Span, Taken, spans};
 use crate::i18n::{t, t_with};
 use crate::notification;
@@ -56,6 +56,7 @@ pub fn pick(what: What, with_pointer: bool, capture: &Capture, last: Option<&Las
                 screens: vec![(screen.name.clone(), whole)],
                 place: None,
                 program: Some(window.program.clone()),
+                missing: None,
             };
             match capture::window_alone(window, with_pointer) {
                 Ok(picture) => {
@@ -120,6 +121,11 @@ pub fn wanted(request: &Request, captures: &Captures, origin: &Origin) -> Option
         pipe: *to == Place::Pipe,
         // A script reads the answer, a key has nobody else to tell.
         announce: *copy,
+        note: origin
+            .missing
+            .as_deref()
+            .map(sentences)
+            .filter(|note| !note.is_empty()),
         ..Wanted::default()
     })
 }
@@ -143,13 +149,12 @@ pub fn end(request: &Request, captures: &Captures, taken: &Taken) -> Ended {
     if !problems.is_empty() {
         return fail(request, &problems.join("\n"));
     }
-    let visible = taken.document.visible();
     if let Some(path) = last_frame::file_path() {
-        remember(&path, &taken.origin, visible);
+        remember(&path, &taken.origin, &taken.document);
     }
     let mut done = Done::default();
     done.add(&finished);
-    Ended::Done(done.report(Some(&request.ending), visible, &taken.origin))
+    Ended::Done(done.report(Some(&request.ending), &taken.document, &taken.origin))
 }
 
 /// Gives the reason to whoever can read it: a key has no terminal.
@@ -161,10 +166,10 @@ pub fn fail(request: &Request, problem: &str) -> Ended {
     Ended::Failed
 }
 
-/// Keeps in `path` the frame of a capture that was copied or saved, for the
+/// Keeps in `path` where the picture that was copied or saved comes from, for the
 /// next time.
-pub fn remember(path: &Path, origin: &Origin, visible: Frame) {
-    if let Some(last) = LastFrame::new(origin, visible)
+pub fn remember(path: &Path, origin: &Origin, document: &Document) {
+    if let Some(last) = LastFrame::new(origin, document.visible_in_the_capture())
         && let Err(error) = last.save(path)
     {
         tracing::warn!("the frame is not kept: {error}");

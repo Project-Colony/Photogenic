@@ -28,17 +28,25 @@ pub struct Guide<'a> {
     pub sentence: &'a str,
     /// The sentence says that something is wrong.
     pub is_warning: bool,
-    pub done: &'a str,
-    pub cancel: &'a str,
+    /// The two buttons, and the one that is the usual answer.
+    pub first: &'a str,
+    pub second: &'a str,
+    pub usual: Usual,
     /// The strip, for this many pixels at most.
     pub strip: Option<&'a dyn Fn(u32, u32) -> RgbaImage>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Usual {
+    First,
+    Second,
 }
 
 pub struct Drawn {
     pub picture: RgbaImage,
     /// The two buttons, in its pixels.
-    pub done: Rectangle,
-    pub cancel: Rectangle,
+    pub first: Rectangle,
+    pub second: Rectangle,
 }
 
 struct Sheet<'a> {
@@ -79,18 +87,34 @@ impl Sheet<'_> {
     }
 }
 
-/// `words` in lines that are not wider than `room`.
+/// `words` in lines that are not wider than `room`. The path of a program can be
+/// wider: it goes on after one of its slashes, if it can.
 fn in_lines(words: &str, font: Font, size: f32, room: f32) -> Vec<String> {
     let width = |words: &str| text::line(words, font, size, Point::ORIGIN, Colour::WHITE).1;
     let mut lines: Vec<String> = Vec::new();
     for word in words.split(' ') {
-        match lines.last_mut() {
-            Some(line) if width(&format!("{line} {word}")) <= room => {
-                line.push(' ');
-                line.push_str(word);
-            }
-            _ => lines.push(word.to_string()),
+        if let Some(line) = lines.last_mut()
+            && width(&format!("{line} {word}")) <= room
+        {
+            line.push(' ');
+            line.push_str(word);
+            continue;
         }
+        let mut word = word;
+        while width(word) > room {
+            let ends = word
+                .char_indices()
+                .map(|(at, letter)| at + letter.len_utf8());
+            let fits = ends.take_while(|end| width(&word[..*end]) <= room).last();
+            let slash = fits.and_then(|end| word[..end].rfind('/'));
+            let Some(end) = slash.map(|at| at + 1).or(fits) else {
+                break;
+            };
+            let (line, rest) = word.split_at(end);
+            lines.push(line.to_string());
+            word = rest;
+        }
+        lines.push(word.to_string());
     }
     lines
 }
@@ -147,9 +171,9 @@ impl Guide<'_> {
         }
         y += px(GAP);
         let button = |y| Rectangle::new(Point::new(left, y), Size::new(inside, px(BUTTON)));
-        let done = button(y);
-        let cancel = button(y + px(BUTTON + 6.0));
-        self.buttons(&mut sheet, done, cancel);
+        let first = button(y);
+        let second = button(y + px(BUTTON + 6.0));
+        self.buttons(&mut sheet, first, second);
         let mut picture = sheet.finish();
         if let Some(small) = small {
             let x = (pixels as u32 - small.width()) / 2;
@@ -157,8 +181,8 @@ impl Guide<'_> {
         }
         Drawn {
             picture,
-            done,
-            cancel,
+            first,
+            second,
         }
     }
 
@@ -167,7 +191,7 @@ impl Guide<'_> {
         let room = room * (glass.pixels / glass.scale);
         let size = px(LETTERS).round();
         let length = |words: &str, font| text::line(words, font, size, Point::ORIGIN, glass.ink).1;
-        let buttons = length(self.done, glass.bold) + length(self.cancel, glass.bold);
+        let buttons = length(self.first, glass.bold) + length(self.second, glass.bold);
         let around = px(SIDE + 6.0 + GAP + 2.0 * 26.0 + 6.0 + 9.0) + 2.0;
         let wanted = length(self.sentence, glass.font) + buttons + around;
         let width = wanted.max(px(BAR.width)).min(px(room.width));
@@ -178,13 +202,13 @@ impl Guide<'_> {
             let corner = Point::new(right - width, (height - px(BUTTON)) / 2.0);
             Rectangle::new(corner, Size::new(width, px(BUTTON)))
         };
-        let done = button(width - px(9.0), self.done);
-        let cancel = button(done.x - px(6.0), self.cancel);
-        self.buttons(&mut sheet, done, cancel);
+        let first = button(width - px(9.0), self.first);
+        let second = button(first.x - px(6.0), self.second);
+        self.buttons(&mut sheet, first, second);
         let line = size * text::LINE_HEIGHT;
         let left = px(SIDE + 6.0);
         // The two of them on one line each: what does not fit is not shown.
-        let sentence = in_lines(self.sentence, glass.font, size, cancel.x - left - px(GAP));
+        let sentence = in_lines(self.sentence, glass.font, size, second.x - left - px(GAP));
         let top = (height - 2.0 * line) / 2.0;
         sheet.write(self.size, glass.bold, Point::new(left, top), glass.ink);
         if let Some(sentence) = sentence.first() {
@@ -193,17 +217,25 @@ impl Guide<'_> {
         }
         Drawn {
             picture: sheet.finish(),
-            done,
-            cancel,
+            first,
+            second,
         }
     }
 
-    fn buttons(&self, sheet: &mut Sheet<'_>, done: Rectangle, cancel: Rectangle) {
+    fn buttons(&self, sheet: &mut Sheet<'_>, first: Rectangle, second: Rectangle) {
         let glass = sheet.glass;
-        let [red, green, blue] = glass.accent.0;
-        sheet.button(done, self.done, [red, green, blue, 255], glass.on_accent);
-        let Colour([red, green, blue]) = glass.ink;
-        sheet.button(cancel, self.cancel, [red, green, blue, 34], glass.ink);
+        let buttons = [
+            (first, self.first, Usual::First),
+            (second, self.second, Usual::Second),
+        ];
+        for (area, words, which) in buttons {
+            let (Colour([red, green, blue]), alpha, ink) = if which == self.usual {
+                (glass.accent, 255, glass.on_accent)
+            } else {
+                (glass.ink, 34, glass.ink)
+            };
+            sheet.button(area, words, [red, green, blue, alpha], ink);
+        }
     }
 }
 
@@ -231,8 +263,9 @@ mod tests {
             size: "1280 x 40000",
             sentence: "Trop vite. Revenez un peu en arrière, puis continuez plus lentement.",
             is_warning: true,
-            done: "Terminer",
-            cancel: "Annuler",
+            first: "Terminer",
+            second: "Annuler",
+            usual: Usual::First,
             strip: Some(&strip),
         };
         for scale in [1.0, 1.5, 2.0] {
@@ -246,17 +279,33 @@ mod tests {
             ] {
                 let Drawn {
                     picture,
-                    done,
-                    cancel,
+                    first,
+                    second,
                 } = guide.draw(room, &glass);
                 let (width, height) = picture.dimensions();
                 let all = Rectangle::with_size(Size::new(width as f32, height as f32));
                 let limit = room * scale;
                 assert!(all.width <= limit.width + 1.0, "{room:?} {width}");
                 assert!(all.height <= limit.height + 1.0, "{room:?} {height}");
-                assert!(done.is_within(&all) && cancel.is_within(&all), "{room:?}");
-                assert!(done.intersection(&cancel).is_none(), "{room:?}");
+                assert!(first.is_within(&all) && second.is_within(&all), "{room:?}");
+                assert!(first.intersection(&second).is_none(), "{room:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_path_goes_on_after_a_slash_and_loses_nothing() {
+        let glass = glass(1.0);
+        let words = "Tapez /home/ada/.local/share/colony/apps/photogenic/bin/photogenic scroll";
+        let width = |line: &str| text::line(line, glass.font, 12.0, Point::ORIGIN, glass.ink).1;
+        for room in [120.0, 200.0, 1000.0] {
+            let lines = in_lines(words, glass.font, 12.0, room);
+            assert!(lines.iter().all(|line| width(line) <= room), "{lines:?}");
+            assert_eq!(lines.concat().replace(' ', ""), words.replace(' ', ""));
+            let is_cut = |line: &&String| line.starts_with('/') && !line.ends_with('/');
+            assert!(room > 500.0 || lines.iter().filter(is_cut).count() == 0);
+        }
+        // One long name has no better place.
+        assert!(in_lines(&"x".repeat(90), glass.font, 12.0, 120.0).len() > 3);
     }
 }

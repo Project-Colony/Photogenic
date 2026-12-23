@@ -1,91 +1,26 @@
 //! How far a page has moved between two pictures of the same part of the screen.
 //!
 //! Each line is cut into cells, and a cell is worth its average brightness. Only
-//! the cells that differ from the ones above or below say anything: a blank
-//! line looks like every other. The cells that did not change are not part of the
-//! page either: a fixed header, a side bar. What is left votes for a distance,
-//! and the pixels have the last word.
+//! the cells that differ from the ones above say anything: a blank line looks like
+//! every other. The cells that did not change are not part of the page either: a
+//! fixed header, a side bar. What is left votes for the distances that are
+//! possible.
+//!
+//! The rows of a table can differ by one figure only, so that several distances
+//! look right. The pixels of the voters then say which of them explains what the
+//! others do not. When none of them does, there is no answer.
 
+use super::bars::Bars;
+use super::fit::{Fit, SURE};
+use super::page::{CELLS, Page, Side, cell_bytes, is_same, nothing};
+use super::stays::Stays;
+use super::votes::{PART, QUORUM, Trial, Voter, a_few, agrees, moving};
+use std::cmp::Reverse;
 use std::ops::{Range, RangeInclusive};
 
-/// The cells of a line.
-pub const CELLS: usize = 24;
-/// Two cells are the same up to this difference.
-const SAME: u8 = 2;
-/// The most cells that vote, for each of the two pictures.
-const VOTERS: usize = 400;
-/// The fewest that can decide.
-const QUORUM: usize = 14;
-/// What a cell that disagrees takes back. Three out of five have to agree: a
-/// film can play in the page.
-const AGAINST: f32 = 1.5;
-/// The most that the channels of two equal cells differ, on average: a desktop
-/// can round a colour in another way.
-const CLOSE: u32 = 4;
-
 /// A page that has moved by more than this share of the screen, or that is found
-/// again after a jump, has to be exactly the same: two parts of a list can differ by
-/// one number only.
+/// again after a jump, has to be exactly the same.
 const FAR: usize = 3;
-/// Among so many lines, one can differ.
-const EXACT: usize = 100;
-
-/// One picture of the part that scrolls, in lines across the way of the page.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Page {
-    /// The bytes of a line.
-    pub stride: usize,
-    /// Red, green, blue and alpha.
-    pub pixels: Vec<u8>,
-    pub sketch: Vec<[u8; CELLS]>,
-}
-
-impl Page {
-    /// `length` is the pixels of a line.
-    pub fn new(length: usize, pixels: Vec<u8>) -> Self {
-        let stride = length * 4;
-        let sketch = pixels.chunks_exact(stride).map(sketch_of).collect();
-        Self {
-            stride,
-            pixels,
-            sketch,
-        }
-    }
-
-    pub fn lines(&self) -> usize {
-        self.sketch.len()
-    }
-
-    pub fn line(&self, line: usize) -> &[u8] {
-        &self.pixels[line * self.stride..(line + 1) * self.stride]
-    }
-}
-
-/// The bytes of a cell, in a line of so many.
-fn cell_bytes(cell: usize, stride: usize) -> Range<usize> {
-    let pixels = stride / 4;
-    cell * pixels / CELLS * 4..(cell + 1) * pixels / CELLS * 4
-}
-
-fn sketch_of(line: &[u8]) -> [u8; CELLS] {
-    std::array::from_fn(|cell| {
-        let pixels = line[cell_bytes(cell, line.len())].as_chunks::<4>().0;
-        let light: u64 = pixels
-            .iter()
-            .map(|[red, green, blue, _]| {
-                u64::from(*red) * 77 + u64::from(*green) * 150 + u64::from(*blue) * 29
-            })
-            .sum();
-        (light / 256 / pixels.len().max(1) as u64) as u8
-    })
-}
-
-/// A cell that says something.
-#[derive(Debug, Clone, Copy)]
-struct Voter {
-    line: usize,
-    cell: usize,
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Motion {
@@ -97,116 +32,57 @@ pub enum Motion {
     Lost,
 }
 
-fn is_same(a: u8, b: u8) -> bool {
-    a.abs_diff(b) <= SAME
-}
-
-/// The cells of `page` that differ from the line above, and that are not the same
-/// in `other` at the same place.
-fn moving(page: &[[u8; CELLS]], other: &[[u8; CELLS]]) -> Vec<Voter> {
-    let mut voters = Vec::new();
-    for line in 1..page.len() {
-        for cell in 0..CELLS {
-            let now = page[line][cell];
-            let is_telling = !is_same(now, page[line - 1][cell]);
-            let is_fixed = other
-                .get(line)
-                .is_some_and(|other| is_same(now, other[cell]));
-            if is_telling && !is_fixed {
-                voters.push(Voter { line, cell });
-            }
-        }
-    }
-    voters
-}
-
-/// The cells of a header, of a footer or of a side bar: they say something, and did
-/// not change. What the page has under them cannot be compared.
-fn bars(old: &[[u8; CELLS]], new: &[[u8; CELLS]]) -> Vec<[bool; CELLS]> {
-    let is_bar = |line: usize, cell: usize| {
-        is_same(old[line][cell], new[line][cell])
-            && line > 0
-            && !is_same(new[line][cell], new[line - 1][cell])
-    };
-    let lines = 0..new.len().min(old.len());
-    let is_whole = |line: &usize| {
-        let mut cells = old[*line].iter().zip(new[*line]);
-        cells.all(|(old, new)| is_same(*old, new))
-    };
-    // All of the lines at both ends, with the blank between their words.
-    let top = lines.clone().take_while(is_whole).count();
-    let bottom = lines.end - lines.clone().rev().take_while(is_whole).count();
-    lines
-        .map(|line| {
-            let is_end = line < top || line >= bottom;
-            std::array::from_fn(|cell| is_end || is_bar(line, cell))
-        })
-        .collect()
-}
-
-fn is_barred(bars: &[[bool; CELLS]], line: usize, cell: usize) -> bool {
-    bars.get(line).is_some_and(|line| line[cell])
-}
-
-/// Some of them, from everywhere.
-fn a_few(voters: Vec<Voter>) -> Vec<Voter> {
-    let step = voters.len().div_ceil(VOTERS).max(1);
-    voters.into_iter().step_by(step).collect()
-}
-
-/// The cells that stay on the screen while the page moves: words of a header, of a
-/// side bar, of a button that floats. Empty before the first movement.
-#[derive(Debug, Clone, Default)]
-pub struct Stays(Vec<[bool; CELLS]>);
-
-impl Stays {
-    /// Learns from two pictures, the page having moved in between.
-    pub fn look(&mut self, old: &Page, new: &Page) {
-        self.0.resize(new.lines(), [false; CELLS]);
-        for (line, cell, is_kept) in telling(old, new) {
-            self.0[line][cell] |= is_kept;
-        }
-    }
-}
-
-/// The cells of `new` that say something, and whether each was there in `old`: the
-/// same to the last bit, with what is above it. The blank under a word looks like the
-/// one under another word.
-fn telling<'a>(old: &'a Page, new: &'a Page) -> impl Iterator<Item = (usize, usize, bool)> + 'a {
-    let is_kept = |line: usize, cell: usize| {
-        let bytes = cell_bytes(cell, new.stride);
-        is_same(new.sketch[line][cell], old.sketch[line][cell])
-            && new.line(line)[bytes.clone()] == old.line(line)[bytes]
-    };
-    (1..new.lines().min(old.lines()))
-        .flat_map(|line| (0..CELLS).map(move |cell| (line, cell)))
-        .filter(|(line, cell)| !is_same(new.sketch[*line][*cell], new.sketch[line - 1][*cell]))
-        .map(move |(line, cell)| (line, cell, is_kept(line, cell) && is_kept(line - 1, cell)))
-}
-
 /// How `new` has moved since `old`.
 pub fn between(old: &Page, new: &Page, stays: &Stays) -> Motion {
-    let come = moving(&new.sketch, &old.sketch);
-    let gone = moving(&old.sketch, &new.sketch);
-    if come.len() < QUORUM && gone.len() < QUORUM {
-        return Motion::Still;
-    }
-    let (come, gone) = (a_few(come), a_few(gone));
-    let bars = bars(&old.sketch, &new.sketch);
+    let is_known = |line, cell| stays.is_known(line, cell);
+    let bars = Bars::new(&old.sketch, &new.sketch);
+    let (before, after) = (old.side(is_known), new.side(is_known));
+    let come = moving(&after, &before);
+    let gone = moving(&before, &after);
     let most = new.lines() as isize - 1;
-    // Nothing that has moved is where it was, so 0 never wins.
-    match shift(&come, &gone, &old.sketch, &new.sketch, &bars, -most..=most) {
-        Some(by)
-            if is_true(&come, &gone, old, new, &bars, by)
-                && (by.unsigned_abs() * FAR <= new.lines()
-                    || is_exact(new, &old.pixels, by, |_, line, cell| {
-                        is_barred(&bars, line, cell)
-                    })) =>
-        {
-            Motion::By(by)
+    let within = -most..=most;
+    let still = Fit::new(&before, &after, 0);
+    // This explains what staying there does not. The few lines of a long way are not
+    // enough to say so.
+    let is_better = |fit: &Fit| {
+        let is_long = fit.voters() * PART < still.voters();
+        !is_long && fit.is_exact() && fit.against(&still).is_clear()
+    };
+    let has_moved = |left: &[Possible]| left.iter().any(|one| one.is_enough && is_better(&one.fit));
+    if come.len() < QUORUM && gone.len() < QUORUM {
+        // The pointer, or a clock. Or a few figures in a list that is all the same.
+        let voters = a_few(&moving(&after, &nothing()));
+        let is_enough = |fit: &Fit| fit.voters() >= SURE * QUORUM && fit.is_exact();
+        let left = possible(&voters, &[], &before, &after, within, None, is_enough);
+        return match the_one(&left) {
+            Some(fit) if fit.by != 0 => Motion::By(fit.by),
+            None if has_moved(&left) => Motion::Lost,
+            _ => Motion::Still,
+        };
+    }
+    let (come, gone) = (a_few(&come), a_few(&gone));
+    let is_enough = |fit: &Fit| {
+        if fit.by.unsigned_abs() * FAR > new.lines() {
+            fit.is_exact()
+        } else {
+            !fit.is_wrong_everywhere()
         }
-        _ if is_in_place(old, new, stays) => Motion::Still,
-        _ => Motion::Lost,
+    };
+    let left = possible(
+        &come,
+        &gone,
+        &before,
+        &after,
+        within,
+        Some(&bars),
+        is_enough,
+    );
+    // A header that slides in over a list can look as if the list had moved.
+    let is_still = || !has_moved(&left) && is_in_place(old, new, stays);
+    match the_one(&left) {
+        Some(fit) if is_better(fit) || !is_still() => Motion::By(fit.by),
+        None if !is_still() => Motion::Lost,
+        _ => Motion::Still,
     }
 }
 
@@ -230,160 +106,154 @@ pub struct Fixed {
 pub fn place_in(
     page: &Page,
     fixed: &Fixed,
+    stays: &Stays,
     known: &Known,
     within: RangeInclusive<isize>,
 ) -> Option<isize> {
-    let lines = fixed.top..page.lines().saturating_sub(fixed.bottom);
-    let is_moving = |cell| {
+    let is_beside = |cell| {
         let bytes = cell_bytes(cell, page.stride);
-        bytes.start >= fixed.moving.start * 4 && bytes.end <= fixed.moving.end * 4
+        bytes.start < fixed.moving.start * 4 || bytes.end > fixed.moving.end * 4
     };
-    let mut voters = moving(&page.sketch, &[]);
-    voters.retain(|voter| lines.contains(&voter.line) && is_moving(voter.cell));
-    let voters = a_few(voters);
-    let by = shift(&voters, &[], known.sketch, &page.sketch, &[], within)?;
-    let (mut same, mut others) = (0, 0);
-    for voter in &voters {
-        let line = usize::try_from(voter.line as isize + by).ok();
-        if let Some(line) = line.filter(|line| *line < known.sketch.len()) {
-            let line = &known.pixels[line * page.stride..(line + 1) * page.stride];
-            if is_same_cell(page.line(voter.line), line, voter.cell) {
-                same += 1;
-            } else {
-                others += 1;
-            }
-        }
-    }
     // The longer picture has the header at its top too, and the footer at its end.
-    let known_lines = fixed.top..known.sketch.len().saturating_sub(fixed.bottom);
-    let is_fixed = |side, line, cell| {
-        let lines = match side {
-            Side::Page => &lines,
-            Side::Known => &known_lines,
-        };
-        !lines.contains(&line) || !is_moving(cell)
+    // Whatever floats is still where the screen was at either end.
+    let is_under =
+        |line: usize, lines: usize| line < fixed.top || line >= lines.saturating_sub(fixed.bottom);
+    let (screen, lines) = (page.lines(), known.sketch.len());
+    let end = lines.saturating_sub(screen);
+    let new = page
+        .side(|line, cell| is_under(line, screen) || is_beside(cell) || stays.is_known(line, cell));
+    let old = Side {
+        stride: page.stride,
+        pixels: known.pixels,
+        sketch: known.sketch,
+        is_hidden: |line: usize, cell: usize| {
+            is_under(line, lines)
+                || is_beside(cell)
+                || stays.is_known(line, cell)
+                || line >= end && stays.is_known(line - end, cell)
+        },
     };
-    let is_found = agrees(same, others) && is_exact(page, known.pixels, by, is_fixed);
-    is_found.then_some(by)
+    let voters = a_few(&moving(&new, &nothing()));
+    let left = possible(&voters, &[], &old, &new, within, None, |fit| {
+        fit.voters() >= SURE * QUORUM && fit.is_exact()
+    });
+    the_one(&left).map(|fit| fit.by)
 }
 
-#[derive(Clone, Copy)]
-enum Side {
-    Page,
-    Known,
+/// A distance that the voters do not rule out.
+struct Possible {
+    trial: Trial,
+    fit: Fit,
+    /// It could be believed, if it were the only one.
+    is_enough: bool,
 }
 
-/// Whether the lines of `page` are the ones of `known`, `by` lines further, but for
-/// the cells that do not move, on one side or the other.
-fn is_exact(
-    page: &Page,
-    known: &[u8],
-    by: isize,
-    is_fixed: impl Fn(Side, usize, usize) -> bool,
-) -> bool {
-    let (mut all, mut others) = (0, 0);
-    for line in 0..page.lines() {
-        let Ok(there) = usize::try_from(line as isize + by) else {
-            continue;
-        };
-        let Some(known) = known.get(there * page.stride..(there + 1) * page.stride) else {
-            break;
-        };
-        let is_seen = |cell: &usize| {
-            !is_fixed(Side::Page, line, *cell) && !is_fixed(Side::Known, there, *cell)
-        };
-        let mut seen = (0..CELLS).filter(is_seen).peekable();
-        if seen.peek().is_some() {
-            all += 1;
-            others += usize::from(!seen.all(|cell| is_same_cell(page.line(line), known, cell)));
-        }
-    }
-    others * EXACT <= all
+/// The only distance that explains what is seen: the one that puts all of the others
+/// out of the question.
+fn the_one(left: &[Possible]) -> Option<&Fit> {
+    /// In a plain picture, the next lines look as good.
+    const NEXT: usize = 2;
+    let is_alone = |one: &&Possible| {
+        let by = one.fit.by;
+        let mut others = left.iter().filter(|other| other.fit.by != by);
+        one.is_enough
+            && others.all(|other| {
+                let is_next = by.abs_diff(other.fit.by) <= NEXT;
+                one.fit.beats(&other.fit, other.is_enough)
+                    || is_next
+                        && !other.fit.beats(&one.fit, true)
+                        && !other.trial.is_closer(&one.trial)
+            })
+    };
+    left.iter().find(is_alone).map(|one| &one.fit)
 }
 
-/// The distance that most voters agree on: a line of the new picture is so many
-/// lines further in the old one.
-fn shift(
+/// The distances that explain most of what the voters see: a line of the new picture is
+/// so many lines further in the old one. `is_enough` says whether one can be believed.
+fn possible<O, N>(
     come: &[Voter],
     gone: &[Voter],
-    old: &[[u8; CELLS]],
-    new: &[[u8; CELLS]],
-    bars: &[[bool; CELLS]],
+    old: &Side<O>,
+    new: &Side<N>,
     within: RangeInclusive<isize>,
-) -> Option<isize> {
-    let mut best: Option<(f32, isize)> = None;
-    for by in within {
-        let (mut same, mut others) = (0, 0);
-        let mut count = |voters: &[Voter], from: &[[u8; CELLS]], to: &[[u8; CELLS]], by: isize| {
-            for Voter { line, cell } in voters {
-                let place = usize::try_from(*line as isize + by).ok();
-                let there = place.filter(|line| !is_barred(bars, *line, *cell));
-                if let Some(there) = there.and_then(|line| to.get(line)) {
-                    if is_same(from[*line][*cell], there[*cell]) {
-                        same += 1;
-                    } else {
-                        others += 1;
-                    }
-                }
+    bars: Option<&Bars>,
+    is_enough: impl Fn(&Fit) -> bool,
+) -> Vec<Possible>
+where
+    O: Fn(usize, usize) -> bool,
+    N: Fn(usize, usize) -> bool,
+{
+    /// So many of the ones with the most voters, and of the ones that the fewest are
+    /// against.
+    const MOST: usize = 16;
+    let mut possible: Vec<(isize, usize, usize)> = within
+        .filter_map(|by| {
+            let (mut same, mut others) = (0, 0);
+            let mut count = |here: u8, there: Option<u8>| match there {
+                Some(there) if is_same(here, there) => same += 1,
+                Some(_) => others += 1,
+                None => {}
+            };
+            for Voter { line, cell } in come {
+                let there = old.seen(*line, by, *cell);
+                let there = there.map(|there| old.sketch[there][*cell]);
+                count(new.sketch[*line][*cell], there);
             }
-        };
-        count(come, new, old, by);
-        count(gone, old, new, -by);
-        if !agrees(same, others) {
-            continue;
-        }
-        let score = same as f32 - AGAINST * others as f32;
-        // In lines that repeat themselves, the shortest way is the right one.
-        let is_better = best.is_none_or(|(most, chosen)| {
-            score > most || score == most && by.unsigned_abs() < chosen.unsigned_abs()
-        });
-        if is_better {
-            best = Some((score, by));
-        }
-    }
-    best.map(|(_, by)| by)
-}
+            for Voter { line, cell } in gone {
+                let there = new.seen(*line, -by, *cell);
+                let there = there.map(|there| new.sketch[there][*cell]);
+                count(old.sketch[*line][*cell], there);
+            }
+            agrees(same, others).then_some((by, same, others))
+        })
+        .collect();
+    possible.sort_by_key(|(_, same, others)| Reverse(*same as isize - 2 * *others as isize));
+    let mut chosen: Vec<isize> = possible.iter().take(MOST).map(|(by, ..)| *by).collect();
+    possible.sort_by_key(|(_, same, others)| (others * 1000 / (same + others), Reverse(*same)));
+    chosen.extend(possible.iter().take(MOST).map(|(by, ..)| *by));
+    chosen.sort_unstable();
+    chosen.dedup();
 
-fn agrees(same: usize, others: usize) -> bool {
-    same >= QUORUM && same as f32 > AGAINST * others as f32
-}
-
-/// Whether the pixels say the same as the sketches.
-fn is_true(
-    come: &[Voter],
-    gone: &[Voter],
-    old: &Page,
-    new: &Page,
-    bars: &[[bool; CELLS]],
-    by: isize,
-) -> bool {
-    let (mut same, mut others) = (0, 0);
-    let come = come.iter().map(|voter| (voter, new, old, by));
-    let gone = gone.iter().map(|voter| (voter, old, new, -by));
-    for (voter, from, to, by) in come.chain(gone) {
-        let there = usize::try_from(voter.line as isize + by).ok();
-        let is_seen = |line: &usize| *line < to.lines() && !is_barred(bars, *line, voter.cell);
-        let Some(there) = there.filter(is_seen) else {
-            continue;
-        };
-        if is_same_cell(from.line(voter.line), to.line(there), voter.cell) {
-            same += 1;
-        } else {
-            others += 1;
-        }
-    }
-    agrees(same, others)
-}
-
-fn is_same_cell(a: &[u8], b: &[u8], cell: usize) -> bool {
-    let bytes = cell_bytes(cell, a.len());
-    let (a, b) = (&a[bytes.clone()], &b[bytes]);
-    let apart: u32 = a
+    let trials = chosen
         .iter()
-        .zip(b)
-        .map(|(a, b)| u32::from(a.abs_diff(*b)))
-        .sum();
-    apart <= CLOSE * a.len() as u32
+        .filter_map(|by| Trial::new(*by, come, gone, old, new));
+    let trials: Vec<Trial> = trials.collect();
+    let is_left: Vec<bool> = trials
+        .iter()
+        .map(|trial| !trials.iter().any(|other| other.beats(trial)))
+        .collect();
+    let left = trials
+        .into_iter()
+        .zip(is_left)
+        .filter(|(_, is_left)| *is_left);
+    left.map(|(trial, _)| {
+        let mut fit = Fit::new(old, new, trial.by);
+        if let Some(bars) = bars {
+            fit = fit.beside(bars);
+        }
+        let is_enough = fit.is_seen() && is_enough(&fit);
+        Possible {
+            trial,
+            fit,
+            is_enough,
+        }
+    })
+    .collect()
+}
+
+/// The cells of `new` that say something, and whether each was there in `old`: the
+/// same to the last bit, with what is above it. The blank under a word looks like the
+/// one under another word.
+fn telling<'a>(old: &'a Page, new: &'a Page) -> impl Iterator<Item = (usize, usize, bool)> + 'a {
+    let is_kept = |line: usize, cell: usize| {
+        let bytes = cell_bytes(cell, new.stride);
+        is_same(new.sketch[line][cell], old.sketch[line][cell])
+            && new.line(line)[bytes.clone()] == old.line(line)[bytes]
+    };
+    (1..new.lines().min(old.lines()))
+        .flat_map(|line| (0..CELLS).map(move |cell| (line, cell)))
+        .filter(|(line, cell)| new.is_telling(*line, *cell))
+        .map(move |(line, cell)| (line, cell, is_kept(line, cell) && is_kept(line - 1, cell)))
 }
 
 /// Whether the page is where it was, and only a part of it is not the same: a film
@@ -400,29 +270,23 @@ pub fn is_in_place(old: &Page, new: &Page, stays: &Stays) -> bool {
     const FEW: usize = 3;
     let (mut changed, mut same) = ([0; CELLS], [0; CELLS]);
     for (line, cell, is_kept) in telling(old, new) {
-        if !is_kept {
-            changed[cell] += 1;
-        } else if !is_barred(&stays.0, line, cell) {
+        if stays.is_known(line, cell) {
+            continue;
+        }
+        if is_kept {
             same[cell] += 1;
+        } else {
+            changed[cell] += 1;
         }
     }
     let columns = (0..CELLS).filter(|cell| changed[*cell] >= FEW);
     let (changed, same) = columns.fold((0, 0), |(all, kept), cell| {
         (all + changed[cell], kept + same[cell])
     });
-    let times = if stays.0.is_empty() { UNKNOWN } else { KNOWN };
-    changed < QUORUM || same >= 2 * QUORUM && same * times >= changed
-}
-
-/// How many lines did not change, from the first one down and from the last one
-/// up.
-pub fn fixed_ends(old: &Page, new: &Page) -> (usize, usize) {
-    let is_fixed = |line: &usize| is_close_line(old.line(*line), new.line(*line));
-    let first = (0..new.lines()).take_while(is_fixed).count();
-    let last = (0..new.lines()).rev().take_while(is_fixed).count();
-    (first, last)
-}
-
-fn is_close_line(a: &[u8], b: &[u8]) -> bool {
-    a == b || a.iter().zip(b).all(|(a, b)| a.abs_diff(*b) <= SAME)
+    let times = if stays.is_empty() { UNKNOWN } else { KNOWN };
+    let is_most = same >= 2 * QUORUM && same * times >= changed;
+    let is_hidden = |line, cell| stays.is_known(line, cell);
+    // The numbers of a list change too, when it has gone by whole rows.
+    (changed < QUORUM || is_most)
+        && !Fit::new(&old.side(is_hidden), &new.side(is_hidden), 0).is_wrong_everywhere()
 }

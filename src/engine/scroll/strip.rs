@@ -5,10 +5,10 @@
 //! too large to be followed, it goes on in another part, and the two are joined
 //! once the user has come back over what is between them.
 
-use super::motion::{
-    CELLS, Fixed, Known, Motion, Page, Stays, between, fixed_ends, is_in_place, place_in,
-};
+use super::motion::{Fixed, Known, Motion, between, is_in_place, place_in};
+use super::page::{CELLS, Page};
 use super::sides::{Sides, plain_line};
+use super::stays::Stays;
 use crate::engine::open::{MAX_PIXELS, MAX_SIDE};
 use image::RgbaImage;
 use image::imageops::{FilterType, resize};
@@ -60,11 +60,9 @@ pub struct Strip {
     part: usize,
     at: isize,
     last: Page,
-    /// The last movement went towards the start.
+    /// What came last came before the start. A jump to an unknown place is taken for
+    /// one to that side.
     goes_back: bool,
-    /// What stays at the top and at the bottom of the screen, in lines: the least
-    /// that was seen.
-    fixed: Option<(usize, usize)>,
     sides: Sides,
     stays: Stays,
     /// The last picture that could not be placed, and how many times it came.
@@ -114,7 +112,6 @@ impl Strip {
             parts: Vec::new(),
             part: 0,
             at: 0,
-            fixed: None,
             sides: Sides::new(last.stride),
             stays: Stays::default(),
             goes_back: false,
@@ -218,13 +215,11 @@ impl Strip {
                 Step::Still
             }
             Motion::By(by) => {
-                let (top, bottom) = fixed_ends(&self.last, &page);
-                let (least_top, least_bottom) = self.fixed.unwrap_or((top, bottom));
-                self.fixed = Some((top.min(least_top), bottom.min(least_bottom)));
+                let has_moved = self.stays.look(&self.last, &page, by);
+                let (top, bottom) = self.stays.ends();
                 let between_ends = top..page.lines().saturating_sub(bottom);
-                self.sides.look(&self.last, &page, by, between_ends);
-                self.stays.look(&self.last, &page);
-                self.goes_back = by < 0;
+                self.sides
+                    .look(&self.last, &page, by, between_ends, &has_moved);
                 self.place(page, self.part, self.at + by)
             }
             Motion::Lost => match self.find(&page) {
@@ -236,7 +231,7 @@ impl Strip {
 
     /// Something has changed where the page is: a picture that came late, for one.
     fn refresh(&mut self, page: Page) {
-        let (top, _) = self.fixed.unwrap_or_default();
+        let (top, _) = self.stays.ends();
         let from = top.max(page.lines() / EDGE);
         let part = &mut self.parts[self.part];
         if self.at + page.lines() as isize == part.lines() as isize {
@@ -247,7 +242,7 @@ impl Strip {
 
     /// What does not move, as far as it is known.
     fn fixed(&self) -> Fixed {
-        let (top, bottom) = self.fixed.unwrap_or_default();
+        let (top, bottom) = self.stays.ends();
         let [left, right] = self.sides.bars();
         Fixed {
             top,
@@ -274,12 +269,12 @@ impl Strip {
             sketch: &part.sketch,
             pixels: &part.pixels,
         };
-        place_in(page, &self.fixed(), &known, within)
+        place_in(page, &self.fixed(), &self.stays, &known, within)
     }
 
     /// `page` is at the line `at` of a part.
     fn place(&mut self, page: Page, part: usize, at: isize) -> Step {
-        let (top, bottom) = self.fixed.unwrap_or_default();
+        let (top, bottom) = self.stays.ends();
         let lines = page.lines();
         let known = self.parts[part].lines();
         let mut at = at;
@@ -300,6 +295,7 @@ impl Strip {
             let room = self.room(at + lines, known);
             self.parts[part].write(at + from, &page, from);
             self.parts[part].truncate(room, page.stride);
+            self.goes_back = false;
             step = Step::Grew;
         } else if at < 0 {
             let new = at.unsigned_abs();
@@ -309,6 +305,7 @@ impl Strip {
             self.parts[part].write_before(to - new, &page, to);
             self.parts[part].truncate(room, page.stride);
             at = 0;
+            self.goes_back = true;
             step = Step::Grew;
         }
         self.at = at;
@@ -331,12 +328,15 @@ impl Strip {
 
     /// Nothing is known around `page`. Once it stays there, it starts a part.
     fn lose(&mut self, page: Page) -> Step {
-        let times = match self.lost.take() {
-            Some((before, times)) if between(&before, &page, &self.stays) == Motion::Still => {
-                times + 1
+        let mut times = 1;
+        if let Some((before, already)) = self.lost.take() {
+            match between(&before, &page, &self.stays) {
+                Motion::Still => times += already,
+                // The page is still going somewhere: this is the way of the jump.
+                Motion::By(by) => self.goes_back = by < 0,
+                Motion::Lost => {}
             }
-            _ => 1,
-        };
+        }
         if times < SETTLED {
             self.lost = Some((page, times));
             return Step::Lost;
@@ -358,34 +358,51 @@ impl Strip {
         }
     }
 
-    /// Joins the part in use to the one before or after it, once the last picture
-    /// shows the end of one and the start of the other.
+    /// Joins the part in use to another one, once the last picture shows the end of
+    /// one and the start of the other. It can be any of them: which side of the others
+    /// a jump went to was a guess.
     fn join(&mut self) {
         let lines = self.last.lines() as isize;
+        let here = self.parts[self.part].lines() as isize;
         let is_at_the_start = self.at < lines / 2;
-        if self.part > 0 && is_at_the_start {
-            let before = &self.parts[self.part - 1];
-            let known = before.lines() as isize;
-            if let Some(at) = self.place_in(&self.last, before, known - lines + 1..=known - 1) {
-                self.merge(self.part - 1, at - self.at);
+        let is_at_the_end = self.at + lines + lines / 2 > here;
+        for (index, other) in self.parts.iter().enumerate() {
+            if index == self.part {
+                continue;
+            }
+            let known = other.lines() as isize;
+            if is_at_the_start
+                && let Some(at) = self.place_in(&self.last, other, known - lines + 1..=known - 1)
+            {
+                self.merge(index, self.part, at - self.at);
                 return;
             }
-        }
-        let known = self.parts[self.part].lines() as isize;
-        if self.part + 1 < self.parts.len() && self.at + lines + lines / 2 > known {
-            let after = &self.parts[self.part + 1];
-            if let Some(at) = self.place_in(&self.last, after, 1 - lines..=lines / 2) {
-                self.merge(self.part, self.at - at);
+            if is_at_the_end
+                && let Some(at) = self.place_in(&self.last, other, 1 - lines..=lines / 2)
+            {
+                self.merge(self.part, index, self.at - at);
+                return;
             }
         }
     }
 
-    /// The first line of the part after `first` is the line `offset` of it.
-    fn merge(&mut self, first: usize, offset: isize) {
-        let (top, bottom) = self.fixed.unwrap_or_default();
-        let second = self.parts.remove(first + 1);
+    /// The first line of the part `second` is the line `offset` of the part `first`.
+    /// They become one, where the one that is not in use was.
+    fn merge(&mut self, first: usize, second: usize, offset: isize) {
+        let (top, bottom) = self.stays.ends();
         let stride = self.last.stride;
-        let part = &mut self.parts[first];
+        let part = std::mem::take(&mut self.parts[first]);
+        let second_part = std::mem::take(&mut self.parts[second]);
+        if self.part == second {
+            self.at += offset;
+        }
+        let mut place = if self.part == second { first } else { second };
+        self.parts.remove(self.part);
+        place -= usize::from(place > self.part);
+        self.part = place;
+        self.parts[place] = part;
+        let part = &mut self.parts[place];
+        let second = second_part;
         // Without the header of the second one, nor the footer of the first one.
         let from = top.max((-offset).max(0) as usize).min(second.lines());
         let limit = part.lines().saturating_sub(bottom);
@@ -397,16 +414,12 @@ impl Strip {
         let more = &second.pixels[from * stride..];
         part.pixels.reserve_exact(more.len());
         part.pixels.extend_from_slice(more);
-        if self.part > first {
-            self.part = first;
-            self.at += offset;
-        }
     }
 
     /// The lines of each part that are in the picture: the header is only in the
     /// first one, and the footer in the last one.
     fn kept(&self) -> Vec<Range<usize>> {
-        let (top, bottom) = self.fixed.unwrap_or_default();
+        let (top, bottom) = self.stays.ends();
         let last = self.parts.len() - 1;
         let parts = self.parts.iter().enumerate();
         parts
@@ -481,7 +494,7 @@ impl Strip {
 
     /// Paints the side bars again, once, beside the first lines.
     fn paint_sides(&mut self) {
-        let (top, bottom) = self.fixed.unwrap_or_default();
+        let (top, bottom) = self.stays.ends();
         let lines = top..self.last.lines().saturating_sub(bottom).max(top);
         let kept = self.kept();
         let count = kept.iter().map(Range::len).sum::<usize>() + (kept.len() - 1) * GAP;

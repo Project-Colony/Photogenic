@@ -145,7 +145,9 @@ impl Editor {
         let middle = visible.to_rectangle().center();
         let of = |axis: Axis| {
             let joins = self.document.cuts().joins(axis).enumerate();
-            let is_seen = move |join: u32| axis.of(visible).contains(&join);
+            // At the edge there is only one half.
+            let seen = axis.of(visible);
+            let is_seen = move |join: u32| seen.start < join && join < seen.end;
             joins
                 .filter(move |(_, join)| is_seen(*join))
                 .map(move |(index, join)| {

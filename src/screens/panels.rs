@@ -448,17 +448,19 @@ fn beside_a_text(text: Rectangle, size: Size, places: &Places) -> Point {
 }
 
 /// A pill in the middle of the window, `bottom` points above its end.
+/// In the middle of the first `room` of the window, and at most so wide.
 fn pill<'a>(
     look: &Look,
     content: impl Into<Element<'a, Message>>,
     bottom: f32,
-    places: &Places,
+    room: f32,
+    most: f32,
 ) -> Element<'a, Message> {
     let pill = panel(look, content)
         .padding(Padding::from([look.px(11.0), look.px(20.0)]))
-        .max_width(places.window.width - 24.0);
+        .max_width(most.min(room - 24.0));
     container(pill)
-        .width(Length::Fill)
+        .width(room)
         .height(Length::Fill)
         .align_x(Horizontal::Center)
         .align_y(Vertical::Bottom)
@@ -466,9 +468,11 @@ fn pill<'a>(
         .into()
 }
 
+/// A message above the bar. `paper` is the small view, which stays in sight.
 pub fn notice<'a>(
     notice: &Notice,
     bottom: f32,
+    paper: Option<Rectangle>,
     look: &Look,
     places: &Places,
 ) -> Element<'a, Message> {
@@ -487,7 +491,10 @@ pub fn notice<'a>(
     ]
     .spacing(look.px(10.0))
     .align_y(Vertical::Center);
-    pill(look, content, bottom, places)
+    let (room, most) = paper.map_or((places.window.width, places.window.width), |paper| {
+        places.beside_the_small_view(paper, look.px(420.0))
+    });
+    pill(look, content, bottom, room, most)
 }
 
 pub fn opening<'a>(look: &Look, places: &Places) -> Element<'a, Message> {
@@ -704,7 +711,7 @@ pub fn how_to_choose<'a>(
     if choosing.pointer().is_some_and(is_near) || loupe.is_some_and(is_under) {
         return space().into();
     }
-    pill(look, line, bottom, places)
+    pill(look, line, bottom, places.window.width, places.window.width)
 }
 
 /// The width of words in the letters of the pills, which all have the same.

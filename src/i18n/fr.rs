@@ -488,7 +488,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("scroll_start", "Faites défiler la page, à votre rythme."),
     (
         "scroll_going",
-        "Continuez jusqu’au bout. Remonter n’ajoute rien.",
+        "Continuez jusqu’au bout. Repasser sur une partie n’ajoute rien.",
     ),
     (
         "scroll_lost",
@@ -500,11 +500,17 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     ("scroll_done", "Terminer"),
     ("scroll_cancel", "Annuler"),
+    (
+        "scroll_sure",
+        "Abandonner cette page\u{a0}? Rien n’en est enregistré.",
+    ),
+    ("scroll_drop", "Abandonner"),
+    ("scroll_keep", "Continuer"),
     ("scroll_begin", "Commencer"),
     ("scroll_alone_title", "Cette zone remplit l’écran"),
     (
         "scroll_alone",
-        "Rien ne peut s’afficher à côté. Faites défiler la page, puis appuyez de nouveau sur une touche de capture de Photogenic pour terminer.",
+        "Rien ne peut s’afficher à côté. Faites défiler la page, puis appuyez sur une touche de capture de Photogenic pour terminer. Cette commande le fait aussi\u{a0}: {command}",
     ),
     (
         "scroll_one_screen",
@@ -520,8 +526,9 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "scroll_has_gaps",
-        "Les bandes rayées sont des morceaux de la page passés trop vite. L’outil Recadrer peut les couper.",
+        "Les bandes rayées sont des morceaux de la page passés trop vite. Ce qu’elles séparent n’est pas toujours dans l’ordre.",
     ),
+    ("scroll_cut_them", "L’outil Recadrer peut les couper."),
     (
         "scroll_full",
         "L’image a atteint la plus grande taille, 40\u{a0}000 pixels ou 200 millions en tout\u{a0}: la capture s’est arrêtée.",

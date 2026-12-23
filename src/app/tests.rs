@@ -12,6 +12,7 @@ use crate::engine::document::object::{Dress, Object, Shape};
 use crate::engine::document::variants::Trim;
 use crate::engine::finish::{Copied, Destination};
 use crate::engine::geometry::Frame;
+use crate::engine::scroll::Missing;
 use crate::engine::span::tests::{capture as capture_of, screen};
 use crate::i18n::{Locale, set_locale};
 use crate::preferences::tests::Folder;
@@ -2076,7 +2077,7 @@ fn what_scrolls_is_chosen_like_a_region_and_comes_back_as_work() {
                 &Origin {
                     screens: vec![("DP-1".to_string(), Frame::new(0, 0, 1160, 560))],
                     place: Some(Frame::new(0, 0, 1160, 560)),
-                    program: None,
+                    ..Origin::default()
                 },
                 TERMINAL,
             )
@@ -2092,9 +2093,7 @@ fn what_scrolls_is_chosen_like_a_region_and_comes_back_as_work() {
         assert!(matches!(bench.app.stage, Stage::Home { .. }));
         let strip = crate::scrolling::Scrolled {
             picture: (*blank(500, 9000)).clone(),
-            gaps: 1,
-            is_full: false,
-            problem: None,
+            missing: vec![Missing::Gaps],
         };
         let origin = Origin::default();
         let answer = Some(Ok(Some(Arc::new(strip))));
@@ -2237,5 +2236,155 @@ fn a_band_closes_under_the_hand_and_one_step_brings_it_back() {
         // The switch of the tear is kept.
         bench.update(Message::Tears(false));
         assert!(!editor(&bench).document().has_tears() && !bench.app.prefs.tears);
+    });
+}
+
+fn a_strip(bench: &mut Bench, missing: Vec<Missing>) {
+    let monitor = crate::scrolling::Monitor {
+        name: "DP-2".to_string(),
+        size: Size::new(1160.0, 560.0),
+        scale: 1.0,
+    };
+    let plan = crate::scrolling::Plan {
+        region: TERMINAL,
+        monitors: vec![monitor],
+    };
+    let strip = crate::scrolling::Scrolled {
+        picture: (*blank(500, 3000)).clone(),
+        missing,
+    };
+    let origin = Origin {
+        screens: vec![("DP-2".to_string(), Frame::new(1160, 0, 1160, 560))],
+        ..Origin::default()
+    };
+    let strip = Some(Ok(Some(Arc::new(strip))));
+    bench.update(Message::Scrolled(scrolled::Strip { plan, origin }, strip));
+}
+
+/// The file is there, and the command says that it is not all of the page.
+#[test]
+fn a_script_is_told_what_a_page_lacks() {
+    with_globals(|| {
+        for missing in [
+            vec![],
+            vec![Missing::Gaps],
+            vec![Missing::Rest, Missing::Gaps],
+            vec![Missing::Screen],
+        ] {
+            let folder = Folder::new("app-strip-straight");
+            let file = folder.0.join("strip.png");
+            let mut bench = choosing(&folder);
+            bench.app.request = Some(Request {
+                ending: Ending::Straight {
+                    copy: false,
+                    to: Place::File(file.clone()),
+                },
+                json: true,
+                ..Request::new(What::Scroll)
+            });
+            a_strip(&mut bench, missing.clone());
+            assert!(file.is_file() && bench.has_ended);
+            let is_whole = missing.is_empty();
+            let report = match bench.app.outcome.take() {
+                Some(Ended::Done(report)) if is_whole => report,
+                Some(Ended::Partly(report)) if !is_whole => report,
+                other => panic!("{other:?} for {missing:?}"),
+            };
+            assert_eq!(report.missing, Some(missing));
+            assert_eq!(report.monitor.as_deref(), Some("DP-2"));
+        }
+    });
+}
+
+/// Nobody else says it when the picture is only copied.
+#[test]
+fn a_notification_says_what_a_page_lacks() {
+    with_globals(|| {
+        let request = Request {
+            ending: Ending::Straight {
+                copy: true,
+                to: Place::Folder,
+            },
+            ..Request::new(What::Scroll)
+        };
+        let folder = Folder::new("app-strip-note");
+        let captures = prefs(&folder).captures;
+        let note = |missing| {
+            let origin = Origin {
+                missing,
+                ..Origin::default()
+            };
+            crate::quick::wanted(&request, &captures, &origin)
+                .unwrap()
+                .note
+        };
+        assert_eq!(note(None), None);
+        assert_eq!(note(Some(vec![])), None);
+        assert!(note(Some(vec![Missing::Rest])).is_some());
+    });
+}
+
+#[test]
+fn the_editor_says_everything_that_a_page_lacks() {
+    with_globals(|| {
+        let folder = Folder::new("app-strip-editor");
+        let mut bench = choosing(&folder);
+        a_strip(&mut bench, vec![Missing::Rest, Missing::Gaps]);
+        let said = &bench.app.notice.as_ref().unwrap().text;
+        for missing in [Missing::Rest, Missing::Gaps] {
+            assert!(said.contains(missing.sentence()), "{said}");
+        }
+    });
+}
+
+/// The place on the screen is the one that was chosen, whatever was cut out of it.
+#[test]
+fn a_capture_is_taken_again_whole_after_a_cut() {
+    with_globals(|| {
+        let folder = Folder::new("app-again-cut");
+        let mut bench = choosing(&folder);
+        bench.drag(&[(200.0, 100.0), (300.0, 200.0), (700.0, 450.0)]);
+        let region = kept(&bench);
+        variant(&mut bench, Tool::Crop, Variant::Crop(Trim::Band));
+        bench.settle();
+        let view = bench.app.desk().unwrap().table.view.clone();
+        let from = view.to_window(Point::new(400.0, 150.0));
+        let to = view.to_window(Point::new(402.0, 250.0));
+        bench.drag(&[(from.x, from.y), (to.x, to.y)]);
+        assert_eq!(kept(&bench).height, region.height - 100);
+        bench.update(Message::Finish(Way::Save, After::Stay));
+        let mut bench = choosing(&folder);
+        bench.write("r");
+        assert_eq!(kept(&bench), region);
+    });
+}
+
+/// What ends at an earlier join is a crop: there is no other half to give back.
+#[test]
+fn a_join_at_the_edge_has_no_tear_and_no_handle() {
+    with_globals(|| {
+        let folder = Folder::new("app-edge-join");
+        let mut bench = editing(&folder);
+        variant(&mut bench, Tool::Crop, Variant::Crop(Trim::Band));
+        bench.settle();
+        let cut = |bench: &mut Bench, from: f32, to: f32| {
+            let view = bench.app.desk().unwrap().table.view.clone();
+            let place = |y| view.to_window(Point::new(300.0, y));
+            let (from, to) = (place(from), place(to));
+            bench.drag(&[(from.x, from.y), (to.x, to.y)]);
+            bench.settle();
+        };
+        cut(&mut bench, 200.0, 300.0);
+        assert_eq!(editor(&bench).handles().len(), 1);
+        let file = crate::engine::render::flatten(editor(&bench).document());
+        let row =
+            |file: &RgbaImage, y: u32| (0..60).map(|x| *file.get_pixel(x, y)).collect::<Vec<_>>();
+        assert_ne!(row(&file, 200), row(&file, 150), "torn");
+        cut(&mut bench, 200.0, -30.0);
+        let document = editor(&bench).document();
+        assert_eq!(document.visible().y, 200);
+        assert!(editor(&bench).handles().is_empty());
+        let file = crate::engine::render::flatten(document);
+        assert_eq!(row(&file, 0), row(&file, 50));
     });
 }

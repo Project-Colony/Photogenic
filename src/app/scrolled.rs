@@ -4,6 +4,8 @@ use super::{App, LONG_NOTICE, Message, Stage};
 use crate::engine::background;
 use crate::engine::capture::CaptureError;
 use crate::engine::document::Document;
+use crate::engine::geometry::Frame;
+use crate::engine::scroll::{Missing, sentences};
 use crate::engine::span::{Origin, Taken};
 use crate::i18n::t;
 use crate::quick;
@@ -23,7 +25,10 @@ pub type Answer = Option<Result<Option<Arc<Scrolled>>, CaptureError>>;
 
 impl App {
     /// The window and the frozen screens leave: what is under them scrolls.
-    pub(super) fn scroll(&mut self, plan: Plan, taken: Taken) -> Task<Message> {
+    pub(super) fn scroll(&mut self, plan: Plan, mut taken: Taken) -> Task<Message> {
+        // Without a place, the first screen is the one that is told.
+        let is_followed = |(name, _): &(String, Frame)| *name == plan.monitors[0].name;
+        taken.origin.screens.retain(is_followed);
         self.stage = Stage::Home { problem: None };
         self.veil = None;
         // The window that closes is not the end of the program.
@@ -62,7 +67,10 @@ impl App {
         let document = Document::new(Arc::new(scrolled.picture), monitor.scale).with_work();
         let taken = Taken {
             document,
-            origin: strip.origin,
+            origin: Origin {
+                missing: Some(scrolled.missing.clone()),
+                ..strip.origin
+            },
         };
         if self.is_straight() {
             return self.end_straight(taken);
@@ -73,15 +81,17 @@ impl App {
         self.resize(monitor.size, monitor.scale);
         self.show_taken(taken);
         self.start_readable();
-        let said = if let Some(problem) = &scrolled.problem {
-            tracing::warn!("the strip has ended: {problem:?}");
-            self.warn(t("scroll_cut_short").to_string())
-        } else if scrolled.gaps > 0 {
-            self.say_for(t("scroll_has_gaps").to_string(), LONG_NOTICE)
-        } else if scrolled.is_full {
-            self.say_for(t("scroll_full").to_string(), LONG_NOTICE)
-        } else {
+        let missing = &scrolled.missing;
+        let mut said = sentences(missing);
+        if missing.contains(&Missing::Gaps) {
+            said = format!("{said} {}", t("scroll_cut_them"));
+        }
+        let said = if missing.is_empty() {
             Task::none()
+        } else if missing.contains(&Missing::Screen) {
+            self.warn(said)
+        } else {
+            self.say_for(said, LONG_NOTICE)
         };
         Task::batch([opened.discard(), self.load_photos(false), said])
     }

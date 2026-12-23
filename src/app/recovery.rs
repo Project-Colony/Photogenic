@@ -11,10 +11,21 @@ use std::time::Duration;
 
 /// A hand that draws changes the picture at each move: this waits for it.
 const PAUSE: Duration = Duration::from_millis(800);
-/// Writing one of 100 million pixels takes seconds: this many of them add a second
-/// to the pause, beyond the first `USUAL` ones.
+/// Writing one of 100 million pixels takes seconds: once it has been written, this
+/// many of them add a second to the pause, beyond the first `USUAL` ones.
 const A_SECOND: u64 = 1_000_000;
 const USUAL: u64 = 40_000_000;
+
+/// Before the work on so many pixels is written. All of it could be lost until the
+/// first time.
+fn pause(pixels: u64, is_written: bool) -> Duration {
+    let more = if is_written {
+        pixels.saturating_sub(USUAL) / A_SECOND
+    } else {
+        0
+    };
+    PAUSE + Duration::from_secs(more)
+}
 
 /// What is written of the picture on the table.
 #[derive(Default)]
@@ -47,11 +58,10 @@ impl App {
         let frame = document.frame();
         self.recovery.is_busy = true;
         let pixels = u64::from(frame.width) * u64::from(frame.height);
-        let more = Duration::from_secs(pixels.saturating_sub(USUAL) / A_SECOND);
         let pause = if cfg!(test) {
             Duration::ZERO
         } else {
-            PAUSE + more
+            pause(pixels, self.recovery.written.is_some())
         };
         let wait = background::run(move || std::thread::sleep(pause));
         Task::perform(wait, |_| Message::KeepWork)
@@ -115,5 +125,17 @@ impl App {
         if let Some(source) = recovery.source {
             unfinished::discard(&source);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_page_is_written_at_once_and_then_from_time_to_time() {
+        assert_eq!(pause(200_000_000, false), PAUSE);
+        assert!(pause(200_000_000, true) > Duration::from_secs(60));
+        assert_eq!(pause(3_000_000, true), PAUSE);
     }
 }

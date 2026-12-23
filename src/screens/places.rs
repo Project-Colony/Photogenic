@@ -43,6 +43,8 @@ pub struct Places {
     /// Where the button around the name ends.
     pub under_header: f32,
     pub header_side: f32,
+    /// The width of one, in the name and in the size.
+    pub letter: f32,
     pub shows_size: bool,
     pub shows_pile: bool,
     pub pile_unit: f32,
@@ -102,6 +104,7 @@ impl Places {
             header,
             under_header: header + look.sz(17.0) * 0.65 + look.px(5.0),
             header_side,
+            letter,
             // "Photogenic" and "1920 x 1080   100 %".
             shows_size: window.width > 2.0 * header_side + 34.0 * letter,
             // Below the name, and with some of the picture left beside it.
@@ -208,6 +211,42 @@ impl Places {
         let paper = Rectangle::new(corner, paper);
         let middle = Vector::new(size.width / 2.0, size.height / 2.0);
         (paper, Rectangle::new(paper.center() - middle, size))
+    }
+
+    /// The corners under the name and the size, when they would go through one of
+    /// them.
+    pub fn clear_of_the_labels(&self, corners: Rectangle) -> Rectangle {
+        const APART: f32 = 5.0;
+        // "Photogenic", and "1920 x 1080   100 %".
+        let (left, right) = (corners.x, corners.x + corners.width);
+        let sides = [(left, 10.0, false), (right, 19.0, true)];
+        let is_through = sides.into_iter().any(|(side, letters, is_size)| {
+            let label = self.label(letters * self.letter, is_size).expand(APART);
+            corners.y < label.y + label.height && (label.x..label.x + label.width).contains(&side)
+        });
+        if !is_through {
+            return corners;
+        }
+        let top = self.under_header + APART * self.unit;
+        let lost = (top - corners.y).max(0.0);
+        Rectangle::new(
+            Point::new(corners.x, corners.y + lost),
+            Size::new(corners.width, (corners.height - lost).max(0.0)),
+        )
+    }
+
+    /// How far from the left a message goes, so that it leaves the small view in
+    /// sight, and how wide it can be. It is in the middle of the window when that
+    /// leaves it `enough`.
+    pub fn beside_the_small_view(&self, paper: Rectangle, enough: f32) -> (f32, f32) {
+        const APART: f32 = 12.0;
+        let end = paper.x - APART;
+        let in_the_middle = 2.0 * end - self.window.width;
+        if in_the_middle >= enough {
+            (self.window.width, in_the_middle)
+        } else {
+            (end, end - APART)
+        }
     }
 
     /// Where the name of the program is written, or the size at the other side.
