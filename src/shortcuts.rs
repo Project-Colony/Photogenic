@@ -146,16 +146,11 @@ pub fn lines_for(desktop: Desktop, program: &Path) -> String {
 }
 
 /// The frozen screen has to be there at once: Hyprland would make it appear
-/// little by little.
+/// little by little. Everything works without this line, and nobody could try it
+/// in the older file, where a wrong one puts an error on the screen.
 fn rule(desktop: Desktop) -> Option<String> {
-    let line = match desktop {
-        Desktop::HyprlandLua => {
-            "hl.layer_rule({ match = { namespace = \"^photogenic$\" }, no_anim = true })"
-        }
-        Desktop::HyprlandConf => "layerrule = no_anim on, match:namespace ^photogenic$",
-        _ => return None,
-    };
-    Some(line.to_string())
+    let line = "hl.layer_rule({ match = { namespace = \"^photogenic$\" }, no_anim = true })";
+    (desktop == Desktop::HyprlandLua).then(|| line.to_string())
 }
 
 /// One word for a shell.
@@ -197,8 +192,7 @@ mod tests {
         for (desktop, end) in [
             (
                 Desktop::HyprlandConf,
-                "\nunbind = CTRL SHIFT, Print\nbind = CTRL SHIFT, Print, exec, /p again\n\
-                 layerrule = no_anim on, match:namespace ^photogenic$",
+                "\nunbind = CTRL SHIFT, Print\nbind = CTRL SHIFT, Print, exec, /p again",
             ),
             (Desktop::Sway, "\nbindsym Ctrl+Shift+Print exec /p again"),
             (
