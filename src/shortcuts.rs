@@ -96,6 +96,8 @@ pub fn lines_for(desktop: Desktop, program: &Path) -> String {
     let program = program.to_string_lossy();
     let in_shell = quoted(&program);
     let bind = |(key, command): (&str, String)| match desktop {
+        // Hyprland runs every line of a key, and other tools bind these ones
+        // too: without "unbind", two of them would start.
         Desktop::HyprlandLua => {
             let key = if key.is_empty() {
                 "Print".to_string()
@@ -103,12 +105,12 @@ pub fn lines_for(desktop: Desktop, program: &Path) -> String {
                 format!("{key} + Print")
             };
             let line = in_text(&format!("{in_shell} {command}"));
-            format!("hl.bind(\"{key}\", hl.dsp.exec_cmd(\"{line}\"))")
+            format!("hl.unbind(\"{key}\")\nhl.bind(\"{key}\", hl.dsp.exec_cmd(\"{line}\"))")
         }
         // "#" starts a comment there, even inside a command.
         Desktop::HyprlandConf => {
             let line = format!("{in_shell} {command}").replace('#', "##");
-            format!("bind = {key}, Print, exec, {line}")
+            format!("unbind = {key}, Print\nbind = {key}, Print, exec, {line}")
         }
         Desktop::Sway => {
             let key = match key {
@@ -135,15 +137,7 @@ pub fn lines_for(desktop: Desktop, program: &Path) -> String {
         }
         Desktop::Other => format!("{in_shell} {command}"),
     };
-    let free_the_key = match desktop {
-        Desktop::HyprlandLua => Some("hl.unbind(\"Print\")".to_string()),
-        Desktop::HyprlandConf => Some("unbind = , Print".to_string()),
-        _ => None,
-    };
-    let lines: Vec<_> = free_the_key
-        .into_iter()
-        .chain(bindings(desktop).map(bind))
-        .collect();
+    let lines: Vec<_> = bindings(desktop).map(bind).collect();
     lines.join("\n")
 }
 
@@ -173,29 +167,25 @@ mod tests {
             lines_for(Desktop::HyprlandLua, program),
             "hl.unbind(\"Print\")\n\
              hl.bind(\"Print\", hl.dsp.exec_cmd(\"/home/ada/.local/share/Colony/photogenic region\"))\n\
+             hl.unbind(\"SHIFT + Print\")\n\
              hl.bind(\"SHIFT + Print\", hl.dsp.exec_cmd(\"/home/ada/.local/share/Colony/photogenic region --copy\"))\n\
+             hl.unbind(\"ALT + Print\")\n\
              hl.bind(\"ALT + Print\", hl.dsp.exec_cmd(\"/home/ada/.local/share/Colony/photogenic window\"))\n\
+             hl.unbind(\"CTRL + Print\")\n\
              hl.bind(\"CTRL + Print\", hl.dsp.exec_cmd(\"/home/ada/.local/share/Colony/photogenic screen\"))"
         );
-        let first = |desktop| {
-            lines_for(desktop, Path::new("/p"))
-                .lines()
-                .next_back()
-                .map(str::to_string)
-        };
-        assert_eq!(
-            first(Desktop::HyprlandConf).unwrap(),
-            "bind = CTRL, Print, exec, /p screen"
-        );
-        assert_eq!(
-            first(Desktop::Sway).unwrap(),
-            "bindsym Ctrl+Print exec /p screen"
-        );
-        assert_eq!(
-            first(Desktop::Niri).unwrap(),
-            "Ctrl+Print { spawn \"/p\" \"screen\"; }"
-        );
-        assert_eq!(first(Desktop::Other).unwrap(), "/p screen");
+        for (desktop, end) in [
+            (
+                Desktop::HyprlandConf,
+                "\nunbind = CTRL, Print\nbind = CTRL, Print, exec, /p screen",
+            ),
+            (Desktop::Sway, "\nbindsym Ctrl+Print exec /p screen"),
+            (Desktop::Niri, "\nCtrl+Print { spawn \"/p\" \"screen\"; }"),
+            (Desktop::Other, "\n/p screen"),
+        ] {
+            let lines = lines_for(desktop, Path::new("/p"));
+            assert!(lines.ends_with(end), "{lines}");
+        }
         for desktop in [Desktop::Sway, Desktop::Niri, Desktop::Other] {
             let lines = lines_for(desktop, Path::new("/p"));
             assert!(!lines.contains("window"), "it only works on Hyprland");
