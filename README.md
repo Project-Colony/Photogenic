@@ -276,6 +276,9 @@ Limits of 0.1.0:
 - On Hyprland, a game in full screen stays so under the editor. Elsewhere the editor
   can take it out of full screen. `screen --copy` and `window --copy` open no window.
 - A region cannot go over two monitors of different scales.
+- The keys work once the window of Photogenic is there, about 0.3 seconds after the screen
+  has frozen. That takes longer on a very busy computer. What the mouse does before that
+  is not lost: a region goes on and a right click cancels.
 - A page can only be followed when it moves by whole pixels and shows some of the last
   picture in the next one. A film in the page is not a problem, a page that zooms or
   fades is.

@@ -139,7 +139,7 @@ impl Area {
             across.min(down)
         };
         let (start, end) = (leaves(self.area.size()), 1.0 - leaves(copy.size()));
-        (start < end).then(|| [from + (to - from) * start, from + (to - from) * end])
+        (start < end).then_some([from + (to - from) * start, from + (to - from) * end])
     }
 
     /// The ellipse in the area as straight lines, back to its first point.
