@@ -38,7 +38,7 @@ tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
 # Shared memory only: its copy through the graphics card fails on NVIDIA
 # (waycrate/wayshot issue 428).
 libwayshot = { version = "0.10.0", default-features = false }
-notify-rust = "4.19.0"
+notify-rust = { version = "4.19.0", features = ["images_no_default_features"] }
 # The surfaces over the desktop: the frozen picture until the window is there,
 # the other screens during the choice, the countdown.
 wayland-client = "0.31.14"
@@ -49,6 +49,11 @@ wl-clipboard-rs = "0.9.5"
 # Windows and macOS keep a copy after the program has closed.
 [target.'cfg(not(target_os = "linux"))'.dependencies]
 arboard = "3.7.0"
+
+# The icon of the Windows program, from build.rs. Not in a section for Windows: such a
+# section would look at the computer that builds, which can be another one.
+[build-dependencies]
+winresource = { version = "0.1.34", default-features = false }
 
 [dev-dependencies]
 # Draws the window without a display.

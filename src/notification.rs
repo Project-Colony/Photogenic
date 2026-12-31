@@ -5,7 +5,7 @@ use crate::engine::clipboard::Announcement;
 #[cfg(target_os = "linux")]
 use crate::i18n::t;
 #[cfg(target_os = "linux")]
-use crate::programs;
+use crate::{icon, programs};
 #[cfg(target_os = "linux")]
 use notify_rust::Notification;
 #[cfg(target_os = "linux")]
@@ -25,6 +25,9 @@ fn saying(message: &str) -> Notification {
         .appname(crate::NAME)
         .summary(crate::NAME)
         .body(&body(message, &can));
+    if let Some(icon) = icon::of_a_notification() {
+        notification.image_data(icon);
+    }
     notification
 }
 

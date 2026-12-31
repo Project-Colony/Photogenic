@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="assets/icons/icon.png" alt="" width="128">
+
 # Photogenic
 
 **Screenshot tool with an editor for annotations.**
@@ -7,6 +9,7 @@
 </div>
 
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/License-GPL--3.0--or--later-blue.svg)](LICENSE)
+[![Colony app](https://img.shields.io/badge/Colony-Graphics-purple)](https://github.com/Project-Colony/Colony)
 [![Platforms](https://img.shields.io/badge/platforms-linux%20%7C%20windows%20%7C%20macOS-lightgrey)](#installation)
 
 Photogenic captures a region, a window or a screen, then opens the picture for
@@ -14,7 +17,7 @@ annotation: arrows, rectangles, a marker, enlarged details, text, numbers and cr
 mask replaces what it covers with invented squares, so that nobody can recover it from
 the saved picture. The result goes to the clipboard and to a file.
 
-> **Status:** 0.1.0 is not released yet. It has had little use on a real desktop so
+> **Status:** 0.1.0 is the first release. It has had little use on a real desktop so
 > far. At each change, the tests draw with every tool in the whole window, without a
 > screen, on Linux and Windows. The CI also runs the program on a real Sway: capture,
 > copy that stays after the program has closed, countdown. On macOS the tests run after
@@ -283,9 +286,41 @@ Limits of 0.1.0:
 
 ## Installation
 
-There is nothing to install yet, neither in
-[Colony](https://github.com/Project-Colony/Colony) nor on the releases page. Until
-the first release, build it from source.
+### Via Colony (recommended)
+
+Install [Colony](https://github.com/Project-Colony/Colony), open the **Graphics**
+category and install Photogenic. Colony checks the signature before it installs, then
+brings the updates.
+
+### Direct download
+
+Take the file for your system from the
+[latest release](https://github.com/Project-Colony/Photogenic/releases/latest). Each one
+comes with a `.sig`, a `.meta` and a `.meta.sig`.
+
+| System | File |
+|---|---|
+| Linux (x86_64) | `photogenic-linux` |
+| Windows (x86_64) | `photogenic-windows.exe` |
+| macOS (Apple Silicon) | `photogenic-macos` |
+| macOS (Intel) | `photogenic-macos-x86` |
+
+There is no installer. The file for Linux needs glibc 2.39 or newer, which Ubuntu 24.04
+and Debian 13 have. On Windows and macOS, Photogenic opens or pastes pictures and
+annotates them: the captures are for Linux.
+
+The files are not signed by Apple or Microsoft, so both systems warn at the first start.
+
+- Linux: `chmod +x photogenic-linux && ./photogenic-linux`
+- macOS: `chmod +x photogenic-macos`, then
+  `xattr -d com.apple.quarantine photogenic-macos` and `./photogenic-macos`. Without the
+  second command, macOS 15 blocks the first start until you allow it in **System Settings
+  > Privacy & Security > Open Anyway**.
+- Windows: if SmartScreen shows "Windows protected your PC", click **More info > Run
+  anyway**.
+
+Then put Photogenic on the Print Screen key: the first screen and Preferences show the
+lines to copy.
 
 ### Build from source
 
@@ -315,9 +350,8 @@ that every Project Colony repository shares.
 
 ## Code signing policy
 
-No release exists yet. When one does, every asset on its page is signed by the
-Project Colony organisation in CI, never on a developer machine. It comes with
-three more files:
+Every asset of a release is signed by the Project Colony organisation in CI, never on
+a developer machine. It comes with three more files:
 
 | File | What it is |
 |---|---|

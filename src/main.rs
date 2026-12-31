@@ -10,6 +10,7 @@ mod engine;
 #[path = "../tests/fake_desktop/mod.rs"]
 mod fake_desktop;
 mod i18n;
+mod icon;
 #[cfg_attr(
     not(target_os = "linux"),
     allow(dead_code, reason = "nothing is laid over the screens there")
@@ -346,6 +347,7 @@ pub fn window_settings(covers: bool, over: Option<Size>) -> iced::window::Settin
         resizable: over.is_none(),
         fullscreen: covers && over.is_none(),
         decorations: !covers,
+        icon: icon::of_the_window(),
         // The window asks first when there is work to lose.
         exit_on_close_request: false,
         #[cfg(target_os = "linux")]

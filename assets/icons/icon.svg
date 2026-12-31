@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="Photogenic">
+<!-- The dark line around the two shapes only shows on a light ground. -->
+<path fill="#eef0f5" stroke="#14161c" stroke-width="16" paint-order="stroke" d="M44 44H396V194H194V396H44ZM228 228H468V468H228Z"/>
+<path fill="#14161c" d="M228 228H306V306H228Z"/>
+<path fill="#ff7fa5" d="M228 228H274V274H228Z"/>
+</svg>
