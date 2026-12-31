@@ -5,9 +5,9 @@
 //! outside the mask, and from chance. A pixel that another mask hides, or that
 //! the crop removes, is never read either.
 
+use super::source::Source;
 use crate::engine::document::object::{Colour, Mask};
 use crate::engine::geometry::Frame;
-use image::RgbaImage;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Mosaic {
@@ -30,17 +30,26 @@ const CONTRAST: f32 = 16.0;
 const NOTHING_AROUND: [f32; 3] = [128.0; 3];
 
 impl Mosaic {
+    /// The whole of `mask` in one colour.
+    pub fn block(mask: &Mask, picture: &Source, colour: Colour) -> Self {
+        Self {
+            frame: mask.frame(picture.frame()),
+            columns: 1,
+            rows: 1,
+            tints: vec![colour],
+        }
+    }
+
     /// The squares of `mask`. `hidden` has the frame of every mask, this one
     /// included, and `visible` what the crop leaves of the picture.
     pub fn new(
         mask: &Mask,
-        picture: &RgbaImage,
+        picture: &Source,
         scale: f32,
         visible: Frame,
         hidden: &[Frame],
     ) -> Self {
-        let whole = Frame::new(0, 0, picture.width(), picture.height());
-        let frame = mask.frame(whole);
+        let frame = mask.frame(picture.frame());
         let shortest = frame.width.min(frame.height) as f32;
         let cell = (shortest / 2.0).clamp(CELLS.start() * scale, CELLS.end() * scale);
         // Whole squares only, a little wider or narrower than asked.
@@ -93,7 +102,7 @@ impl Mosaic {
 /// The pixels of the ring around `frame` that the finished picture shows.
 fn colours_around(
     frame: Frame,
-    picture: &RgbaImage,
+    picture: &Source,
     visible: Frame,
     hidden: &[Frame],
 ) -> Vec<[f32; 3]> {
@@ -140,7 +149,7 @@ fn colours_around(
         })
         .step_by(count.div_ceil(SAMPLES).max(1))
         .filter(|(x, y)| !hidden.iter().any(|frame| frame.contains(*x, *y)))
-        .map(|(x, y)| picture.get_pixel(x, y).0)
+        .map(|(x, y)| picture.pixel(x, y))
         // The colour of a transparent pixel is not seen, so it means nothing.
         .filter(|[_, _, _, alpha]| *alpha > 0)
         .map(|[red, green, blue, _]| [red, green, blue].map(f32::from))
@@ -165,17 +174,20 @@ impl Chance {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::document::object::Cover;
     use crate::engine::geometry::between;
     use iced::Point;
-    use image::Rgba;
+    use image::{Rgba, RgbaImage};
 
     fn mosaic(picture: &RgbaImage, area: (f32, f32, f32, f32), visible: Frame) -> Mosaic {
         let mask = Mask {
             area: between(Point::new(area.0, area.1), Point::new(area.2, area.3)),
+            cover: Cover::Squares,
             seed: 7,
         };
-        let whole = Frame::new(0, 0, picture.width(), picture.height());
-        Mosaic::new(&mask, picture, 1.0, visible, &[mask.frame(whole)])
+        let picture = Source::whole(picture.clone());
+        let hidden = [mask.frame(picture.frame())];
+        Mosaic::new(&mask, &picture, 1.0, visible, &hidden)
     }
 
     #[test]

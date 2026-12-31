@@ -1,7 +1,7 @@
 //! The lines that bind the capture keys, for the desktop in use. Photogenic
 //! shows them and changes no configuration by itself.
 
-use crate::{COPY, REGION, SCREEN, WINDOW};
+use crate::cli::{AGAIN, COPY, REGION, SCREEN, SCROLL, WINDOW};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,13 +80,16 @@ pub fn first(lines: &str) -> String {
     first.join("\n")
 }
 
-/// The keys, and what each starts: Print with nothing, Shift, Alt or Ctrl.
+/// The keys, and what each starts: Print with nothing, Shift, Alt, Ctrl, Ctrl and
+/// Shift, or Alt and Shift.
 fn bindings(desktop: Desktop) -> impl Iterator<Item = (&'static str, String)> {
     [
         ("", REGION.to_string()),
         ("SHIFT", format!("{REGION} {COPY}")),
         ("ALT", WINDOW.to_string()),
         ("CTRL", SCREEN.to_string()),
+        ("CTRL SHIFT", AGAIN.to_string()),
+        ("ALT SHIFT", SCROLL.to_string()),
     ]
     .into_iter()
     .filter(move |(_, command)| command != WINDOW || desktop.knows_windows())
@@ -102,7 +105,7 @@ pub fn lines_for(desktop: Desktop, program: &Path) -> String {
             let key = if key.is_empty() {
                 "Print".to_string()
             } else {
-                format!("{key} + Print")
+                format!("{} + Print", key.replace(' ', " + "))
             };
             let line = in_text(&format!("{in_shell} {command}"));
             format!("hl.unbind(\"{key}\")\nhl.bind(\"{key}\", hl.dsp.exec_cmd(\"{line}\"))")
@@ -117,7 +120,9 @@ pub fn lines_for(desktop: Desktop, program: &Path) -> String {
                 "" => "Print",
                 "SHIFT" => "Shift+Print",
                 "ALT" => "Mod1+Print",
-                _ => "Ctrl+Print",
+                "CTRL" => "Ctrl+Print",
+                "ALT SHIFT" => "Mod1+Shift+Print",
+                _ => "Ctrl+Shift+Print",
             };
             format!("bindsym {key} exec {in_shell} {command}")
         }
@@ -126,7 +131,9 @@ pub fn lines_for(desktop: Desktop, program: &Path) -> String {
                 "" => "Print",
                 "SHIFT" => "Shift+Print",
                 "ALT" => "Alt+Print",
-                _ => "Ctrl+Print",
+                "CTRL" => "Ctrl+Print",
+                "ALT SHIFT" => "Alt+Shift+Print",
+                _ => "Ctrl+Shift+Print",
             };
             let words: Vec<_> = command
                 .split(' ')
@@ -137,8 +144,22 @@ pub fn lines_for(desktop: Desktop, program: &Path) -> String {
         }
         Desktop::Other => format!("{in_shell} {command}"),
     };
-    let lines: Vec<_> = bindings(desktop).map(bind).collect();
+    let lines: Vec<_> = bindings(desktop).map(bind).chain(rule(desktop)).collect();
     lines.join("\n")
+}
+
+/// The frozen screen has to be there at once, and a photo on the screen has to
+/// follow the hand: Hyprland would do both little by little. Everything works
+/// without this line, and nobody could try it in the older file, where a wrong
+/// one puts an error on the screen.
+fn rule(desktop: Desktop) -> Option<String> {
+    let line = "hl.layer_rule({ match = { namespace = \"^photogenic$\" }, no_anim = true })";
+    has_rule(desktop).then(|| line.to_string())
+}
+
+/// Whether the lines end with the one that is not a key.
+pub fn has_rule(desktop: Desktop) -> bool {
+    desktop == Desktop::HyprlandLua
 }
 
 /// One word for a shell.
@@ -172,16 +193,24 @@ mod tests {
              hl.unbind(\"ALT + Print\")\n\
              hl.bind(\"ALT + Print\", hl.dsp.exec_cmd(\"/home/ada/.local/share/Colony/photogenic window\"))\n\
              hl.unbind(\"CTRL + Print\")\n\
-             hl.bind(\"CTRL + Print\", hl.dsp.exec_cmd(\"/home/ada/.local/share/Colony/photogenic screen\"))"
+             hl.bind(\"CTRL + Print\", hl.dsp.exec_cmd(\"/home/ada/.local/share/Colony/photogenic screen\"))\n\
+             hl.unbind(\"CTRL + SHIFT + Print\")\n\
+             hl.bind(\"CTRL + SHIFT + Print\", hl.dsp.exec_cmd(\"/home/ada/.local/share/Colony/photogenic again\"))\n\
+             hl.unbind(\"ALT + SHIFT + Print\")\n\
+             hl.bind(\"ALT + SHIFT + Print\", hl.dsp.exec_cmd(\"/home/ada/.local/share/Colony/photogenic scroll\"))\n\
+             hl.layer_rule({ match = { namespace = \"^photogenic$\" }, no_anim = true })"
         );
         for (desktop, end) in [
             (
                 Desktop::HyprlandConf,
-                "\nunbind = CTRL, Print\nbind = CTRL, Print, exec, /p screen",
+                "\nunbind = ALT SHIFT, Print\nbind = ALT SHIFT, Print, exec, /p scroll",
             ),
-            (Desktop::Sway, "\nbindsym Ctrl+Print exec /p screen"),
-            (Desktop::Niri, "\nCtrl+Print { spawn \"/p\" \"screen\"; }"),
-            (Desktop::Other, "\n/p screen"),
+            (Desktop::Sway, "\nbindsym Mod1+Shift+Print exec /p scroll"),
+            (
+                Desktop::Niri,
+                "\nAlt+Shift+Print { spawn \"/p\" \"scroll\"; }",
+            ),
+            (Desktop::Other, "\n/p scroll"),
         ] {
             let lines = lines_for(desktop, Path::new("/p"));
             assert!(lines.ends_with(end), "{lines}");
@@ -189,7 +218,7 @@ mod tests {
         for desktop in [Desktop::Sway, Desktop::Niri, Desktop::Other] {
             let lines = lines_for(desktop, Path::new("/p"));
             assert!(!lines.contains("window"), "it only works on Hyprland");
-            assert_eq!(lines.lines().count(), 3);
+            assert_eq!(lines.lines().count(), 5);
         }
     }
 

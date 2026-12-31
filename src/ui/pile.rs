@@ -19,6 +19,7 @@ use iced::{
     Color, Element, Event, Font, Length, Point, Radians, Rectangle, Renderer, Size, Theme, Vector,
     window,
 };
+use std::path::PathBuf;
 
 /// The size of a photo in the design, its white border included.
 pub const CARD: Size = Size::new(168.0, 128.0);
@@ -28,9 +29,16 @@ pub struct Card<Message> {
     /// The whole photo, with its border, its caption, and `margin` around it.
     pub handle: Handle,
     pub margin: f32,
-    /// What is written beside it under the pointer.
+    /// What is written beside it under the pointer, and what a click does.
     pub name: String,
+    pub open: String,
     pub on_press: Message,
+    /// The key P, or a drag out of the row: it stays on the screen, with its
+    /// middle there. `None` for what cannot.
+    pub on_keep: Option<fn(PathBuf, Option<Point>) -> Message>,
+    pub path: PathBuf,
+    /// Work that waits to be finished.
+    pub has_dot: bool,
 }
 
 pub struct Pile<Message> {
@@ -51,8 +59,8 @@ pub struct Pile<Message> {
     pub landing: f32,
     /// What is there without photos.
     pub empty: Option<Outline>,
-    /// The word after the name of a photo.
-    pub open: &'static str,
+    /// The keys are for the photos, and not for a text that is typed.
+    pub hears_keys: bool,
     pub look: Look,
 }
 
@@ -73,6 +81,8 @@ struct State {
     pressed: Option<(usize, Point)>,
     /// The press became a drag, which is not for the photos.
     dragging: bool,
+    /// The photo that the hand takes out of the row, and where the hand is.
+    carried: Option<(usize, Point)>,
     modifiers: Modifiers,
     over: Option<usize>,
     now: Option<Instant>,
@@ -88,6 +98,7 @@ impl Default for State {
             resting: None,
             pressed: None,
             dragging: false,
+            carried: None,
             modifiers: Modifiers::default(),
             over: None,
             now: None,
@@ -105,7 +116,11 @@ impl State {
     /// Spreads the photos or gathers them, from where the pointer is.
     fn follow<Message>(&mut self, is_near: bool, now: Instant, shell: &mut Shell<'_, Message>) {
         let is_free = self.pressed.is_none() && !self.dragging;
-        let has_rested = if is_near && is_free {
+        let has_rested = if self.carried.is_some() || self.pressed.is_some() && self.spread.value()
+        {
+            // The row waits for the hand that has one of its photos.
+            true
+        } else if is_near && is_free {
             let ready = *self.resting.get_or_insert(now) + REST;
             if now < ready {
                 shell.request_redraw_at(ready);
@@ -276,7 +291,19 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Pile<Message> {
             }
             Event::Mouse(mouse::Event::CursorMoved { position }) => {
                 let far = |(_, from): &mut (usize, Point)| from.distance(*position) > DRAG;
-                if let Some(on_drag) = self.on_drag {
+                if spread > 0.5
+                    && let Some((photo, _)) = state.pressed.take_if(far)
+                {
+                    let can = self
+                        .cards
+                        .get(photo)
+                        .is_some_and(|card| card.on_keep.is_some());
+                    state.carried = can.then_some((photo, *position));
+                }
+                if let Some((_, place)) = &mut state.carried {
+                    *place = *position;
+                    shell.request_redraw();
+                } else if let Some(on_drag) = self.on_drag {
                     if let Some((_, from)) = state.pressed.take_if(far) {
                         state.dragging = true;
                         shell.publish(on_drag(Pointed::Pressed(from, state.modifiers)));
@@ -300,6 +327,18 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Pile<Message> {
                 }
             }
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
+                if let Some((photo, _)) = state.carried.take() {
+                    // Back in the row, it is where it was.
+                    let position = cursor.position();
+                    let is_out = !position.is_some_and(|at| self.is_near(at, spread, bounds));
+                    if let Some(card) = self.cards.get(photo).filter(|_| is_out)
+                        && let Some(on_keep) = card.on_keep
+                    {
+                        shell.publish(on_keep(card.path.clone(), position));
+                    }
+                    shell.request_redraw();
+                    shell.capture_event();
+                }
                 if std::mem::take(&mut state.dragging) {
                     if let Some(on_drag) = self.on_drag {
                         shell.publish(on_drag(Pointed::Released));
@@ -321,6 +360,20 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Pile<Message> {
             }) => {
                 if let Some(card) = focused.and_then(|index| self.cards.get(index)) {
                     shell.publish(card.on_press.clone());
+                    shell.capture_event();
+                }
+            }
+            Event::Keyboard(keyboard::Event::KeyPressed {
+                key: Key::Character(letter),
+                modifiers,
+                repeat: false,
+                ..
+            }) if self.hears_keys && modifiers.is_empty() && letter.eq_ignore_ascii_case("p") => {
+                let photo = focused.or(state.over.filter(|_| at.is_some()));
+                if let Some(card) = photo.and_then(|index| self.cards.get(index))
+                    && let Some(on_keep) = card.on_keep
+                {
+                    shell.publish(on_keep(card.path.clone(), None));
                     shell.capture_event();
                 }
             }
@@ -380,12 +433,23 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Pile<Message> {
         }
 
         let focused = state.stops.iter().position(|stop| stop.shows_ring());
-        for (index, card) in self.cards.iter().enumerate().rev() {
+        // The newest one last, above the others, but for the one that is carried.
+        let mut order: Vec<_> = (0..self.cards.len()).rev().collect();
+        order.sort_by_key(|index| state.carried.is_some_and(|(photo, _)| photo == *index));
+        for index in order {
+            let card = &self.cards[index];
             let shown = if index < LYING.len() { 1.0 } else { spread };
             if shown <= 0.0 {
                 continue;
             }
-            let placed = self.place(index, spread, bounds);
+            let carried = state.carried.filter(|(photo, _)| *photo == index);
+            let placed = match carried {
+                Some((_, at)) => Placed {
+                    middle: at,
+                    turned: 0.0,
+                },
+                None => self.place(index, spread, bounds),
+            };
             let is_over = state.over == Some(index) || focused == Some(index);
             let is_pressed = state.pressed.is_some_and(|(pressed, _)| pressed == index);
             let grown = match (is_pressed, is_over) {
@@ -421,6 +485,22 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Pile<Message> {
                     bounds,
                 );
             });
+            if card.has_dot {
+                renderer.with_layer(bounds, |renderer| {
+                    paint(renderer, bounds, |frame| {
+                        frame.translate(placed.middle - bounds.position());
+                        frame.rotate(placed.turned);
+                        let corner = Point::new(
+                            CARD.width * unit * grown / 2.0 - 4.0 * unit,
+                            -CARD.height * unit * grown / 2.0 + 4.0 * unit,
+                        );
+                        let white = Color::WHITE.scale_alpha(opacity);
+                        frame.fill(&Path::circle(corner, 9.0 * unit), white);
+                        let ink = self.look.accent.scale_alpha(opacity);
+                        frame.fill(&Path::circle(corner, 6.5 * unit), ink);
+                    });
+                });
+            }
             if focused == Some(index) {
                 renderer.with_layer(bounds, |renderer| {
                     paint(renderer, bounds, |frame| {
@@ -444,10 +524,14 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Pile<Message> {
         if let Some(card) = named.and_then(|index| self.cards.get(index))
             && (spread >= 1.0 || !self.spreads)
             && !state.dragging
+            && state.carried.is_none()
         {
             let place = self.place(named.unwrap_or(0), spread, bounds).middle;
             renderer.with_layer(bounds, |renderer| {
-                paint(renderer, bounds, |frame| self.draw_name(frame, card, place));
+                paint(renderer, bounds, |frame| {
+                    let above = place - Vector::new(0.0, CARD.height * unit * 0.58);
+                    name_tag(frame, &self.look, &card.name, &card.open, above);
+                });
             });
         }
     }
@@ -461,6 +545,9 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Pile<Message> {
         _renderer: &Renderer,
     ) -> mouse::Interaction {
         let state = tree.state.downcast_ref::<State>();
+        if state.carried.is_some() {
+            return mouse::Interaction::Grabbing;
+        }
         let spread = f32::from(u8::from(state.spread.value()));
         let over = cursor
             .position_over(layout.bounds())
@@ -472,43 +559,39 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Pile<Message> {
     }
 }
 
-impl<Message> Pile<Message> {
-    /// The name of a photo and what a click does, on glass above it.
-    fn draw_name(&self, frame: &mut Frame, card: &Card<Message>, photo: Point) {
-        const LONGEST: usize = 36;
-        let look = &self.look;
-        let mut name = card.name.clone();
-        if name.chars().count() > LONGEST {
-            name = name.chars().take(LONGEST - 1).chain(['…']).collect();
-        }
-        let size = look.sz(12.0);
-        // A little wider than a letter of any of the fonts.
-        let width_of = |words: &str| words.chars().count() as f32 * size * 0.64;
-        let gap = look.px(10.0);
-        let (first, second) = (width_of(&name), width_of(self.open));
-        let whole = Size::new(first + second + 3.0 * gap, size + look.px(12.0));
-        let edge = 8.0;
-        let left = (photo.x - whole.width / 2.0)
-            .min(frame.width() - whole.width - edge)
-            .max(edge);
-        let top = photo.y - CARD.height * self.unit * 0.58 - whole.height;
-        let corner = Point::new(left, top.max(edge));
-        let pill = Path::rounded_rectangle(corner, whole, (whole.height / 2.0).into());
-        frame.fill(&pill, look.glass);
-        for (words, x, color) in [
-            (name, gap, look.glass_ink),
-            (self.open.to_string(), 2.0 * gap + first, look.glass_muted),
-        ] {
-            frame.fill_text(Text {
-                content: words,
-                position: corner + Vector::new(x, whole.height / 2.0),
-                color,
-                size: size.into(),
-                font: look.typo.regular,
-                align_y: iced::alignment::Vertical::Center,
-                ..Text::default()
-            });
-        }
+/// The name of a photo and what a click does, on glass that ends at `above`.
+pub fn name_tag(frame: &mut Frame, look: &Look, name: &str, open: &str, above: Point) {
+    const LONGEST: usize = 36;
+    let mut name = name.to_string();
+    if name.chars().count() > LONGEST {
+        name = name.chars().take(LONGEST - 1).chain(['…']).collect();
+    }
+    let size = look.sz(12.0);
+    // A little wider than a letter of any of the fonts.
+    let width_of = |words: &str| words.chars().count() as f32 * size * 0.64;
+    let gap = look.px(10.0);
+    let (first, second) = (width_of(&name), width_of(open));
+    let whole = Size::new(first + second + 3.0 * gap, size + look.px(12.0));
+    let edge = 8.0;
+    let left = (above.x - whole.width / 2.0)
+        .min(frame.width() - whole.width - edge)
+        .max(edge);
+    let corner = Point::new(left, (above.y - whole.height).max(edge));
+    let pill = Path::rounded_rectangle(corner, whole, (whole.height / 2.0).into());
+    frame.fill(&pill, look.glass);
+    for (words, x, color) in [
+        (name, gap, look.glass_ink),
+        (open.to_string(), 2.0 * gap + first, look.glass_muted),
+    ] {
+        frame.fill_text(Text {
+            content: words,
+            position: corner + Vector::new(x, whole.height / 2.0),
+            color,
+            size: size.into(),
+            font: look.typo.regular,
+            align_y: iced::alignment::Vertical::Center,
+            ..Text::default()
+        });
     }
 }
 
@@ -533,7 +616,11 @@ mod tests {
                     handle: Handle::from_rgba(1, 1, vec![0; 4]),
                     margin: 0.0,
                     name: String::new(),
+                    open: String::new(),
                     on_press: index,
+                    on_keep: None,
+                    path: PathBuf::new(),
+                    has_dot: false,
                 })
                 .collect(),
             unit: 1.0,
@@ -544,7 +631,7 @@ mod tests {
             opacity: 1.0,
             landing: 1.0,
             empty: None,
-            open: "",
+            hears_keys: true,
             look: Look::current(Size::new(1160.0, 560.0)),
         }
     }

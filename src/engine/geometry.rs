@@ -6,6 +6,44 @@
 
 use iced::{Point, Rectangle, Size, Vector};
 
+/// A pixel, by its column and its row. Negative on the left of a picture or
+/// above it: the hand that holds a button can leave the screen.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Pixel {
+    pub x: i32,
+    pub y: i32,
+}
+
+impl Pixel {
+    pub const fn new(x: i32, y: i32) -> Self {
+        Self { x, y }
+    }
+
+    /// The pixel under a place of the picture.
+    pub fn under(place: Point) -> Self {
+        Self::new(place.x.floor() as i32, place.y.floor() as i32)
+    }
+
+    pub fn plus(self, x: i32, y: i32) -> Self {
+        Self::new(self.x.saturating_add(x), self.y.saturating_add(y))
+    }
+
+    /// The nearest pixel of `limits`, which has at least one.
+    pub fn within(self, limits: Frame) -> Self {
+        let along = |value: i32, start: u32, length: u32| {
+            value.clamp(start as i32, (start + length.max(1)) as i32 - 1)
+        };
+        Self::new(
+            along(self.x, limits.x, limits.width),
+            along(self.y, limits.y, limits.height),
+        )
+    }
+
+    pub fn is_in(self, frame: Frame) -> bool {
+        self.x >= 0 && self.y >= 0 && frame.contains(self.x as u32, self.y as u32)
+    }
+}
+
 /// A rectangle of whole pixels.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Frame {
@@ -51,6 +89,33 @@ impl Frame {
             width: self.right().min(other.right()).saturating_sub(x),
             height: self.bottom().min(other.bottom()).saturating_sub(y),
         }
+    }
+
+    /// Whether every pixel of `other` is in this one.
+    pub fn holds(self, other: Self) -> bool {
+        self.intersection(other) == other
+    }
+
+    /// The smallest frame with both in it.
+    pub fn union(self, other: Self) -> Self {
+        let (x, y) = (self.x.min(other.x), self.y.min(other.y));
+        Self::new(
+            x,
+            y,
+            self.right().max(other.right()) - x,
+            self.bottom().max(other.bottom()) - y,
+        )
+    }
+
+    /// The same pixels, counted from the corner of `part` on. They have to be
+    /// in it.
+    pub fn counted_in(self, part: Self) -> Self {
+        Self::new(self.x - part.x, self.y - part.y, self.width, self.height)
+    }
+
+    /// The opposite: `self` is counted from the corner of `part`.
+    pub fn placed_in(self, part: Self) -> Self {
+        Self::new(self.x + part.x, self.y + part.y, self.width, self.height)
     }
 
     /// Every pixel that `area` touches, within `limits`.

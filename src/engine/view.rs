@@ -33,6 +33,9 @@ pub struct View {
     /// The size of what lies in the bottom right corner of the window. A
     /// picture that would be under it goes beside it, if it can.
     corner: Size,
+    /// The picture changes its size under the hand, which must not lose its
+    /// place: the zoom to go back to.
+    held: Option<Zoom>,
 }
 
 impl View {
@@ -45,24 +48,76 @@ impl View {
             centre: area.to_rectangle().center(),
             margins: (0.0, 0.0),
             corner: Size::ZERO,
+            held: None,
+        }
+    }
+
+    /// Keeps the top left corner of the picture where it is, whatever becomes of
+    /// the rest of it, until [`Self::let_go`].
+    pub fn hold(&mut self) {
+        if self.held.is_none() {
+            self.held = Some(self.zoom);
+            self.zoom = Zoom::Fixed(self.zoom());
+        }
+    }
+
+    pub fn let_go(&mut self) {
+        if let Some(zoom) = self.held.take() {
+            self.zoom = zoom;
+            self.keep_in_sight();
         }
     }
 
     pub fn set_margins(&mut self, top: f32, bottom: f32, corner: Size) {
-        self.margins = (top, bottom);
-        self.corner = corner;
+        if self.held.is_none() {
+            self.margins = (top, bottom);
+            self.corner = corner;
+        }
     }
 
-    /// Shows a picture much taller than the window from its top, as wide as
-    /// the window or at its real size: whole, nothing could be read in it.
-    pub fn start_from_the_top(&mut self) {
-        let across = self.window.width * self.scale_factor / self.area.width.max(1) as f32;
-        let zoom = across.min(1.0);
+    /// Shows a picture much taller than the window from its top, as wide as the
+    /// window or at its real size: whole, nothing could be read in it. One that is
+    /// much wider starts at its left, in the same way.
+    pub fn start_readable(&mut self) {
+        let fit = |window: f32, area: u32| window * self.scale_factor / area.max(1) as f32;
+        let across = fit(self.window.width, self.area.width);
+        let down = fit(self.window.height, self.area.height);
+        let zoom = across.max(down).min(1.0);
         if zoom > 2.0 * self.zoom() {
             self.zoom = Zoom::Fixed(zoom);
-            self.centre.y = self.area.y as f32;
+            self.centre = self.area.to_rectangle().position();
+            // Under what lies over the top of the window.
+            self.centre.y -= self.window.height * self.scale_factor / zoom;
             self.keep_in_sight();
         }
+    }
+
+    /// Whether the window shows less than half of the picture, one way or the
+    /// other.
+    pub fn is_a_small_part(&self) -> bool {
+        let shown = self.shown();
+        2 * shown.width < self.area.width || 2 * shown.height < self.area.height
+    }
+
+    /// Brings a place of the picture to the middle of the window, or as near as
+    /// it can be.
+    pub fn look_at(&mut self, place: Point) {
+        self.centre = place;
+        self.keep_in_sight();
+    }
+
+    /// Moves by so many windows, down or to the right of a wide picture.
+    pub fn turn_pages(&mut self, pages: f32) {
+        // Some of the last page stays, to find one's place again.
+        const PAGE: f32 = 0.85;
+        let ratio = self.scale_factor / self.zoom();
+        let (width, height) = (self.window.width * ratio, self.window.height * ratio);
+        if self.area.height as f32 > height {
+            self.centre.y += height * PAGE * pages;
+        } else {
+            self.centre.x += width * PAGE * pages;
+        }
+        self.keep_in_sight();
     }
 
     pub fn set_window(&mut self, window: Size, scale_factor: f32) {
@@ -73,11 +128,23 @@ impl View {
 
     /// Shows another part of the picture, after a crop or its undo.
     pub fn set_area(&mut self, area: Frame) {
-        if self.area != area {
+        if self.area == area {
+            return;
+        }
+        if self.held.is_some() {
+            let origin = self.origin();
+            self.area = area;
+            self.centre =
+                Point::ORIGIN + (self.middle() - origin) * (self.scale_factor / self.zoom());
+        } else {
             self.area = area;
             self.centre = area.to_rectangle().center();
             self.keep_in_sight();
         }
+    }
+
+    pub fn scale_factor(&self) -> f32 {
+        self.scale_factor
     }
 
     pub fn is_fitted(&self) -> bool {
@@ -216,14 +283,20 @@ impl View {
     /// Leaves no empty space on one side while the other side is cut, and
     /// centres what fits.
     fn keep_in_sight(&mut self) {
+        if self.held.is_some() {
+            return;
+        }
         let ratio = self.scale_factor / self.zoom();
-        let along = |centre: f32, window: f32, start: u32, length: u32| {
+        let along = |centre: f32, window: f32, start: u32, length: u32, margins: (f32, f32)| {
             let half = window * ratio / 2.0;
             let (start, end) = (start as f32, (start + length) as f32);
             if half * 2.0 >= length as f32 {
                 (start + end) / 2.0
             } else {
-                centre.clamp(start + half, end - half)
+                centre.clamp(
+                    start + half - margins.0 * ratio,
+                    end - half + margins.1 * ratio,
+                )
             }
         };
         self.centre = Point::new(
@@ -232,12 +305,15 @@ impl View {
                 self.window.width,
                 self.area.x,
                 self.area.width,
+                (0.0, 0.0),
             ),
             along(
                 self.centre.y,
                 self.window.height,
                 self.area.y,
                 self.area.height,
+                // Both ends can come out from under what lies there.
+                self.margins,
             ),
         );
     }
@@ -391,13 +467,55 @@ mod tests {
     fn a_tall_picture_starts_at_its_top_and_can_be_read() {
         let window = Size::new(1000.0, 500.0);
         let mut view = View::new(window, 1.0, Frame::new(0, 0, 800, 9000));
-        view.start_from_the_top();
+        view.set_margins(60.0, 90.0, Size::ZERO);
+        view.start_readable();
         assert_eq!(view.zoom(), 1.0);
-        assert_eq!(view.to_window(Point::ORIGIN), Point::new(100.0, 0.0));
+        assert_eq!(view.to_window(Point::ORIGIN), Point::new(100.0, 60.0));
+        assert!(view.is_a_small_part());
+        // To the last row, which stops above the bar.
+        view.turn_pages(1.0);
+        assert_eq!(view.to_window(Point::ORIGIN).y, 60.0 - 425.0);
+        view.turn_pages(100.0);
+        assert_eq!(view.to_window(Point::new(0.0, 9000.0)).y, 410.0);
+        view.look_at(Point::new(0.0, 4500.0));
+        assert_eq!(view.to_window(Point::new(0.0, 4500.0)).y, 250.0);
+
+        // A wide one is as high as the window, from its left.
+        let mut view = View::new(window, 1.0, Frame::new(0, 0, 9000, 1000));
+        view.start_readable();
+        assert_eq!(view.zoom(), 0.5);
+        assert_eq!(view.to_window(Point::ORIGIN), Point::ORIGIN);
+        view.turn_pages(1.0);
+        assert_eq!(view.to_window(Point::ORIGIN).x, -850.0);
 
         let mut view = View::new(window, 1.0, Frame::new(0, 0, 1200, 900));
-        view.start_from_the_top();
+        view.start_readable();
+        assert!(!view.is_a_small_part());
         assert!(view.is_fitted(), "it can be read whole");
+    }
+
+    /// A band closes under the hand: what is before it stays in its place, and
+    /// the zoom comes back after it.
+    #[test]
+    fn a_held_picture_keeps_its_corner_while_its_size_changes() {
+        for zoom in [Zoom::Fit, Zoom::Fixed(0.8)] {
+            let window = Size::new(1000.0, 600.0);
+            let mut view = View::new(window, 1.25, Frame::new(0, 0, 1700, 1500));
+            view.set_margins(60.0, 100.0, Size::new(200.0, 200.0));
+            view.set_zoom(zoom);
+            let place = Point::new(300.0, 420.0);
+            let before = (view.to_window(place), view.zoom());
+            view.hold();
+            for height in [1400, 900, 300, 1100] {
+                view.set_area(Frame::new(0, 0, 1700, height));
+                view.set_margins(0.0, 0.0, Size::ZERO);
+                assert!(close(view.to_window(place), before.0), "{height}");
+                assert_eq!(view.zoom(), before.1);
+            }
+            view.let_go();
+            view.set_area(Frame::new(0, 0, 1700, 1500));
+            assert_eq!(view.zoom(), before.1);
+        }
     }
 
     #[test]

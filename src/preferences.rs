@@ -3,6 +3,7 @@
 
 use crate::NAME;
 use crate::engine::document::object::Ink;
+use crate::engine::document::variants::Variants;
 use crate::engine::editor::Tool;
 use crate::engine::save;
 use crate::i18n::{self, Locale};
@@ -29,6 +30,15 @@ pub struct Prefs {
     pub tool: Tool,
     #[serde(default, deserialize_with = "lenient")]
     pub ink: Ink,
+    /// The last variant of each tool.
+    #[serde(default, deserialize_with = "lenient")]
+    pub variants: Variants,
+    /// A shape gets a thin edge where its colour would be lost.
+    #[serde(default = "on", deserialize_with = "on_unless_off")]
+    pub edges: bool,
+    /// A torn line shows where a band was cut out.
+    #[serde(default = "on", deserialize_with = "on_unless_off")]
+    pub tears: bool,
     /// The card of the first launch was closed.
     #[serde(default, deserialize_with = "lenient")]
     pub welcomed: bool,
@@ -44,6 +54,9 @@ pub struct Captures {
     /// Where they are saved. `None` is `Pictures/Photogenic`.
     #[serde(deserialize_with = "lenient")]
     pub folder: Option<PathBuf>,
+    /// The other folders whose pictures are on the table. They are only read.
+    #[serde(deserialize_with = "lenient")]
+    pub others: Vec<PathBuf>,
     /// "Done" also saves a file.
     #[serde(deserialize_with = "on_unless_off")]
     pub keep_files: bool,
@@ -53,15 +66,24 @@ pub struct Captures {
     /// The last ones lie in the corner of the window.
     #[serde(deserialize_with = "on_unless_off")]
     pub show_last: bool,
+    /// The name of the program that was captured is in the name of the file.
+    #[serde(deserialize_with = "lenient")]
+    pub name_program: bool,
+    /// What was drawn on a photo is kept apart, to change it later.
+    #[serde(deserialize_with = "on_unless_off")]
+    pub keep_negatives: bool,
 }
 
 impl Default for Captures {
     fn default() -> Self {
         Self {
             folder: None,
+            others: Vec::new(),
             keep_files: true,
             with_pointer: false,
             show_last: true,
+            name_program: false,
+            keep_negatives: true,
         }
     }
 }
@@ -69,6 +91,14 @@ impl Default for Captures {
 impl Captures {
     pub fn folder(&self) -> Option<PathBuf> {
         self.folder.clone().or_else(save::default_folder)
+    }
+
+    /// The folders whose pictures are on the table.
+    pub fn folders(&self) -> Vec<PathBuf> {
+        self.folder()
+            .into_iter()
+            .chain(self.others.clone())
+            .collect()
     }
 }
 
@@ -85,6 +115,9 @@ impl Default for Prefs {
             captures: Captures::default(),
             tool: Tool::default(),
             ink: Ink::default(),
+            variants: Variants::default(),
+            edges: true,
+            tears: true,
             welcomed: false,
             knows_menu: false,
         }
@@ -148,6 +181,10 @@ fn on_unless_off<'de, D: Deserializer<'de>>(deserializer: D) -> Result<bool, D::
     Ok(value != serde_json::Value::Bool(false))
 }
 
+fn on() -> bool {
+    true
+}
+
 /// `<config>/Colony/<Program>/preferences/preferences.json`, found without
 /// creating anything. `None` on a system with no configuration folder.
 pub fn file_path() -> Option<PathBuf> {
@@ -193,6 +230,9 @@ pub fn save(path: &Path, prefs: &Prefs) -> io::Result<()> {
 #[cfg(test)]
 pub mod tests {
     use super::*;
+    use crate::engine::document::area::Kind;
+    use crate::engine::document::badge::Count;
+    use crate::engine::document::object::Dress;
     use crate::logging;
     use colony_ui::{FontSize, TextSize};
 
@@ -222,10 +262,19 @@ pub mod tests {
             language: Language::Fr,
             captures: Captures {
                 folder: Some(PathBuf::from("/mnt/Captures")),
+                others: vec![PathBuf::from("/mnt/Screenshots")],
                 with_pointer: true,
+                keep_negatives: false,
                 ..Captures::default()
             },
             tool: Tool::Mask,
+            variants: Variants {
+                area: Kind::CallOut,
+                number: Count::Fixed,
+                ..Variants::default()
+            },
+            edges: false,
+            tears: false,
             welcomed: true,
             ..Prefs::default()
         };
@@ -272,7 +321,7 @@ pub mod tests {
         fs::write(
             &path,
             r#"{"language": 42, "selected_theme": "nord", "font_size": "huge", "unknown": true,
-                "tool": "laser", "ink": {"colour": "pink"},
+                "tool": "laser", "ink": {"colour": "pink"}, "variants": {"text": "pill"},
                 "captures": {"with_pointer": true, "folder": "/mnt/Captures", "keep_files": "no",
                              "show_last": false}}"#,
         )
@@ -285,11 +334,19 @@ pub mod tests {
         assert_eq!(prefs.standard.font_size, FontSize::Default);
         assert_eq!(prefs.tool, Tool::Arrow);
         assert_eq!(prefs.ink, Ink::default());
+        // A file of 0.1.0 does not have these.
+        assert_eq!(prefs.variants.text, Dress::Pill);
+        assert_eq!(prefs.variants.area, Kind::Outline);
+        assert!(prefs.edges && prefs.tears);
         let captures = Captures {
             folder: Some(PathBuf::from("/mnt/Captures")),
             keep_files: true,
             with_pointer: true,
             show_last: false,
+            // A file of 0.1.0 does not have these.
+            others: Vec::new(),
+            name_program: false,
+            keep_negatives: true,
         };
         assert_eq!(prefs.captures, captures);
     }

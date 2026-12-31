@@ -5,29 +5,49 @@
 //! layer, iced puts every image above every line and every text above both,
 //! whatever the order they were drawn in.
 //!
-//! In [`paint`], what the masks hide is overwritten before anything else, and
-//! only then are the objects laid on the picture, in their order.
+//! In [`paint`], what the masks hide is overwritten before anything else. Then
+//! the spotlights darken the rest, and the objects are laid on the picture, in
+//! their order. What reads the picture elsewhere (a call-out, the choice of the
+//! tint of a marker) goes through [`Masked`], never to the capture.
 
+pub mod aim;
 pub mod card;
+pub mod guide;
+mod masked;
 mod mosaic;
 mod paint;
+mod source;
 pub mod text;
+mod zones;
 
 use super::document::Document;
-use super::document::object::{Colour, Object, Shape};
+use super::document::area::Kind;
+use super::document::object::{Colour, Cover, Dress, Ink, Object, Shape};
 use super::geometry::Frame;
 use iced::advanced::image::Handle;
 use iced::{Point, Rectangle, Size};
 use image::RgbaImage;
+use masked::Masked;
 use mosaic::Mosaic;
+use source::Source;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use text::Glyph;
 use tiny_skia::{Path, PixmapMut};
+use zones::{Copy, Highlight, Spot};
 
 /// The side of a tile. iced sends an image of this size to the graphics card
 /// at once; above 2 MB it does so later, which leaves a hole for a frame.
 const TILE: u32 = 256;
+/// The most pixels of the picture for one of a tile that still has this size.
+/// Beyond, a tile is smaller, or a small change of a large picture that is seen
+/// from far would paint millions of pixels again.
+const LARGEST_SHARE: u32 = 8;
+
+/// The side of a tile in the pixels of the picture.
+fn side_of(reduction: u32) -> u32 {
+    TILE * reduction.clamp(1, LARGEST_SHARE)
+}
 
 /// The finished picture: cropped, with its objects, and without anything the
 /// masks hide.
@@ -36,19 +56,16 @@ const TILE: u32 = 256;
 /// shade when it is painted in a frame that starts elsewhere.
 pub fn flatten(document: &Document) -> RgbaImage {
     let visible = document.visible();
-    let scene = Scene::new(document, &Scene::default());
+    let source = source_of(document);
+    let scene = Scene::new(document, &source, &Scene::default());
     let mut finished = RgbaImage::new(visible.width, visible.height);
     let tiles = tiles_of(visible, document.frame(), 1);
     // One row of tiles at a time, or a picture of 200 million pixels would be
     // in memory once more.
     for row in tiles.chunk_by(|(a, _), (b, _)| a.0 == b.0) {
         let painted = in_parallel(row, |(_, frame)| {
-            RgbaImage::from_raw(
-                frame.width,
-                frame.height,
-                scene.paint(document.picture(), *frame),
-            )
-            .expect("a tile has the size of its frame")
+            RgbaImage::from_raw(frame.width, frame.height, scene.paint(&source, *frame))
+                .expect("a tile has the size of its frame")
         });
         for ((_, frame), tile) in row.iter().zip(painted) {
             image::imageops::replace(
@@ -71,7 +88,7 @@ fn tiles_of(shown: Frame, picture: Frame, reduction: u32) -> Vec<(Place, Frame)>
     if shown.is_empty() {
         return Vec::new();
     }
-    let side = TILE * reduction;
+    let side = side_of(reduction);
     let columns = shown.x / side..=(shown.right() - 1) / side;
     (shown.y / side..=(shown.bottom() - 1) / side)
         .flat_map(|row| columns.clone().map(move |column| (row, column)))
@@ -86,7 +103,7 @@ fn tiles_of(shown: Frame, picture: Frame, reduction: u32) -> Vec<(Place, Frame)>
 /// something changed.
 #[derive(Default)]
 pub struct Canvas {
-    picture: Option<Arc<RgbaImage>>,
+    source: Option<Source>,
     scene: Scene,
     /// Each tile stands for this many pixels of the picture in one of its own,
     /// in both directions.
@@ -106,26 +123,27 @@ impl Canvas {
     /// a very large picture only costs what the window shows of it.
     pub fn update(&mut self, document: &Document, shown: Frame, zoom: f32) {
         let reduction = reduction_at(zoom);
-        let is_same_picture = self
-            .picture
-            .as_ref()
-            .is_some_and(|picture| Arc::ptr_eq(picture, document.picture()));
-        if !is_same_picture || self.reduction != reduction {
-            self.tiles.clear();
-        }
+        let source = source_of(document);
+        // A band that closes leaves what is before it as it was.
+        let same = match &self.source {
+            Some(old) if self.reduction == reduction && old.has_same_picture(&source) => {
+                source.same_as(old)
+            }
+            _ => Frame::default(),
+        };
         self.reduction = reduction;
-        self.picture = Some(document.picture().clone());
 
-        let scene = Scene::new(document, &self.scene);
+        let scene = Scene::new(document, &source, &self.scene);
         let shown = shown.intersection(document.frame());
         let mut wanted = tiles_of(shown, document.frame(), reduction);
         self.tiles.retain(|place, tile| {
-            wanted.iter().any(|(wanted, _)| wanted == place)
+            wanted.contains(&(*place, tile.frame))
+                && same.holds(tile.frame)
                 && !scene.differs(&self.scene, tile.frame)
         });
         wanted.retain(|(place, _)| !self.tiles.contains_key(place));
         let painted = in_parallel(&wanted, |(_, frame)| {
-            let pixels = scene.paint(document.picture(), *frame);
+            let pixels = scene.paint(&source, *frame);
             let (width, height, pixels) = reduce(pixels, *frame, reduction);
             Handle::from_rgba(width, height, pixels)
         });
@@ -133,6 +151,7 @@ impl Canvas {
             self.tiles.insert(place, Tile { frame, handle });
         }
         self.scene = scene;
+        self.source = Some(source);
     }
 
     pub fn tiles(&self) -> impl Iterator<Item = &Tile> {
@@ -146,7 +165,7 @@ impl Canvas {
             return None;
         }
         let (x, y) = (at.x as u32, at.y as u32);
-        let side = TILE * self.reduction.max(1);
+        let side = side_of(self.reduction);
         let tile = self.tiles.get(&(y / side, x / side))?;
         let Handle::Rgba { width, pixels, .. } = &tile.handle else {
             return None;
@@ -176,6 +195,10 @@ fn reduction_at(zoom: f32) -> u32 {
 #[derive(Default)]
 struct Scene {
     items: Vec<Item>,
+    /// They make one dark layer, right above the picture: what is drawn stays
+    /// bright wherever it is.
+    spots: Vec<Spot>,
+    has_edges: bool,
 }
 
 struct Item {
@@ -184,12 +207,23 @@ struct Item {
     number: usize,
     bounds: Option<Rectangle>,
     marks: Arc<Marks>,
+    /// How much of an edge the shape needs all around, see `paint::lost`.
+    lost: f32,
+}
+
+impl Item {
+    fn looks_like(&self, other: &Self) -> bool {
+        self.lost == other.lost && self.marks == other.marks
+    }
 }
 
 #[derive(PartialEq)]
 enum Marks {
     Drawing(Drawing),
-    Mosaic(Mosaic),
+    Mosaic(Arc<Mosaic>),
+    Highlight(Highlight),
+    CallOut(Copy, Drawing),
+    Nothing,
 }
 
 /// A shape, or the letters of a text, or both for a badge.
@@ -203,15 +237,11 @@ struct Drawing {
     wider_glyphs: Vec<Glyph>,
 }
 
-impl Marks {
-    /// The space they take, `None` for a text without a letter. Measured on
-    /// what is drawn: a letter with its accents can be taller than its line.
+impl Drawing {
+    /// Measured on what is drawn: a letter with its accents can be taller than
+    /// its line.
     fn bounds(&self) -> Option<Rectangle> {
-        let drawing = match self {
-            Self::Mosaic(mosaic) => return Some(mosaic.frame.to_rectangle()),
-            Self::Drawing(drawing) => drawing,
-        };
-        let paths = [&drawing.path, &drawing.wider_path].into_iter().flatten();
+        let paths = [&self.path, &self.wider_path].into_iter().flatten();
         let paths = paths.map(|path| {
             let area = path.bounds();
             Rectangle::new(
@@ -219,64 +249,140 @@ impl Marks {
                 Size::new(area.width(), area.height()),
             )
         });
-        let glyphs = drawing.glyphs.iter().chain(&drawing.wider_glyphs);
+        let glyphs = self.glyphs.iter().chain(&self.wider_glyphs);
         paths
             .chain(glyphs.map(Glyph::bounds))
             .reduce(|all, part| all.union(&part))
+    }
+
+    /// How much of an edge it needs all around, from what is `seen` at a place
+    /// of the picture.
+    fn lost(&self, seen: impl Fn(Point) -> Option<Colour>) -> f32 {
+        let around = self.wider_path.iter().flat_map(paint::around);
+        let in_letters = self.wider_glyphs.iter().flat_map(Glyph::places);
+        paint::lost(self.colour, around.chain(in_letters).filter_map(seen))
+    }
+
+    /// `ground` is what the layer will be laid on, and `lost` the edge it needs
+    /// all around.
+    fn lay(&self, layer: &mut PixmapMut, ground: &[u8], frame: Frame, lost: f32) {
+        paint::edge(
+            layer,
+            ground,
+            frame,
+            self.colour,
+            self.wider_path.as_ref(),
+            &self.wider_glyphs,
+            lost,
+        );
+        if let Some(path) = &self.path {
+            paint::fill(layer, frame, path, self.colour);
+        }
+        for glyph in &self.glyphs {
+            paint::glyph(layer, frame, glyph);
+        }
+    }
+}
+
+impl Marks {
+    /// The space they take, `None` for a text without a letter.
+    fn bounds(&self) -> Option<Rectangle> {
+        match self {
+            Self::Drawing(drawing) => drawing.bounds(),
+            Self::Mosaic(mosaic) => Some(mosaic.frame.to_rectangle()),
+            Self::Highlight(highlight) => Some(highlight.area),
+            Self::CallOut(copy, drawing) => {
+                let drawing = drawing.bounds().unwrap_or(copy.place);
+                Some(drawing.union(&copy.place))
+            }
+            Self::Nothing => None,
+        }
     }
 }
 
 impl Scene {
     /// Reads `document`. What did not change is taken from `previous`.
-    fn new(document: &Document, previous: &Self) -> Self {
-        let picture = document.picture();
-        let scale = document.scale();
-        let hidden: Vec<_> = document
-            .objects()
-            .iter()
-            .filter_map(|object| match &object.shape {
-                Shape::Mask(mask) => Some(mask.frame(document.frame())),
-                _ => None,
+    fn new(document: &Document, source: &Source, previous: &Self) -> Self {
+        let mosaics = mosaics(document, source);
+        let masked = Masked {
+            picture: source,
+            mosaics: &mosaics,
+        };
+        let (scale, visible) = (document.scale(), document.visible());
+        let spots = spots(document);
+        // What is around the shapes, but for the other ones.
+        let seen = |at: Point| {
+            let is_visible = visible.to_rectangle().contains(at);
+            let seen = is_visible.then(|| masked.pixel(at.x as u32, at.y as u32))?;
+            let seen = paint::on_white(seen);
+            let is_lit = spots.is_empty() || spots.iter().any(|spot| spot.area.contains(at));
+            Some(if is_lit {
+                seen
+            } else {
+                zones::in_the_dark(seen)
             })
-            .collect();
-
+        };
+        let has_edges = document.has_edges();
+        // The ones of the masks come in the same order.
+        let mut next_mosaic = mosaics.iter().cloned();
         let items = document
             .objects()
             .iter()
             .map(|object| {
-                let number = match object.shape {
-                    Shape::Number(_) => document.number(object.id),
-                    _ => 0,
-                };
+                let number = document.number(object.id);
+                let stroke = object.ink.thickness.stroke(scale);
                 let marks = match &object.shape {
-                    Shape::Mask(mask) => Arc::new(Marks::Mosaic(Mosaic::new(
-                        mask,
-                        picture,
-                        scale,
-                        document.visible(),
-                        &hidden,
-                    ))),
-                    _ => previous
-                        .drawn(object, number)
-                        .unwrap_or_else(|| Arc::new(drawing(object, number, scale))),
+                    Shape::Mask(_) => next_mosaic.next().map(Marks::Mosaic),
+                    Shape::Area(area) => match area.kind {
+                        Kind::Highlight => {
+                            let colour = object.ink.colour;
+                            Highlight::new(area.area, colour, scale, &masked, visible)
+                                .map(Marks::Highlight)
+                        }
+                        Kind::CallOut => Copy::new(area, stroke, &masked, visible).map(|copy| {
+                            let frames =
+                                |edge| paint::call_out(area, copy.place, stroke / 2.0, edge);
+                            let drawing = shape(object, scale, has_edges, frames);
+                            Marks::CallOut(copy, drawing)
+                        }),
+                        Kind::Spotlight => Some(Marks::Nothing),
+                        Kind::Outline | Kind::Full | Kind::Ellipse => None,
+                    },
+                    _ => None,
                 };
+                let marks = marks.map(Arc::new).unwrap_or_else(|| {
+                    previous
+                        .drawn(object, number, has_edges)
+                        .unwrap_or_else(|| {
+                            let drawing = drawing(object, number, scale, has_edges);
+                            Arc::new(Marks::Drawing(drawing))
+                        })
+                });
                 Item {
                     object: object.clone(),
                     number,
                     // A pixel more on each side, where the shapes are smooth.
                     bounds: marks.bounds().map(|bounds| bounds.expand(1.0)),
+                    lost: match &*marks {
+                        Marks::Drawing(drawing) | Marks::CallOut(_, drawing) => drawing.lost(seen),
+                        _ => 0.0,
+                    },
                     marks,
                 }
             })
             .collect();
-        Self { items }
+        Self {
+            items,
+            spots,
+            has_edges,
+        }
     }
 
-    /// What was drawn for the same object. Not for a mask, whose tints depend
-    /// on the other masks and on the crop.
-    fn drawn(&self, object: &Object, number: usize) -> Option<Arc<Marks>> {
+    /// What was drawn for the same object.
+    fn drawn(&self, object: &Object, number: usize, has_edges: bool) -> Option<Arc<Marks>> {
         self.items
             .iter()
+            .filter(|_| self.has_edges == has_edges)
             .find(|item| item.object == *object && item.number == number)
             .map(|item| item.marks.clone())
             .filter(|marks| matches!(**marks, Marks::Drawing(_)))
@@ -289,49 +395,67 @@ impl Scene {
             .filter(move |item| item.bounds.is_some_and(|bounds| bounds.intersects(&area)))
     }
 
+    fn spots_in(&self, frame: Frame) -> impl Iterator<Item = &Spot> {
+        let area = frame.to_rectangle();
+        self.spots
+            .iter()
+            .filter(move |spot| spot.area.expand(1.0).intersects(&area))
+    }
+
     /// Whether `frame` does not look the same in the two scenes.
     fn differs(&self, other: &Self, frame: Frame) -> bool {
-        !self
-            .touching(frame)
-            .map(|item| &item.marks)
-            .eq(other.touching(frame).map(|item| &item.marks))
+        self.spots.is_empty() != other.spots.is_empty()
+            || !self.spots_in(frame).eq(other.spots_in(frame))
+            || self.touching(frame).count() != other.touching(frame).count()
+            || self
+                .touching(frame)
+                .zip(other.touching(frame))
+                .any(|(now, before)| !now.looks_like(before))
     }
 
     /// The pixels of `frame`, as red, green, blue and alpha.
-    fn paint(&self, picture: &RgbaImage, frame: Frame) -> Vec<u8> {
-        let mut pixels = copy(picture, frame);
+    fn paint(&self, picture: &Source, frame: Frame) -> Vec<u8> {
+        let mut pixels = picture.copy(frame);
+        for item in self.touching(frame) {
+            if let Marks::Mosaic(mosaic) = &*item.marks {
+                paint::cover(&mut pixels, frame, mosaic);
+            }
+        }
+        // The masks come first: from here on, nothing hidden is left.
+        if !self.spots.is_empty() {
+            zones::darken(&mut pixels, frame, self.spots_in(frame));
+        }
         if self.touching(frame).next().is_none() {
             return pixels;
         }
 
-        let mosaics = |item: &Item| match &*item.marks {
-            Marks::Mosaic(mosaic) => paint::cover(&mut pixels, frame, mosaic),
-            Marks::Drawing(_) => {}
-        };
-        self.touching(frame).for_each(mosaics);
-
+        let ground = pixels.clone();
         let mut layer = vec![0; pixels.len()];
-        let mut target = PixmapMut::from_bytes(&mut layer, frame.width, frame.height)
-            .expect("the layer has the size of the frame");
         for item in self.touching(frame) {
-            match &*item.marks {
-                Marks::Mosaic(mosaic) => paint::mosaic(&mut target, frame, mosaic),
-                Marks::Drawing(drawing) => {
-                    paint::edge(
-                        &mut target,
-                        &pixels,
-                        frame,
-                        drawing.colour,
-                        drawing.wider_path.as_ref(),
-                        &drawing.wider_glyphs,
-                    );
-                    if let Some(path) = &drawing.path {
-                        paint::fill(&mut target, frame, path, drawing.colour);
-                    }
-                    for glyph in &drawing.glyphs {
-                        paint::glyph(&mut target, frame, glyph);
-                    }
+            let marks = &*item.marks;
+            match marks {
+                Marks::Highlight(highlight) => {
+                    // It changes what is below it, objects included.
+                    paint::compose(&mut pixels, &layer);
+                    layer.fill(0);
+                    highlight.lay(&mut pixels, frame);
+                    continue;
                 }
+                Marks::Mosaic(mosaic) => {
+                    paint::mask(&mut pixels, &mut layer, &ground, frame, mosaic.frame);
+                    continue;
+                }
+                _ => {}
+            }
+            let mut target = PixmapMut::from_bytes(&mut layer, frame.width, frame.height)
+                .expect("the layer has the size of the frame");
+            match marks {
+                Marks::Drawing(drawing) => drawing.lay(&mut target, &pixels, frame, item.lost),
+                Marks::CallOut(copy, frames) => {
+                    copy.lay(&mut target, picture, frame);
+                    frames.lay(&mut target, &pixels, frame, item.lost);
+                }
+                Marks::Mosaic(_) | Marks::Highlight(_) | Marks::Nothing => {}
             }
         }
         paint::compose(&mut pixels, &layer);
@@ -339,65 +463,136 @@ impl Scene {
     }
 }
 
-fn drawing(object: &Object, number: usize, scale: f32) -> Marks {
-    /// How far the edge goes around a shape, in points.
-    const EDGE: f32 = 1.5;
-    let colour = object.ink.colour;
-    let thickness = object.ink.thickness;
-    let stroke = thickness.stroke(scale);
-    let edge = (EDGE * scale).max(1.0);
-    let shape = Drawing {
-        colour,
-        ..Drawing::default()
-    };
-    Marks::Drawing(match &object.shape {
-        Shape::Arrow(arrow) => Drawing {
-            path: paint::arrow(*arrow, stroke, 0.0),
-            wider_path: paint::arrow(*arrow, stroke, edge),
-            ..shape
-        },
-        Shape::Rectangle(area) => Drawing {
-            path: paint::rectangle(*area, stroke, 0.0),
-            wider_path: paint::rectangle(*area, stroke, edge),
-            ..shape
-        },
-        Shape::Text(text) => {
-            let glyphs = text::glyphs(text, thickness, scale, colour);
-            Drawing {
-                wider_glyphs: glyphs
-                    .iter()
-                    .filter_map(|glyph| glyph.wider(edge))
-                    .collect(),
-                glyphs,
-                ..shape
-            }
-        }
-        Shape::Number(centre) => {
-            let radius = thickness.badge_radius(scale);
-            Drawing {
-                path: paint::circle(*centre, radius),
-                wider_path: paint::circle(*centre, radius + edge),
-                glyphs: text::digits(number, *centre, radius, colour.for_text_on_it()),
-                ..shape
-            }
-        }
-        Shape::Mask(_) => shape,
-    })
+/// The picture before anything is drawn on it.
+fn source_of(document: &Document) -> Source {
+    let tears = document.has_tears().then_some(document.scale());
+    let source = Source::new(document.picture().clone(), document.cuts().clone(), tears);
+    source.seen_in(document.visible())
 }
 
-fn copy(picture: &RgbaImage, frame: Frame) -> Vec<u8> {
-    let row_bytes = picture.width() as usize * 4;
-    let columns = frame.x as usize * 4..frame.right() as usize * 4;
-    let mut pixels = Vec::with_capacity(columns.len() * frame.height as usize);
-    for row in picture
-        .as_raw()
-        .chunks_exact(row_bytes)
-        .skip(frame.y as usize)
-        .take(frame.height as usize)
-    {
-        pixels.extend_from_slice(&row[columns.clone()]);
+/// What hides the picture under each mask, in the order of the masks.
+fn mosaics(document: &Document, picture: &Source) -> Vec<Arc<Mosaic>> {
+    let masks = || {
+        let objects = document.objects().iter();
+        objects.filter_map(|object| match &object.shape {
+            Shape::Mask(mask) => Some((mask, object.ink.colour)),
+            _ => None,
+        })
+    };
+    let hidden: Vec<_> = masks()
+        .map(|(mask, _)| mask.frame(document.frame()))
+        .collect();
+    let scale = document.scale();
+    masks()
+        .map(|(mask, colour)| {
+            Arc::new(match mask.cover {
+                Cover::Squares => Mosaic::new(mask, picture, scale, document.visible(), &hidden),
+                Cover::Block => Mosaic::block(mask, picture, colour),
+            })
+        })
+        .collect()
+}
+
+fn spots(document: &Document) -> Vec<Spot> {
+    /// The roundness of a spotlight, in points.
+    const ROUND: f32 = 10.0;
+    let areas = document
+        .objects()
+        .iter()
+        .filter_map(|object| match &object.shape {
+            Shape::Area(area) if area.kind == Kind::Spotlight => Some(area.area),
+            _ => None,
+        });
+    areas
+        .filter_map(|area| {
+            let path = paint::rounded(area, ROUND * document.scale())?;
+            Some(Spot { area, path })
+        })
+        .collect()
+}
+
+/// How far the edge goes around a shape, in points.
+const EDGE: f32 = 1.5;
+
+/// A shape in the colour of `object`, from what draws it with so much more on
+/// each side.
+fn shape(
+    object: &Object,
+    scale: f32,
+    has_edges: bool,
+    path: impl Fn(f32) -> Option<Path>,
+) -> Drawing {
+    let wider = has_edges.then(|| path((EDGE * scale).max(1.0)));
+    Drawing {
+        colour: object.ink.colour,
+        path: path(0.0),
+        wider_path: wider.flatten(),
+        ..Drawing::default()
     }
-    pixels
+}
+
+fn drawing(object: &Object, number: usize, scale: f32, has_edges: bool) -> Drawing {
+    let Ink { colour, thickness } = object.ink;
+    let stroke = thickness.stroke(scale);
+    let shape = |path: &dyn Fn(f32) -> Option<Path>| shape(object, scale, has_edges, path);
+    match &object.shape {
+        Shape::Arrow(arrow) => shape(&|edge| paint::arrow(*arrow, stroke, edge)),
+        Shape::Area(area) => shape(&|edge| match area.kind {
+            Kind::Full => paint::full_rectangle(area.area, stroke, edge),
+            Kind::Ellipse => paint::ellipse(area.area, stroke, edge),
+            _ => paint::rectangle(area.area, stroke, edge),
+        }),
+        Shape::Text(text) => match text.dress {
+            Dress::Plain => {
+                let glyphs = text::glyphs(text, thickness, scale, colour);
+                let edge = (EDGE * scale).max(1.0);
+                let wider = glyphs.iter().filter(|_| has_edges);
+                Drawing {
+                    colour,
+                    wider_glyphs: wider
+                        .filter_map(|glyph| glyph.wider(edge, colour))
+                        .collect(),
+                    glyphs,
+                    ..Drawing::default()
+                }
+            }
+            Dress::Outline => {
+                let letters = text::glyphs(text, thickness, scale, colour);
+                let line = (thickness.text_size(scale) * 0.06).max(1.5 * scale);
+                let outline = colour.for_text_on_it();
+                // Every outline first, or one would cover the letter before.
+                let outlines = letters
+                    .iter()
+                    .filter_map(|glyph| glyph.wider(line, outline));
+                Drawing {
+                    glyphs: outlines
+                        .collect::<Vec<_>>()
+                        .into_iter()
+                        .chain(letters)
+                        .collect(),
+                    ..Drawing::default()
+                }
+            }
+            Dress::Pill => {
+                let ground = object.bounds(scale);
+                let radius = thickness.text_size(scale) * 0.42;
+                Drawing {
+                    glyphs: text::glyphs(text, thickness, scale, colour.for_text_on_it()),
+                    ..shape(&|edge| paint::rounded(ground.expand(edge), radius + edge))
+                }
+            }
+        },
+        Shape::Number(badge) => {
+            let radius = thickness.badge_radius(scale);
+            let label = badge.count.label(number);
+            Drawing {
+                glyphs: text::digits(&label, badge.at, radius, colour.for_text_on_it()),
+                ..shape(&|edge| paint::circle(badge.at, radius + edge))
+            }
+        }
+        // It is made of pixels, see `mosaics`.
+        Shape::Mask(_) => Drawing::default(),
+    }
 }
 
 /// The average of each square of `by` pixels.

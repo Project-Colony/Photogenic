@@ -52,8 +52,13 @@ pub enum Action {
     Step(Vector),
     /// Presses and releases the pointer of the keyboard.
     Space,
+    /// The same tool again opens its variants, then goes to the next one.
     Tool(Tool),
     Thicker(bool),
+    SelectAll,
+    Duplicate,
+    /// Page Up: above the next object. Page Down: below the one before.
+    Reorder(bool),
     /// Tab: the next control, or the one before.
     Focus(bool),
     Fit,
@@ -63,7 +68,31 @@ pub enum Action {
     NextScreen,
     Browse,
     Paste,
-    Capture,
+    /// R: the last frame, during a choice.
+    Again,
+    /// W: the lit window alone. With Shift, it stays transparent.
+    Alone(bool),
+    /// D: the same choice a little later.
+    Later,
+    /// S: what is chosen next is captured while it scrolls, or no longer.
+    Scroll,
+    /// C: the colour under the pointer.
+    CopyColour,
+    CopyFile,
+    /// P: the photo stays on the screen.
+    Keep,
+    /// G: the table of all the photos, or back to the picture.
+    Album,
+    /// Ctrl+F, on the table.
+    Search,
+    /// Home and End, on the table.
+    End(bool),
+    /// Nothing is chosen on the table any more.
+    LetGo,
+    /// Ctrl+N: a new capture.
+    New,
+    /// Alt+Enter: done, in a white frame.
+    AsPhoto,
     Hide,
     Help,
     Preferences,
@@ -79,7 +108,8 @@ pub fn action(press: &Press, is_typing: bool) -> Option<Action> {
         return with_command(press, shift);
     }
     if press.modifiers.alt() || press.modifiers.logo() {
-        return None;
+        let is_photo = press.key == Key::Named(Named::Enter) && !press.is_repeated;
+        return (is_photo && press.modifiers == Modifiers::ALT).then_some(Action::AsPhoto);
     }
     if let Key::Named(named) = press.key {
         let step = if shift { 10.0 } else { 1.0 };
@@ -98,19 +128,27 @@ pub fn action(press: &Press, is_typing: bool) -> Option<Action> {
             Named::ArrowDown => Action::Step(Vector::new(0.0, step)),
             Named::PageUp if shift => Action::Thicker(true),
             Named::PageDown if shift => Action::Thicker(false),
+            Named::PageUp => Action::Reorder(true),
+            Named::PageDown => Action::Reorder(false),
+            Named::Home => Action::End(false),
+            Named::End => Action::End(true),
             _ => return None,
         };
         // A key held down only moves things. It never ends the work.
         let can_repeat = matches!(
             action,
-            Action::Step(_) | Action::Focus(_) | Action::Delete | Action::Thicker(_)
+            Action::Step(_)
+                | Action::Focus(_)
+                | Action::Delete
+                | Action::Thicker(_)
+                | Action::Reorder(_)
         );
         return (can_repeat || !press.is_repeated).then_some(action);
     }
     if is_typing || press.is_repeated {
         return None;
     }
-    if let Some(digit) = digit(press.physical)
+    if let Some(digit) = digit(press)
         && let Some(tool) = digit.checked_sub(1).and_then(|index| Tool::ALL.get(index))
     {
         return Some(Action::Tool(*tool));
@@ -119,7 +157,13 @@ pub fn action(press: &Press, is_typing: bool) -> Option<Action> {
         Key::Character(letter) => match letter.to_lowercase().as_str() {
             "h" => Some(Action::Hide),
             "m" => Some(Action::NextScreen),
-            "r" => Some(Action::Capture),
+            "g" => Some(Action::Album),
+            "p" => Some(Action::Keep),
+            "r" => Some(Action::Again),
+            "w" => Some(Action::Alone(shift)),
+            "d" => Some(Action::Later),
+            "s" => Some(Action::Scroll),
+            "c" => Some(Action::CopyColour),
             "?" => Some(Action::Help),
             // The key that needs Shift for "?" on a French or American keyboard.
             "," | "/" if shift => Some(Action::Help),
@@ -130,7 +174,7 @@ pub fn action(press: &Press, is_typing: bool) -> Option<Action> {
 }
 
 fn with_command(press: &Press, shift: bool) -> Option<Action> {
-    match digit(press.physical) {
+    match digit(press) {
         Some(0) => return Some(Action::Fit),
         Some(1) => return Some(Action::RealSize),
         _ => {}
@@ -154,9 +198,14 @@ fn with_command(press: &Press, shift: bool) -> Option<Action> {
         return repeats;
     }
     match latin? {
+        'a' => Some(Action::SelectAll),
+        'd' => Some(Action::Duplicate),
+        'c' if shift => Some(Action::CopyFile),
         'c' => Some(Action::Copy),
         's' if shift => Some(Action::SaveAs),
         's' => Some(Action::Save),
+        'f' => Some(Action::Search),
+        'n' => Some(Action::New),
         'o' => Some(Action::Browse),
         'v' => Some(Action::Paste),
         'w' | 'q' => Some(Action::Close),
@@ -165,8 +214,30 @@ fn with_command(press: &Press, shift: bool) -> Option<Action> {
     }
 }
 
-fn digit(physical: Physical) -> Option<usize> {
-    let Physical::Code(code) = physical else {
+/// The letter or the digit that starts a search, in small letters.
+pub fn typed(press: &Press) -> Option<String> {
+    if let Some(digit) = typed_digit(press) {
+        return Some(digit.to_string());
+    }
+    let modifiers = press.modifiers;
+    let Key::Character(letter) = &press.key else {
+        return None;
+    };
+    let is_letter = letter.chars().all(char::is_alphanumeric);
+    let is_free = !modifiers.command() && !modifiers.alt() && !modifiers.logo();
+    (is_letter && is_free && !press.is_repeated).then(|| letter.to_lowercase())
+}
+
+/// The digit that a key has, whatever it writes: a French keyboard writes
+/// digits with Shift only.
+pub fn typed_digit(press: &Press) -> Option<usize> {
+    let has_command = press.modifiers.command() || press.modifiers.alt() || press.modifiers.logo();
+    digit(press).filter(|_| !has_command)
+}
+
+fn digit(press: &Press) -> Option<usize> {
+    // Without NumLock, 8 on the numeric keypad is an arrow.
+    let (Physical::Code(code), Key::Character(_)) = (press.physical, &press.key) else {
         return None;
     };
     [
@@ -178,6 +249,8 @@ fn digit(physical: Physical) -> Option<usize> {
         [Code::Digit5, Code::Numpad5],
         [Code::Digit6, Code::Numpad6],
         [Code::Digit7, Code::Numpad7],
+        [Code::Digit8, Code::Numpad8],
+        [Code::Digit9, Code::Numpad9],
     ]
     .iter()
     .position(|keys| keys.contains(&code))
@@ -217,6 +290,21 @@ mod tests {
             Some(Action::Fit)
         );
         assert_eq!(action(&letter("à", Code::Digit0, none), false), None);
+
+        // For a size, every digit counts.
+        assert_eq!(typed_digit(&letter("ç", Code::Digit9, none)), Some(9));
+        assert_eq!(typed_digit(&letter("0", Code::Numpad0, none)), Some(0));
+        let command = letter("&", Code::Digit1, Modifiers::COMMAND);
+        assert_eq!(typed_digit(&command), None);
+        assert_eq!(typed_digit(&letter("a", Code::KeyQ, none)), None);
+
+        // The numeric keypad without NumLock.
+        let up = press(Key::Named(Named::ArrowUp), Code::Numpad8, none);
+        assert_eq!(typed_digit(&up), None);
+        assert!(matches!(action(&up, false), Some(Action::Step(_))));
+        let command = Modifiers::COMMAND;
+        let insert = press(Key::Named(Named::Insert), Code::Numpad0, command);
+        assert_eq!(action(&insert, false), None);
     }
 
     #[test]
@@ -228,6 +316,7 @@ mod tests {
             press(Key::Named(Named::Enter), Code::Enter, none),
             press(Key::Named(Named::ArrowLeft), Code::ArrowLeft, none),
             press(Key::Named(Named::Delete), Code::Delete, none),
+            press(Key::Named(Named::PageUp), Code::PageUp, none),
         ] {
             assert_eq!(action(&key, true), None, "{key:?}");
             assert!(action(&key, false).is_some(), "{key:?}");

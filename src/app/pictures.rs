@@ -5,10 +5,17 @@
 //!
 //! `PHOTOGENIC_RENDERER=wgpu` draws them with the graphics card.
 
+mod drawing;
+mod long;
+mod table;
+
+use super::opening::Shown;
 use super::tests::{Bench, frozen, prefs, with_globals};
 use super::*;
+use crate::engine::capture::Capture;
 use crate::engine::geometry::Frame;
 use crate::i18n::Locale;
+use crate::layer;
 use crate::preferences::tests::Folder;
 use colony_ui::{FontSize, TextSize};
 use iced::keyboard::key::Named;
@@ -278,22 +285,28 @@ fn theme(bench: &mut Bench, family: &'static str, variant: &'static str) {
 #[test]
 #[ignore = "writes pictures to look at"]
 fn window_pictures() {
+    in_the_studio("window", |studio| {
+        design(studio);
+        states(studio);
+        choice(studio);
+        home(studio);
+        comfort(studio);
+        sizes(studio);
+        preferences(studio);
+    });
+}
+
+fn in_the_studio(name: &str, work: impl FnOnce(&Studio)) {
     let pictures = std::env::var_os("PHOTOGENIC_PICTURES").expect("a folder for the pictures");
     with_globals(|| {
         let studio = Studio {
-            folder: Folder::new("pictures"),
+            folder: Folder::new(&format!("pictures-{name}")),
             renderer: RefCell::new(None),
             pictures: PathBuf::from(pictures),
         };
         fill_folder(&studio.folder);
         set_locale_french();
-        design(&studio);
-        states(&studio);
-        choice(&studio);
-        home(&studio);
-        comfort(&studio);
-        sizes(&studio);
-        preferences(&studio);
+        work(&studio);
     });
 }
 
@@ -470,37 +483,69 @@ fn states(studio: &Studio) {
     studio.save(bench, "28b-as-high-as-it-goes");
 
     let mut app = studio.app(DESIGN);
-    let tall = After::Show(white_page(700, 6000));
+    let tall = After::Show(Shown::plain((*white_page(700, 6000)).clone()));
     drop(app.go(tall));
     let bench = studio.bench(app);
     studio.save(bench, "29-tall-picture");
 }
 
-fn choice(studio: &Studio) {
-    let windows = [Frame::new(560, 90, 480, 300), Frame::new(60, 60, 620, 420)];
-    let bench = |window: Size| {
-        let mut app = studio.app(window);
+const WINDOWS: [Frame; 2] = [Frame::new(560, 90, 480, 300), Frame::new(60, 60, 620, 420)];
+
+impl Studio {
+    fn choosing(&self, window: Size, capture: Capture) -> Bench {
+        let mut app = self.app(window);
+        drop(app.begin(Start::Choice(capture, None)));
+        app.has_last_frame = true;
+        self.bench(app)
+    }
+
+    fn choice(&self, window: Size) -> Bench {
         let picture = landscape_on(window.width as u32, window.height as u32);
-        let capture = Ok(frozen(picture, &windows));
-        drop(app.begin(Start::Region {
-            capture,
-            is_quick: false,
-        }));
-        studio.bench(app)
-    };
-    let mut start = bench(DESIGN);
+        self.choosing(window, frozen(picture, &WINDOWS))
+    }
+
+    /// What a sheet over a screen shows, painted without a desktop.
+    fn sheet(
+        &self,
+        ground: Option<&RgbaImage>,
+        size: (u32, u32),
+        marks: &layer::Marks,
+        name: &str,
+    ) {
+        let pixels = layer::paint(ground, size.0, marks, 0..size.1);
+        let straight = pixels.as_chunks::<4>().0.iter();
+        let straight = straight.flat_map(|[blue, green, red, _]| [*red, *green, *blue, 255]);
+        self.write(Size::new(size.0, size.1), straight.collect(), name);
+    }
+}
+
+fn choice(studio: &Studio) {
+    let mut start = studio.choice(DESIGN);
     start.point_at(1100.0, 30.0);
     studio.save(start, "30-choice-start");
-    let mut window = bench(DESIGN);
+    let mut window = studio.choice(DESIGN);
     window.point_at(200.0, 200.0);
     studio.save(window, "31-choice-window");
-    let mut region = bench(DESIGN);
-    region.point_at(420.0, 170.0);
-    region.button(mouse::Button::Left, true);
-    region.point_at(700.0, 300.0);
-    region.point_at(860.0, 380.0);
+    let drag = |window: Size, capture: Capture| {
+        let mut region = studio.choosing(window, capture);
+        region.point_at(420.0, 170.0);
+        region.button(mouse::Button::Left, true);
+        region.point_at(700.0, 300.0);
+        region.point_at(860.0, 385.0);
+        region
+    };
+    let region = drag(DESIGN, frozen(landscape(1.0), &WINDOWS));
     studio.save(region, "32-choice-region");
-    let mut keys = bench(DESIGN);
+    let mut back = studio.choice(DESIGN);
+    back.drag_without_release(&[(900.0, 470.0), (700.0, 300.0), (420.0, 260.0)]);
+    studio.save(back, "32b-choice-region-backwards");
+    let page = drag(DESIGN, frozen(white_page(1160, 560), &[]));
+    studio.save(page, "32c-choice-on-a-white-page");
+    let mut large = drag(SCREEN, frozen(landscape_on(1920, 1080), &WINDOWS));
+    large.point_at(1300.0, 700.0);
+    studio.save(large, "32d-choice-region-1920x1080");
+
+    let mut keys = studio.choice(DESIGN);
     keys.named(Named::ArrowLeft);
     keys.named(Named::Space);
     for _ in 0..90 {
@@ -508,15 +553,108 @@ fn choice(studio: &Studio) {
         keys.named(Named::ArrowDown);
     }
     studio.save(keys, "33-choice-with-keys");
-    let mut help = bench(DESIGN);
+    let mut help = studio.choice(DESIGN);
     help.named(Named::F1);
     studio.save(help, "34-choice-help");
+    let mut large = studio.choice(SCREEN);
+    large.point_at(200.0, 200.0);
+    studio.save(large, "31b-choice-window-1920x1080");
+
+    let field = |words: &str, is_entered: bool| {
+        let mut bench = studio.choice(DESIGN);
+        bench.point_at(560.0, 290.0);
+        bench.update(Message::OpenSize);
+        bench.write(words);
+        if is_entered {
+            bench.named(Named::Enter);
+        }
+        bench
+    };
+    let mut empty = studio.choice(DESIGN);
+    empty.point_at(1100.0, 30.0);
+    empty.update(Message::OpenSize);
+    studio.save(empty, "35-size-field");
+    studio.save(field("", false), "35a-size-of-the-window");
+    studio.save(field("1280x72", false), "35b-size-typed");
+    studio.save(field("9000x20", true), "35c-size-refused");
+    studio.save(field("400x300", true), "35d-size-in-use");
+    let mut proportions = field("16:9", true);
+    proportions.drag_without_release(&[(300.0, 120.0), (400.0, 200.0), (760.0, 300.0)]);
+    studio.save(proportions, "35e-proportions-in-use");
+
+    let two = |scale: f32| {
+        let mut capture = frozen(landscape(1.0), &WINDOWS);
+        let mut second = frozen(landscape_on(900, 700), &[]).screens.remove(0);
+        second.name = "DP-2".to_string();
+        second.scale = scale;
+        second.place.x = 1160.0;
+        capture.screens.push(second);
+        capture
+    };
+    let mut across = studio.choosing(DESIGN, two(1.0));
+    across.drag_without_release(&[(800.0, 150.0), (1100.0, 200.0), (1500.0, 420.0)]);
+    let Stage::Choosing(choosing) = &across.app.stage else {
+        panic!("a choice");
+    };
+    let second = landscape_on(900, 700);
+    studio.sheet(
+        Some(&second),
+        (900, 700),
+        &choosing.marks(1),
+        "36b-two-screens-second",
+    );
+    studio.save(across, "36-two-screens-first");
+    let mut stopped = studio.choosing(DESIGN, two(1.25));
+    stopped.drag_without_release(&[(800.0, 150.0), (1100.0, 200.0), (1500.0, 420.0)]);
+    studio.save(stopped, "36c-another-scale");
+    let mut low = studio.choosing(DESIGN, two(1.25));
+    low.drag_without_release(&[(500.0, 150.0), (1100.0, 200.0), (1500.0, 505.0)]);
+    low.point_at(620.0, 505.0);
+    studio.save(low, "36d-another-scale-at-the-bottom");
+
+    let mut alone = studio.choice(DESIGN);
+    alone.point_at(200.0, 200.0);
+    let Stage::Choosing(choosing) = &alone.app.stage else {
+        panic!("a choice");
+    };
+    let (_, origin, scale) = choosing.window().unwrap();
+    let window = image::imageops::crop_imm(&*landscape(1.0), 60, 60, 620, 380).to_image();
+    let answer = Some(Ok(Arc::new(window)));
+    alone.update(Message::Alone(answer, origin, scale, false));
+    studio.save(alone, "37-window-alone");
+    let mut none = studio.choice(DESIGN);
+    none.point_at(1100.0, 30.0);
+    none.write("w");
+    studio.save(none, "37b-no-window-to-take");
+
+    for left in 1..=3 {
+        let (mut marks, _) = crate::countdown::marks(left, 3, (1160, 560), 1);
+        marks.light = layer::Light::Everywhere;
+        let name = format!("38-countdown-{left}");
+        studio.sheet(Some(&landscape(1.0)), (1160, 560), &marks, &name);
+    }
+
+    let mut strong = studio.choice(DESIGN);
+    strong.update(Message::Preference(Change::HighContrast(true)));
+    strong.update(Message::Preference(Change::TextSize(TextSize::XLarge)));
+    strong.drag_without_release(&[(420.0, 170.0), (700.0, 300.0), (860.0, 385.0)]);
+    studio.save(strong, "39-choice-large-letters");
+    let mut hover = studio.choice(DESIGN);
+    hover.point_at(300.0, 200.0);
+    studio.save(hover, "39b-choice-start-large-letters");
+    Prefs::default().apply();
+    i18n::set_locale(Locale::En);
+    let mut english = studio.choice(DESIGN);
+    english.point_at(300.0, 200.0);
+    english.named(Named::F1);
+    studio.save(english, "39c-choice-help-english");
+    set_locale_french();
 }
 
 fn home(studio: &Studio) {
     let mut first = studio.home(DESIGN);
     first.app.prefs.welcomed = false;
-    first.update(Message::KeyUp);
+    first.update(Message::KeyUp(None));
     studio.save(first, "40-first-run");
     let mut copied = studio.home(DESIGN);
     copied.app.prefs.welcomed = false;
@@ -525,7 +663,7 @@ fn home(studio: &Studio) {
     let mut other = studio.home(DESIGN);
     other.app.prefs.welcomed = false;
     other.app.desktop = Desktop::Other;
-    other.update(Message::KeyUp);
+    other.update(Message::KeyUp(None));
     studio.save(other, "40c-first-run-other");
     let mut never = studio.home(DESIGN);
     never.app.prefs.welcomed = false;
@@ -615,7 +753,7 @@ fn comfort(studio: &Studio) {
     studio.save(bench, "56-english-help");
     let mut bench = studio.home(DESIGN);
     bench.app.prefs.welcomed = false;
-    bench.update(Message::KeyUp);
+    bench.update(Message::KeyUp(None));
     studio.save(bench, "57-english-first-run");
     set_locale_french();
 }
@@ -650,7 +788,7 @@ fn sizes(studio: &Studio) {
     studio.save(keys, "68-smallest-preferences");
     let mut small = studio.home(Size::new(420.0, 460.0));
     small.app.prefs.welcomed = false;
-    small.update(Message::KeyUp);
+    small.update(Message::KeyUp(None));
     studio.save(small, "65-home-420x460");
 }
 
@@ -685,6 +823,7 @@ fn preferences(studio: &Studio) {
     set_locale_french();
     let mut bench = page(3);
     bench.app.window = Size::new(460.0, 640.0);
-    bench.update(Message::Resized(Size::new(460.0, 640.0)));
+    let size = Size::new(460.0, 640.0);
+    bench.update(Message::Resized(window::Id::unique(), size));
     studio.save(bench, "76-preferences-narrow");
 }

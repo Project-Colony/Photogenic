@@ -1,13 +1,15 @@
 //! The Preferences page: the categories of the Colony kit, then the captures
 //! and the keys.
 
-use super::panels::keys_of_the_editor;
+use super::panels::{keys_of_the_choice, keys_of_the_cross, keys_of_the_editor};
 use super::places::Places;
 use crate::app;
 use crate::app::{App, Label, Message, PAGE, Page};
-use crate::i18n::{t, t_with};
+use crate::dates;
+use crate::i18n::{self, t, t_with};
 use crate::logging;
 use crate::preferences::{Captures, Language};
+use crate::shortcuts;
 use crate::ui::look::{mix, typography};
 use crate::ui::reach::Reach;
 use crate::ui::{Look, Press, Status, glass};
@@ -231,8 +233,73 @@ fn captures<'a>(app: &App, look: &Look) -> Element<'a, Message> {
             captures.show_last,
             changed(|captures| captures.show_last = !captures.show_last),
         ),
+        (
+            "captures_program",
+            "captures_program_desc",
+            captures.name_program,
+            changed(|captures| captures.name_program = !captures.name_program),
+        ),
     ]
     .map(|(title, detail, is_on, message)| switch(look, t(title), t(detail), is_on, message));
+    let keeps = captures.keep_negatives;
+    let negatives = switch(
+        look,
+        t("negatives_keep"),
+        t("negatives_keep_desc"),
+        keeps,
+        changed(|captures| captures.keep_negatives = !captures.keep_negatives),
+    );
+    let (count, size) = app.drawer_size.unwrap_or_default();
+    let kept = if count == 0 {
+        t("negatives_none").to_string()
+    } else {
+        let locale = i18n::locale();
+        let count = dates::count(count, locale);
+        let words = [("count", &*count), ("size", &dates::size(size, locale))];
+        t_with("negatives_size", &words)
+    };
+    let asks = count > 0 && app.page.as_ref().is_some_and(|page| page.asks_to_erase);
+    let kept = if asks {
+        // For good, so it is not done by the first press.
+        row![
+            glass::words(look, t("negatives_erase_question"), 13.0, look.heading),
+            action(t("negatives_erase_now"), Message::EraseNegatives),
+            action(t("bin_keep"), Message::AskToErase(false)),
+        ]
+    } else {
+        let erase = action(t("negatives_erase"), Message::AskToErase(true));
+        row![glass::words(look, kept, 13.0, look.muted)].push((count > 0).then_some(erase))
+    };
+    let kept = kept.spacing(14).align_y(Vertical::Center).wrap();
+    let others = captures.others.iter().map(|folder| {
+        let mut without = captures.clone();
+        without.others.retain(|other| other != folder);
+        row![
+            glass::words(look, app::short(folder), 13.0, look.muted),
+            action(t("others_remove"), Message::Captures(without)),
+        ]
+        .spacing(14)
+        .align_y(Vertical::Center)
+        .wrap()
+        .into()
+    });
+    let others = Column::with_children(others).spacing(6);
+    let edges = app.prefs.edges;
+    let edges = switch(
+        look,
+        t("drawing_edges"),
+        t("drawing_edges_desc"),
+        edges,
+        Message::Edges(!edges),
+    );
+    let tears = app.prefs.tears;
+    let tears = switch(
+        look,
+        t("drawing_tears"),
+        t("drawing_tears_desc"),
+        tears,
+        Message::Tears(!tears),
+    );
 
     widgets::category_heading(
         &look.typo,
@@ -244,7 +311,20 @@ fn captures<'a>(app: &App, look: &Look) -> Element<'a, Message> {
     .push(space().height(4))
     .push(folder_actions.wrap())
     .push(space().height(10))
+    .push(glass::bold(look, t("others_title"), 13.0, look.heading))
+    .push(glass::words(look, t("others_desc"), 12.0, look.muted))
+    .push(others)
+    .push(action(t("others_add"), Message::AddFolder))
+    .push(space().height(10))
     .push(column(toggles).spacing(4))
+    .push(space().height(10))
+    .push(glass::bold(look, t("negatives_title"), 13.0, look.heading))
+    .push(negatives)
+    .push(kept)
+    .push(space().height(10))
+    .push(glass::bold(look, t("help_draw"), 13.0, look.heading))
+    .push(edges)
+    .push(tears)
     .into()
 }
 
@@ -298,9 +378,9 @@ fn switch<'a>(
 }
 
 fn shortcuts_page<'a>(app: &App, look: &Look) -> Element<'a, Message> {
-    let shortcuts = app.shortcuts();
+    let bindings = app.shortcuts();
     let lines = container(
-        text(shortcuts.clone())
+        text(bindings.clone())
             .size(look.sz(12.0))
             .font(look.typo.regular)
             .color(look.heading),
@@ -320,7 +400,7 @@ fn shortcuts_page<'a>(app: &App, look: &Look) -> Element<'a, Message> {
             "shortcuts_copy"
         }),
     )
-    .on_press(Message::CopyShortcuts(shortcuts));
+    .on_press(Message::CopyShortcuts(bindings));
     let sentence = |words: String| glass::words(look, words, 12.0, look.muted);
     let title = |key| glass::bold(look, t(key), 13.0, look.heading);
     let page =
@@ -337,9 +417,18 @@ fn shortcuts_page<'a>(app: &App, look: &Look) -> Element<'a, Message> {
             .push(sentence(super::home::where_to_paste(app.desktop)))
             .push(lines)
             .push(copy)
+            .push(
+                shortcuts::has_rule(app.desktop).then(|| sentence(t("shortcuts_rule").to_string())),
+            )
     };
-    keys_of_the_editor()
+    // All of them: another screen can come.
+    let choice = keys_of_the_choice(app.desktop.knows_windows(), 2);
+    let can_capture = app.cannot_capture.is_none();
+    choice
         .into_iter()
+        .chain([keys_of_the_cross()])
+        .filter(|_| can_capture)
+        .chain(keys_of_the_editor())
         .fold(page, |page, keys| {
             let lines = keys.lines.into_iter().map(|(key, does)| {
                 row![

@@ -4,18 +4,24 @@
 use super::places::{BAR, FOLDED, Places};
 use super::{command, shifted};
 use crate::app::desk::Desk;
-use crate::app::{Action, App, Message, Sheet};
-use crate::engine::document::object::{Colour, Ink, Thickness};
-use crate::engine::editor::Tool;
-use crate::i18n::t;
+use crate::app::{Action, After, App, Message, Sheet};
+use crate::engine::document::area::Kind;
+use crate::engine::document::arrow::Heads;
+use crate::engine::document::badge::Count;
+use crate::engine::document::object::{Colour, Cover, Dress, Ink, Thickness};
+use crate::engine::document::variants::{Trim, Variant};
+use crate::engine::editor::{Amount, Editor, Tool};
+use crate::i18n::{t, t_with};
 use crate::ui::glass::{self, hint};
 use crate::ui::icons::{self, Icon};
+use crate::ui::motion::Between;
+use crate::ui::viewfinder::LINE_OF_PIXELS;
 use crate::ui::{Look, Press, Status};
 use iced::alignment::Vertical;
 use iced::widget::canvas::{Frame, Path, Stroke};
 use iced::widget::{Stack, canvas, container, mouse_area, pin, row, space, tooltip};
 use iced::{
-    Color, Element, Length, Padding, Point, Rectangle, Renderer, Theme, Vector, border, mouse,
+    Color, Element, Length, Padding, Point, Rectangle, Renderer, Size, Theme, Vector, border, mouse,
 };
 
 /// The colours of the design: white, red, yellow, green.
@@ -42,29 +48,42 @@ pub fn view<'a>(app: &App, desk: &Desk, look: &Look, places: &Places) -> Element
     let ink = desk.editor.ink();
 
     let tools = Tool::ALL.into_iter().enumerate().map(|(index, each)| {
-        let icon = icon(each, desk.editor.document().next_number());
-        let button =
-            tool_button(look, icon, each == tool, unit).on_press(Message::Act(Action::Tool(each)));
+        let has_more = each == tool && !each.variants().is_empty();
+        let button = tool_button(look, icon(each, &desk.editor), each == tool, has_more, unit)
+            .on_press(Message::Tool(each));
         let mut key = (index + 1).to_string();
-        if each == Tool::Text {
-            key = format!("{key}   {}", t("text_ends"));
+        if has_more {
+            key = format!("{key}   {}", t("tool_more"));
         }
-        hint(look, button, t(name(each)), &key, tooltip::Position::Top)
+        // Named after what it draws now.
+        let name = match desk.editor.variant(each) {
+            Some(variant) if each != Tool::Number => name_of(variant, ink.colour),
+            _ => name(each),
+        };
+        hint(look, button, t(name), &key, beside(places))
     });
     let tools = row(tools).spacing(GAP * unit);
 
     let colours: Element<'a, Message> = if places.folded {
-        dot(look, ink.colour, Some(ink.thickness), unit, "colours", true)
+        dot(
+            look,
+            ink.colour,
+            Some(ink.thickness),
+            places,
+            "colours",
+            true,
+        )
     } else {
         let dots = in_bar(ink.colour).map(|(name, colour)| {
             let chosen = (colour == ink.colour).then_some(ink.thickness);
-            dot(look, colour, chosen, unit, name, false)
+            dot(look, colour, chosen, places, name, false)
         });
         row(dots).into()
     };
     let colours = mouse_area(colours).on_scroll(|delta| {
         Message::Wheel(match delta {
-            mouse::ScrollDelta::Lines { y, .. } | mouse::ScrollDelta::Pixels { y, .. } => y,
+            mouse::ScrollDelta::Lines { y, .. } => y,
+            mouse::ScrollDelta::Pixels { y, .. } => y / LINE_OF_PIXELS,
         })
     });
 
@@ -98,20 +117,15 @@ pub fn view<'a>(app: &App, desk: &Desk, look: &Look, places: &Places) -> Element
     .height(DISC * unit)
     .on_press(Message::Act(Action::Accept))
     .on_more(Message::Sheet(Sheet::Endings));
-    let explained = if desk.editor.has_new_crop() {
-        "done_keeps_the_crop"
-    } else if app.prefs.captures.keep_files {
-        "done_copies_and_saves"
-    } else {
-        "done_copies"
+    let goes_back = matches!(app.way_out(), After::Table);
+    let explained = match (app.prefs.captures.keep_files, goes_back) {
+        _ if desk.editor.has_new_crop() => "done_keeps_the_crop",
+        (true, false) => "done_copies_and_saves",
+        (false, false) => "done_copies",
+        (true, true) => "done_copies_and_saves_back",
+        (false, true) => "done_copies_back",
     };
-    let done = hint(
-        look,
-        done,
-        t(explained),
-        t("key_enter"),
-        tooltip::Position::Top,
-    );
+    let done = hint(look, done, t(explained), t("key_enter"), beside(places));
 
     let controls = row![
         tools,
@@ -147,7 +161,20 @@ pub fn view<'a>(app: &App, desk: &Desk, look: &Look, places: &Places) -> Element
         .push(controls)
         .width(places.bar.width)
         .height(places.bar.height);
-    pin(bar).position(places.bar.position()).into()
+    // On its way from one side of the window to the other.
+    let bottom = Places::new(places.window, &Look::current(places.window));
+    let ends = (bottom.bar.y, bottom.with_bar_on_top().bar.y);
+    let y = f32::between(ends.0, ends.1, app.motion.bar_place.value(app.now));
+    pin(bar).position(Point::new(places.bar.x, y)).into()
+}
+
+/// The names go to the side of the bar where the window has room.
+fn beside(places: &Places) -> tooltip::Position {
+    if places.bar_on_top {
+        tooltip::Position::Bottom
+    } else {
+        tooltip::Position::Top
+    }
 }
 
 /// What lies under the symbols: the disc of the tool in use, which slides from
@@ -172,8 +199,8 @@ impl canvas::Program<Message> for Ground {
         let mut frame = Frame::new(renderer, bounds.size());
         let unit = self.unit;
         let middle = frame.height() / 2.0;
-        let x = START + DISC / 2.0 + self.disc * (DISC + GAP);
-        let disc = Path::circle(Point::new(x * unit, middle), DISC / 2.0 * unit);
+        let x = centre_of(self.disc) * unit;
+        let disc = Path::circle(Point::new(x, middle), DISC / 2.0 * unit);
         frame.fill(&disc, self.look.accent);
         let line = Path::line(
             Point::new(376.0 * unit, middle - 16.0 * unit),
@@ -189,15 +216,45 @@ impl canvas::Program<Message> for Ground {
     }
 }
 
-fn icon(tool: Tool, next: usize) -> Icon {
-    match tool {
-        Tool::Move => Icon::Move,
-        Tool::Arrow => Icon::Arrow,
-        Tool::Rectangle => Icon::Rectangle,
-        Tool::Text => Icon::Text,
-        Tool::Number => Icon::Number(next),
-        Tool::Mask => Icon::Mask,
-        Tool::Crop => Icon::Crop,
+fn icon(tool: Tool, editor: &Editor) -> Icon {
+    match (tool, editor.variant(tool)) {
+        (Tool::Number, _) => {
+            let (count, number) = editor.next_number();
+            Icon::Number(count, number)
+        }
+        // The usual text has the letter of the design.
+        (Tool::Text, Some(Variant::Text(Dress::Outline))) => {
+            Icon::Drawn(Variant::Text(Dress::Plain))
+        }
+        (_, Some(variant)) => Icon::Drawn(variant),
+        (_, None) => Icon::Move,
+    }
+}
+
+/// The key of the name of a variant, drawn with `colour`.
+fn name_of(variant: Variant, colour: Colour) -> &'static str {
+    match variant {
+        Variant::Arrow(Heads::End | Heads::Start) => "tool_arrow",
+        Variant::Arrow(Heads::Both) => "arrow_both",
+        Variant::Arrow(Heads::None) => "arrow_line",
+        Variant::Area(Kind::Outline) => "tool_rectangle",
+        Variant::Area(Kind::Full) => "area_full",
+        Variant::Area(Kind::Ellipse) => "area_ellipse",
+        Variant::Area(Kind::Highlight) if colour == Colour::WHITE => "area_highlight_white",
+        Variant::Area(Kind::Highlight) => "area_highlight",
+        Variant::Area(Kind::Spotlight) => "area_spotlight",
+        Variant::Area(Kind::CallOut) => "area_call_out",
+        Variant::Text(Dress::Outline) => "text_outline",
+        Variant::Text(Dress::Plain) => "text_plain",
+        Variant::Text(Dress::Pill) => "text_pill",
+        Variant::Number(Count::Digits) => "count_digits",
+        Variant::Number(Count::Small) => "count_small",
+        Variant::Number(Count::Capital) => "count_capital",
+        Variant::Number(Count::Fixed) => "count_fixed",
+        Variant::Mask(Cover::Squares) => "mask_squares",
+        Variant::Mask(Cover::Block) => "mask_block",
+        Variant::Crop(Trim::Frame) => "tool_crop",
+        Variant::Crop(Trim::Band) => "crop_band",
     }
 }
 
@@ -214,7 +271,14 @@ pub fn name(tool: Tool) -> &'static str {
     }
 }
 
-fn tool_button<'a>(look: &Look, icon: Icon, chosen: bool, unit: f32) -> Press<'a, Message> {
+/// `has_more` shows that a second press opens something.
+fn tool_button<'a>(
+    look: &Look,
+    icon: Icon,
+    chosen: bool,
+    has_more: bool,
+    unit: f32,
+) -> Press<'a, Message> {
     let look = *look;
     Press::new(space(), move |frame: &mut Frame, status: Status| {
         let middle = frame.center();
@@ -229,12 +293,137 @@ fn tool_button<'a>(look: &Look, icon: Icon, chosen: bool, unit: f32) -> Press<'a
             frame.fill(&Path::circle(middle, radius), ink.scale_alpha(strength));
         }
         icons::draw(frame, &look, icon, middle, unit, ink);
+        if has_more {
+            for x in [-4.4, 0.0, 4.4] {
+                let at = middle + Vector::new(x, 16.6) * unit;
+                frame.fill(&Path::circle(at, 1.2 * unit), ink.scale_alpha(0.75));
+            }
+        }
         if status.focused {
             glass::ring(frame, look.glass_ink, radius);
         }
     })
     .width(DISC * unit)
     .height(DISC * unit)
+}
+
+/// The variants of the tool in use, in a small bar beside its icon, then the
+/// number of the selected badge or the size of the selected copy, or whether a
+/// tear shows where a band was.
+pub fn variants<'a>(desk: &Desk, look: &Look, places: &Places) -> Element<'a, Message> {
+    const SIDE: f32 = 10.0;
+    const STEP: f32 = 30.0;
+    const VALUE: f32 = 40.0;
+    let unit = places.bar_unit;
+    let editor = &desk.editor;
+    let tool = editor.tool();
+    let now = editor.variant_in_use();
+    let colour = editor.ink().colour;
+    let all = tool.variants();
+    let buttons = all.iter().map(|variant| {
+        let is_chosen = Some(*variant) == now;
+        let icon = Icon::Drawn(*variant);
+        let ground = *look;
+        let button = Press::new(space(), move |frame: &mut Frame, status: Status| {
+            let (middle, radius) = (frame.center(), frame.width() / 2.0 - 1.0);
+            let ink = if is_chosen {
+                frame.fill(&Path::circle(middle, radius), ground.accent);
+                ground.accent_ink
+            } else {
+                let strength = 0.16 * status.hover + if status.pressed { 0.12 } else { 0.0 };
+                let light = ground.glass_ink.scale_alpha(strength);
+                frame.fill(&Path::circle(middle, radius), light);
+                ground.glass_ink
+            };
+            icons::draw(frame, &ground, icon, middle, unit * 0.92, ink);
+            if status.focused {
+                glass::ring(frame, ground.glass_ink, radius);
+            }
+        })
+        .width(DISC * unit)
+        .height(DISC * unit)
+        .on_press(Message::Variant(*variant));
+        let name = t(name_of(*variant, colour));
+        hint(look, button, name, "", beside(places))
+    });
+    let mut width = all.len() as f32 * (DISC + GAP) - GAP + 2.0 * SIDE;
+    let mut content = row(buttons).spacing(GAP * unit).align_y(Vertical::Center);
+
+    if let Some(amount) = editor.amount() {
+        let (value, less, more) = match amount {
+            Amount::Number(number) => (number, "number_less", "number_more"),
+            Amount::Times(times) => {
+                let times = t_with("times", &[("times", &times.to_string())]);
+                (times, "copy_smaller", "copy_larger")
+            }
+        };
+        let step = |icon, name, key, is_more| {
+            let ground = *look;
+            let button = Press::new(space(), move |frame: &mut Frame, status: Status| {
+                let nothing = ground.glass_ink.scale_alpha(0.0);
+                let ink = ground.glass_ink;
+                glass::rounded(frame, &status, nothing, ink, ink);
+                icons::draw(frame, &ground, icon, frame.center(), unit * 0.8, ink);
+            })
+            .width(STEP * unit)
+            .height(STEP * unit)
+            .on_press(Message::Amount(is_more));
+            hint(look, button, t(name), t(key), beside(places))
+        };
+        let value = glass::bold(look, value, 14.0, look.glass_ink);
+        content = content
+            .push(space().width(SIDE * unit))
+            .push(step(Icon::Less, less, "key_down", false))
+            .push(container(value).center_x(VALUE * unit))
+            .push(step(Icon::More, more, "key_up", true));
+        width += SIDE + 2.0 * STEP + VALUE + 4.0 * GAP;
+    }
+
+    if editor.is_cutting() {
+        let has_tears = editor.document().has_tears();
+        let ground = *look;
+        let button = Press::new(space(), move |frame: &mut Frame, status: Status| {
+            let fill = if has_tears {
+                ground.glass_ink.scale_alpha(0.22)
+            } else {
+                Color::TRANSPARENT
+            };
+            let ink = ground.glass_ink;
+            glass::rounded(frame, &status, fill, ink, ink);
+            let ink = ink.scale_alpha(if has_tears { 1.0 } else { 0.6 });
+            icons::draw(frame, &ground, Icon::Tear, frame.center(), unit * 0.92, ink);
+        })
+        .width(DISC * unit)
+        .height(STEP * unit)
+        .on_press(Message::Tears(!has_tears));
+        let name = if has_tears {
+            "tear_shown"
+        } else {
+            "tear_hidden"
+        };
+        content = content.push(space().width(SIDE * unit)).push(hint(
+            look,
+            button,
+            t(name),
+            "",
+            beside(places),
+        ));
+        width += SIDE + DISC + 2.0 * GAP;
+    }
+
+    let size = Size::new(width, DISC + 2.0 * SIDE * 0.7) * unit;
+    let rank = Tool::ALL.iter().position(|each| *each == tool);
+    let tool = places.bar.x + centre_of(rank.unwrap_or(0) as f32) * unit;
+    let place = places.beside_bar(size, tool, &desk.areas_in_use());
+    let panel = glass::panel(look, content)
+        .center_x(size.width)
+        .center_y(size.height);
+    pin(iced::widget::opaque(panel)).position(place).into()
+}
+
+/// The middle of a tool in the bar, from its rank.
+fn centre_of(rank: f32) -> f32 {
+    START + DISC / 2.0 + rank * (DISC + GAP)
 }
 
 /// The four colours of the bar. One chosen among the others takes the last
@@ -256,10 +445,11 @@ fn dot<'a>(
     look: &Look,
     colour: Colour,
     chosen: Option<Thickness>,
-    unit: f32,
+    places: &Places,
     name: &str,
     opens: bool,
 ) -> Element<'a, Message> {
+    let unit = places.bar_unit;
     let message = if chosen.is_some() || opens {
         Message::Sheet(Sheet::Colours)
     } else {
@@ -276,7 +466,7 @@ fn dot<'a>(
     } else {
         ""
     };
-    hint(look, button, t(name), more, tooltip::Position::Top)
+    hint(look, button, t(name), more, beside(places))
 }
 
 fn draw_dot(
@@ -294,9 +484,8 @@ fn draw_dot(
         let grown = 1.0 + 0.14 * status.hover - if status.pressed { 0.1 } else { 0.0 };
         match chosen {
             Some(thickness) => {
-                let radius = [5.0, 9.6, 9.6][thickness as usize] * unit;
-                let ring = [11.0, 11.0, 12.5][thickness as usize] * unit;
-                let width = [2.0, 3.0, 5.0][thickness as usize] * unit;
+                let (radius, ring, width) = RINGS[thickness as usize];
+                let [radius, ring, width] = [radius, ring, width].map(|size| size * unit);
                 frame.fill(&Path::circle(middle, radius), fill);
                 frame.stroke(
                     &Path::circle(middle, ring),
@@ -307,7 +496,7 @@ fn draw_dot(
                 if colour_is(look.accent_on_glass, fill) {
                     // The ring would be lost against a dot of its own colour.
                     frame.stroke(
-                        &Path::circle(middle, 9.0 * unit),
+                        &Path::circle(middle, ring - width / 2.0 - 0.5 * unit),
                         Stroke::default()
                             .with_color(look.glass)
                             .with_width(1.5 * unit),
@@ -331,6 +520,10 @@ fn draw_dot(
     }
 }
 
+/// The dot of the colour in use, the ring around it and the width of this ring,
+/// for each thickness.
+const RINGS: [(f32, f32, f32); 3] = [(5.0, 11.0, 2.0), (9.6, 11.0, 3.0), (8.0, 10.4, 5.0)];
+
 /// Whether two colours look the same.
 fn colour_is(a: Color, b: Color) -> bool {
     (a.r - b.r).abs() + (a.g - b.g).abs() + (a.b - b.b).abs() < 0.25
@@ -349,7 +542,7 @@ pub fn colours<'a>(ink: Ink, look: &Look, places: &Places) -> Element<'a, Messag
             .width(34.0 * unit)
             .height(40.0 * unit)
             .on_press(Message::Colour(colour));
-        hint(look, button, t(name), "", tooltip::Position::Top)
+        hint(look, button, t(name), "", beside(places))
     });
     let thicknesses = Thickness::ALL.into_iter().zip([
         ("thickness_fine", 4.0),
@@ -382,7 +575,7 @@ pub fn colours<'a>(ink: Ink, look: &Look, places: &Places) -> Element<'a, Messag
         .width(40.0 * unit)
         .height(40.0 * unit)
         .on_press(Message::Thickness(thickness));
-        hint(&look, button, t(name), "", tooltip::Position::Top)
+        hint(&look, button, t(name), "", beside(places))
     });
     let (dots, thicknesses) = (row(dots), row(thicknesses).spacing(2.0 * unit));
     let content: Element<'a, Message> = if places.folded {
@@ -392,7 +585,7 @@ pub fn colours<'a>(ink: Ink, look: &Look, places: &Places) -> Element<'a, Messag
     } else {
         row![dots, thicknesses].spacing(18.0 * unit).into()
     };
-    above_bar(
+    beside_bar(
         glass::panel(look, content).padding(Padding::from([8.0 * unit, 16.0 * unit])),
         places,
     )
@@ -402,33 +595,45 @@ pub fn colours<'a>(ink: Ink, look: &Look, places: &Places) -> Element<'a, Messag
 pub fn endings<'a>(look: &Look, places: &Places) -> Element<'a, Message> {
     let lines = [
         ("ending_copy", command("key_c"), Action::Copy),
+        ("ending_copy_file", shifted("key_c"), Action::CopyFile),
         ("ending_save", command("key_s"), Action::Save),
         ("ending_save_as", shifted("key_s"), Action::SaveAs),
+        (
+            "ending_photo",
+            t("key_alt_enter").to_string(),
+            Action::AsPhoto,
+        ),
     ]
     .map(|(name, key, action)| {
-        let width = look.px(290.0).min(places.window.width - 40.0);
+        let width = look.px(330.0).min(places.window.width - 40.0);
         glass::menu_line(look, t(name), &key, Some(Message::Act(action)), width).into()
     });
-    above_bar(
+    beside_bar(
         glass::panel(look, iced::widget::column(lines)).padding(look.px(8.0)),
         places,
     )
 }
 
-/// Aligned with the right side of the bar, which is under what it explains.
-fn above_bar<'a>(
+/// Aligned with the right side of the bar, on the side where the window has
+/// room.
+fn beside_bar<'a>(
     panel: container::Container<'a, Message>,
     places: &Places,
 ) -> Element<'a, Message> {
     let right = places.window.width - places.bar.x - places.bar.width;
-    let bottom = places.window.height - places.bar.y + 12.0 * places.unit;
-    container(panel)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .align_right(Length::Fill)
-        .align_bottom(Length::Fill)
-        .padding(Padding::ZERO.right(right).bottom(bottom))
-        .into()
+    let around = container(panel).align_right(Length::Fill);
+    if places.bar_on_top {
+        let top = places.bar.y + places.bar.height + 12.0 * places.unit;
+        around
+            .align_top(Length::Fill)
+            .padding(Padding::ZERO.right(right).top(top))
+            .into()
+    } else {
+        around
+            .align_bottom(Length::Fill)
+            .padding(Padding::ZERO.right(right).bottom(places.above_bar(12.0)))
+            .into()
+    }
 }
 
 /// The parts of the bar add up to its size.
@@ -436,6 +641,9 @@ const _: () = {
     let tools = START + 7.0 * DISC + 6.0 * GAP;
     let rest = 33.0 + 4.0 * DOT + 17.0 + DISC + 10.0;
     assert!(tools + rest == BAR.width);
+    // A ring is whole in the room of its colour, with a smooth edge.
+    let (_, ring, width) = RINGS[2];
+    assert!(ring + width / 2.0 < DOT / 2.0);
     // Folded, one disc stands for the four colours.
     assert!(4.0 * DOT - DISC == FOLDED);
 };

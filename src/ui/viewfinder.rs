@@ -36,6 +36,8 @@ pub enum Knob {
     Round(Point),
     /// In the middle of a side of the crop, with the direction of the side.
     Bar(Point, Vector),
+    /// Where a band was cut out, with the way that the two halves come apart.
+    Apart(Point, Vector),
 }
 
 /// The four corners of the design.
@@ -89,8 +91,8 @@ pub struct Viewfinder<'a, Message> {
     pub lit: Option<Rectangle>,
     /// How dark, from 0 to 1.
     pub shade: f32,
-    /// A thin line around a part of the picture.
-    pub outline: Option<Rectangle>,
+    /// A thin line around some parts of the picture.
+    pub outlines: Vec<Rectangle>,
     /// Lines at the thirds of the lit part.
     pub thirds: bool,
     pub knobs: Vec<Knob>,
@@ -113,8 +115,28 @@ struct State {
     at: Point,
     pressed: bool,
     panning: bool,
+    /// The moves that are not told yet: every place of a stroke, or else the last
+    /// one, and how far the middle button has dragged.
+    path: Vec<Point>,
+    panned: Vector,
     last_click: Option<click::Click>,
 }
+
+impl State {
+    /// A mouse can send a thousand moves a second. They are told together, before the
+    /// window is drawn or anything else happens.
+    fn tell_moves(&mut self, mut tell: impl FnMut(Pointed)) {
+        if self.panned != Vector::ZERO {
+            tell(Pointed::Panned(std::mem::take(&mut self.panned)));
+        }
+        for at in self.path.drain(..) {
+            tell(Pointed::Moved(at, self.modifiers));
+        }
+    }
+}
+
+/// What a touchpad sends for one line, in pixels: about what a browser counts.
+pub const LINE_OF_PIXELS: f32 = 40.0;
 
 const HALO: Color = Color {
     r: 0.0,
@@ -157,7 +179,11 @@ impl<Message> Widget<Message, Theme, Renderer> for Viewfinder<'_, Message> {
         _viewport: &Rectangle,
     ) {
         let state = tree.state.downcast_mut::<State>();
+        let is_move = matches!(event, Event::Mouse(mouse::Event::CursorMoved { .. }));
         let mut tell = |pointed| shell.publish((self.on_pointer)(pointed));
+        if !is_move {
+            state.tell_moves(&mut tell);
+        }
         match event {
             // Shift pressed during a drag changes what it draws.
             Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
@@ -171,10 +197,16 @@ impl<Message> Widget<Message, Theme, Renderer> for Viewfinder<'_, Message> {
             Event::Mouse(mouse::Event::CursorMoved { position }) => {
                 let from = std::mem::replace(&mut state.at, *position);
                 if state.panning {
-                    tell(Pointed::Panned(*position - from));
+                    state.panned += *position - from;
                 } else if state.pressed || (self.follows && cursor.is_over(layout.bounds())) {
-                    tell(Pointed::Moved(*position, state.modifiers));
+                    if !state.pressed {
+                        state.path.clear();
+                    }
+                    state.path.push(*position);
+                } else {
+                    return;
                 }
+                shell.request_redraw();
             }
             Event::Mouse(mouse::Event::ButtonPressed(button)) => {
                 let Some(at) = cursor.position_over(layout.bounds()) else {
@@ -212,8 +244,7 @@ impl<Message> Widget<Message, Theme, Renderer> for Viewfinder<'_, Message> {
                 };
                 let lines = match *delta {
                     ScrollDelta::Lines { x, y } => Vector::new(x, y),
-                    // About what a browser counts for one line.
-                    ScrollDelta::Pixels { x, y } => Vector::new(x / 40.0, y / 40.0),
+                    ScrollDelta::Pixels { x, y } => Vector::new(x, y) * (1.0 / LINE_OF_PIXELS),
                 };
                 tell(Pointed::Scrolled(at, lines, state.modifiers));
                 shell.capture_event();
@@ -297,7 +328,7 @@ impl<Message> Viewfinder<'_, Message> {
             });
             frame.stroke(&line, stroke(Color::WHITE.scale_alpha(0.35), 1.0));
         }
-        if let Some(area) = self.outline {
+        for area in &self.outlines {
             refresh(frame, area.expand(3.0));
             let line = Path::rectangle(area.position(), area.size());
             frame.stroke(&line, stroke(HALO, 3.5));
@@ -315,6 +346,21 @@ impl<Message> Viewfinder<'_, Message> {
                     let line = Path::line(at - along * 12.0, at + along * 12.0);
                     frame.stroke(&line, stroke(HALO, 7.0));
                     frame.stroke(&line, stroke(Color::WHITE, 5.0));
+                }
+                Knob::Apart(at, way) => {
+                    frame.fill(&Path::circle(at, 13.0), HALO);
+                    frame.fill(&Path::circle(at, 12.0), Color::WHITE);
+                    let beside = Vector::new(way.y, way.x);
+                    let arrows = Path::new(|path| {
+                        for way in [way, way * -1.0] {
+                            path.move_to(at + way * 4.2 + beside * 3.6);
+                            path.line_to(at + way * 7.6);
+                            path.line_to(at + way * 4.2 - beside * 3.6);
+                        }
+                    });
+                    frame.stroke(&arrows, stroke(self.accent, 2.2));
+                    let line = Path::line(at - beside * 6.0, at + beside * 6.0);
+                    frame.stroke(&line, stroke(self.accent, 1.6));
                 }
             }
         }
@@ -384,7 +430,7 @@ fn sharp<'a>(color: Color, width: f32) -> Stroke<'a> {
 }
 
 /// The four areas of `all` around `hole`.
-fn around(hole: Rectangle, all: Rectangle) -> impl Iterator<Item = Rectangle> {
+pub(super) fn around(hole: Rectangle, all: Rectangle) -> impl Iterator<Item = Rectangle> {
     let hole = hole.intersection(&all).unwrap_or_default();
     let (right, bottom) = (hole.x + hole.width, hole.y + hole.height);
     [
