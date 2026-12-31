@@ -114,9 +114,16 @@ impl Sway {
 
     /// The screen, through standard output.
     fn screen(&self, more: &[&str]) -> RgbaImage {
+        self.try_screen(more)
+            .unwrap_or_else(|done| panic!("{done:?}"))
+    }
+
+    fn try_screen(&self, more: &[&str]) -> Result<RgbaImage, Output> {
         let done = self.photogenic(&[&["screen", "--stdout"], more].concat());
-        assert!(done.status.success(), "{done:?}");
-        image::load_from_memory(&done.stdout).unwrap().into_rgba8()
+        if !done.status.success() {
+            return Err(done);
+        }
+        Ok(image::load_from_memory(&done.stdout).unwrap().into_rgba8())
     }
 }
 
@@ -127,8 +134,12 @@ fn a_known_screen_is_captured_copied_and_waited_for() {
         Rgba([(x * 3) as u8, (y * 5) as u8, (x ^ y) as u8, 255])
     });
     let sway = Sway::start(&ground);
-    // The ground comes a moment after the desktop.
-    wait_for("ground", || (sway.screen(&[]) == ground).then_some(()));
+    // The ground comes a moment after the desktop, which can take seconds to answer
+    // while it starts.
+    wait_for("ground", || {
+        let screen = sway.try_screen(&[]).ok()?;
+        (screen == ground).then_some(())
+    });
 
     let done = sway.photogenic(&["screen", "--copy", "--json"]);
     assert!(done.status.success(), "{done:?}");
