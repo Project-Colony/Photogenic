@@ -37,7 +37,12 @@ impl Column {
     }
 }
 
-pub struct Sides(Vec<Column>);
+pub struct Sides {
+    columns: Vec<Column>,
+    /// For each line of the screen that was looked at, how often each of its pixels was
+    /// the page, and how often it was something else.
+    lines: Vec<Vec<(u8, u8)>>,
+}
 
 /// Not every line is read. An odd step does not follow the lines of a text.
 const STEP: usize = 3;
@@ -46,7 +51,10 @@ const SAME: u8 = 2;
 impl Sides {
     /// For lines of so many bytes.
     pub fn new(stride: usize) -> Self {
-        Self(vec![Column::default(); stride / 4])
+        Self {
+            columns: vec![Column::default(); stride / 4],
+            lines: Vec::new(),
+        }
     }
 
     /// Learns from two pictures, the page having moved by so many lines. Only these
@@ -70,8 +78,16 @@ impl Sides {
             let pixels = |page: &'a Page, line| page.line(line).as_chunks::<4>().0;
             let (now, before) = (pixels(new, line), pixels(old, line));
             let (above, page) = (pixels(new, line.saturating_sub(1)), pixels(old, there));
-            for (index, column) in self.0.iter_mut().enumerate() {
+            if self.lines.len() <= line {
+                self.lines.resize(line + 1, Vec::new());
+            }
+            let counts = &mut self.lines[line];
+            counts.resize(self.columns.len(), (0, 0));
+            let columns = self.columns.iter_mut().zip(counts).enumerate();
+            for (index, (column, (seen, other))) in columns {
                 let is_page = !differ(&now[index], &page[index]);
+                *seen = seen.saturating_add(u8::from(is_page));
+                *other = other.saturating_add(u8::from(!is_page));
                 column.changed += usize::from(differ(&now[index], &before[index]));
                 column.stayed += usize::from(!is_page);
                 column.moved += usize::from(is_page && differ(&now[index], &above[index]));
@@ -81,23 +97,57 @@ impl Sides {
 
     /// The columns of the two bars, each from its side of the page.
     pub fn bars(&self) -> [Range<usize>; 2] {
-        let width = |columns: &mut dyn Iterator<Item = &Column>| {
+        let width = |indices: &mut dyn Iterator<Item = usize>| {
             // The others can be a part of either: the last sure one counts, with the end
             // of the letter that it is in.
-            let columns: Vec<_> = columns.take_while(|column| !column.is_page()).collect();
-            let last = columns.iter().rposition(|column| column.is_bar());
+            let column = |index: &usize| self.columns[*index];
+            let indices: Vec<_> = indices
+                .take_while(|index| !column(index).is_page())
+                .collect();
+            let last = indices.iter().rposition(|index| column(index).is_bar());
+            let last = last.filter(|last| self.is_sure(&indices[..=*last]));
             last.map_or(0, |last| {
-                let rest = columns[last..].iter();
-                last + rest.take_while(|column| column.has_ink()).count()
+                let rest = indices[last..].iter();
+                last + rest.take_while(|index| column(index).has_ink()).count()
             })
         };
-        let count = self.0.len();
-        let (left, right) = (width(&mut self.0.iter()), width(&mut self.0.iter().rev()));
+        let count = self.columns.len();
+        let (left, right) = (width(&mut (0..count)), width(&mut (0..count).rev()));
         if left + right >= count {
             // Nothing would be left of the page.
             return [0..0, count..count];
         }
         [0..left, count - right..count]
+    }
+
+    /// Whether there is a bar in these columns, or only something that stays over the
+    /// page there, such as the cursor of an editor: what is painted over is lost.
+    fn is_sure(&self, columns: &[usize]) -> bool {
+        const HARDLY: usize = 8;
+        const PLACES: usize = 3;
+        /// Enough for the space between two words of a menu, in lines.
+        const APART: usize = 6;
+        const TIMES: u8 = 3;
+        let sum = |count: fn(Column) -> usize| -> usize {
+            columns
+                .iter()
+                .map(|index| count(self.columns[*index]))
+                .sum()
+        };
+        if sum(|column| column.moved) * HARDLY <= sum(|column| column.stayed) {
+            return true;
+        }
+        let stays = |line: &Vec<(u8, u8)>| {
+            let mut counts = columns.iter().filter_map(|index| line.get(*index));
+            counts.any(|(page, other)| *other >= TIMES && other / 2 > *page)
+        };
+        let mut places = 0;
+        let mut last = None;
+        for line in (0..self.lines.len()).filter(|line| stays(&self.lines[*line])) {
+            places += usize::from(last.is_none_or(|last| line - last > APART));
+            last = Some(line);
+        }
+        places >= PLACES
     }
 }
 

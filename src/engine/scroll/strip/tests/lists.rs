@@ -125,6 +125,33 @@ fn a_bar_that_changes_its_words_erases_nothing() {
     }
 }
 
+/// The cursor of an editor waits at the start of the first line. That is not a side bar,
+/// although every line starts with the same words.
+#[test]
+fn a_cursor_at_the_edge_erases_nothing() {
+    for lines_seen in [8, 33] {
+        let page = lines(18, 5200, journal);
+        let high = lines_seen * 18 + 6;
+        let screen = |top: u32| {
+            let mut screen = part(&page, top, top + high);
+            let cursor = RgbaImage::from_pixel(8, 16, Rgba([90, 92, 100, 255]));
+            replace(&mut screen, &cursor, 13, 1);
+            screen
+        };
+        for by in [18, 54] {
+            let strip = scrolled((0..20).map(|step| step * by), screen);
+            assert_eq!(strip.gaps(), 0);
+            let picture = strip.finish();
+            // It is in the picture once, at the start.
+            let is_the_page = |line: u32| {
+                (0..page.width()).all(|x| picture.get_pixel(x, line) == page.get_pixel(x, line))
+            };
+            let wrong = (18..picture.height()).find(|line| !is_the_page(*line));
+            assert_eq!(wrong, None, "{lines_seen} lines, by {by}");
+        }
+    }
+}
+
 /// A round button that floats and a wheel that turns do not hide a large movement.
 #[test]
 fn a_button_over_the_page_does_not_stop_a_fast_hand() {
