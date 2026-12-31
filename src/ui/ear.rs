@@ -16,10 +16,12 @@ use iced::{Element, Event, Length, Rectangle, Renderer, Size, Theme, Vector, win
 /// Around everything that the window shows.
 pub struct Ear<'a, Message> {
     pub content: Element<'a, Message>,
-    /// What an event means, and whether a control has taken it.
-    pub hears: Box<dyn Fn(&Event, Status) -> Option<Message> + 'a>,
+    /// The window around it.
+    pub id: window::Id,
+    /// What an event of the window means, and whether a control has taken it.
+    pub hears: fn(&Event, Status, window::Id) -> Option<Message>,
     /// Told before each picture, as long as something moves.
-    pub on_frame: Option<Box<dyn Fn(Instant) -> Message + 'a>>,
+    pub on_frame: Option<fn(window::Id, Instant) -> Message>,
 }
 
 #[derive(Default)]
@@ -97,7 +99,7 @@ impl<Message> Widget<Message, Theme, Renderer> for Ear<'_, Message> {
             shell,
             viewport,
         );
-        if let Some(message) = (self.hears)(event, shell.event_status()) {
+        if let Some(message) = (self.hears)(event, shell.event_status(), self.id) {
             shell.publish(message);
         }
         let Event::Window(window::Event::RedrawRequested(now)) = event else {
@@ -105,14 +107,14 @@ impl<Message> Widget<Message, Theme, Renderer> for Ear<'_, Message> {
         };
         let state = tree.state.downcast_mut::<State>();
         let first = *state.first.get_or_insert(*now);
-        let Some(on_frame) = &self.on_frame else {
+        let Some(on_frame) = self.on_frame else {
             return;
         };
         shell.request_redraw();
         // The first picture is only on the screen once the second is asked for, and
         // what lies over the window must not leave before that.
         if first != *now && state.told.replace(*now) != Some(*now) {
-            shell.publish(on_frame(*now));
+            shell.publish(on_frame(self.id, *now));
         }
     }
 

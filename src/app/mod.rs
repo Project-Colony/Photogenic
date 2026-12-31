@@ -1570,11 +1570,11 @@ impl App {
             Some((old, table)) if *old == id => screens::still(table, self.window),
             _ => screens::view(self),
         };
-        let frame = move |now| Message::Frame(id, now);
         Ear {
             content,
-            hears: Box::new(move |event, status| listen(event, status, id)),
-            on_frame: self.is_moving().then(|| Box::new(frame) as _),
+            id,
+            hears: listen,
+            on_frame: self.is_moving().then_some(Message::Frame),
         }
         .into()
     }

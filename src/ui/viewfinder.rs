@@ -197,7 +197,7 @@ impl<Message> Widget<Message, Theme, Renderer> for Viewfinder<'_, Message> {
             Event::Mouse(mouse::Event::CursorMoved { position }) => {
                 let from = std::mem::replace(&mut state.at, *position);
                 if state.panning {
-                    state.panned = state.panned + (*position - from);
+                    state.panned += *position - from;
                 } else if state.pressed || (self.follows && cursor.is_over(layout.bounds())) {
                     if !state.pressed {
                         state.path.clear();
