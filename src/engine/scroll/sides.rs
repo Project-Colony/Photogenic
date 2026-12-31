@@ -110,10 +110,13 @@ impl Sides {
                 .take_while(|index| !column(index).is_page())
                 .collect();
             let last = indices.iter().rposition(|index| column(index).is_bar());
-            let last = last.filter(|last| self.is_sure(&indices[..=*last]));
             last.map_or(0, |last| {
                 let rest = indices[last..].iter();
-                last + rest.take_while(|index| column(index).has_ink()).count()
+                let rest = rest.take_while(|index| column(index).has_ink()).count();
+                let widths = [last + rest, last + 1];
+                let mut widths = widths.into_iter();
+                let sure = widths.find(|width| self.is_sure(&indices[..*width]));
+                sure.unwrap_or(0)
             })
         };
         let count = self.columns.len();

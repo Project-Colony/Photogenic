@@ -129,25 +129,39 @@ fn a_bar_that_changes_its_words_erases_nothing() {
 /// although every line starts with the same words.
 #[test]
 fn a_cursor_at_the_edge_erases_nothing() {
-    for lines_seen in [8, 33] {
-        let page = lines(18, 5200, journal);
-        let high = lines_seen * 18 + 6;
-        let screen = |top: u32| {
-            let mut screen = part(&page, top, top + high);
-            let cursor = RgbaImage::from_pixel(8, 16, Rgba([90, 92, 100, 255]));
-            replace(&mut screen, &cursor, 13, 1);
-            screen
-        };
-        for by in [18, 54] {
-            let strip = scrolled((0..20).map(|step| step * by), screen);
-            assert_eq!(strip.gaps(), 0);
-            let picture = strip.finish();
-            // It is in the picture once, at the start.
-            let is_the_page = |line: u32| {
-                (0..page.width()).all(|x| picture.get_pixel(x, line) == page.get_pixel(x, line))
+    // Letters without a blank column, as a real font has.
+    let words = |line: u32| format!("{} {}", "Dec".repeat(3), journal(line));
+    let mut page = lines(18, 2600, words);
+    for (x, y) in (0..143).flat_map(|line| (13..60).map(move |x| (x, line * 18 + 8))) {
+        page.put_pixel(x, y, Rgba([40, 42, 50, 255]));
+    }
+    let block = Rgba([90, 92, 100, 255]);
+    for (left, width) in [(12, 1), (12, 3), (13, 1), (13, 8), (12, 12), (20, 2)] {
+        for lines_seen in [8, 33] {
+            let high = lines_seen * 18 + 6;
+            let screen = |top: u32| {
+                let mut screen = part(&page, top, top + high);
+                replace(
+                    &mut screen,
+                    &RgbaImage::from_pixel(width, 16, block),
+                    left,
+                    1,
+                );
+                screen
             };
-            let wrong = (18..picture.height()).find(|line| !is_the_page(*line));
-            assert_eq!(wrong, None, "{lines_seen} lines, by {by}");
+            for by in [18, 54] {
+                let case = format!("{width} at {left}, {lines_seen} lines, by {by}");
+                let strip = scrolled((0..20).map(|step| step * by), screen);
+                assert_eq!(strip.gaps(), 0, "{case}");
+                let picture = strip.finish();
+                // It is in the picture once, at the start.
+                let is_the_page = |line: u32| {
+                    let mut all = 0..page.width();
+                    all.all(|x| picture.get_pixel(x, line) == page.get_pixel(x, line))
+                };
+                let wrong = (18..picture.height()).find(|line| !is_the_page(*line));
+                assert_eq!(wrong, None, "{case}");
+            }
         }
     }
 }
