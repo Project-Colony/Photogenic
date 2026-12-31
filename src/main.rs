@@ -49,6 +49,7 @@ use report::{Ended, Outcome};
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::thread::JoinHandle;
 use std::time::Duration;
 use veil::Veil;
 
@@ -154,9 +155,7 @@ fn capture(request: Request) -> Ended {
         .and_then(|path| preferences::load(&path).ok())
         .unwrap_or_default();
     prefs.apply();
-    if !request.is_straight() || request.what.is_chosen() {
-        warm_up();
-    }
+    let _warm = (!request.is_straight() || request.what.is_chosen()).then(warm_up);
     trace::mark("the preferences are read");
 
     if let Some(delay) = request.delay
@@ -239,8 +238,8 @@ type VeilAndItsEvents = Option<(
 /// Two slow things that the window needs, done while the desktop makes the
 /// capture: the driver of the graphics card is loaded, and the letters of the
 /// interface are found on the disk.
-fn warm_up() {
-    std::thread::spawn(|| {
+fn warm_up() -> WarmUp {
+    let driver = std::thread::spawn(|| {
         use iced::wgpu;
         let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::from_env_or_default());
         let adapters = instance.enumerate_adapters(wgpu::Backends::VULKAN);
@@ -248,7 +247,7 @@ fn warm_up() {
         // The driver stays loaded as long as somebody uses it.
         std::mem::forget((instance, adapters));
     });
-    std::thread::spawn(|| {
+    let fonts = std::thread::spawn(|| {
         let fonts = iced::advanced::graphics::text::font_system();
         let mut fonts = fonts
             .write()
@@ -258,10 +257,28 @@ fn warm_up() {
         }
         trace::mark("the fonts are loaded");
     });
+    WarmUp(vec![driver, fonts])
+}
+
+/// Waited for before the program ends: a driver that is still being loaded then makes
+/// it crash, or hang with the capture key locked.
+struct WarmUp(Vec<JoinHandle<()>>);
+
+impl Drop for WarmUp {
+    fn drop(&mut self) {
+        for thread in self.0.drain(..) {
+            let _ = thread.join();
+        }
+    }
 }
 
 fn open_window(start: Start, session: Session) -> Result<(), Ended> {
     tracing::info!("{VERSION_LINE}");
+    #[cfg(target_os = "linux")]
+    if !has_desktop() {
+        eprintln!("{}", t("no_desktop"));
+        return Err(Ended::Failed);
+    }
 
     // A capture covers the screen it comes from. A picture opened otherwise is
     // in a window like any other, which can be moved and closed.
@@ -300,6 +317,21 @@ fn open_window(start: Start, session: Session) -> Result<(), Ended> {
         eprintln!("{}", t_with("no_window", &[("reason", &error.to_string())]));
         Ended::Failed
     })
+}
+
+/// Without a desktop, as in a text console, iced stops the program with words for who
+/// writes programs.
+#[cfg(target_os = "linux")]
+fn has_desktop() -> bool {
+    let is_set = |name| std::env::var_os(name).is_some_and(|value| !value.is_empty());
+    if is_set("WAYLAND_SOCKET") {
+        // Only one connection can be made with it.
+        return true;
+    }
+    if is_set("WAYLAND_DISPLAY") {
+        return wayland_client::Connection::connect_to_env().is_ok();
+    }
+    is_set("DISPLAY")
 }
 
 /// The window of a capture covers its screen. `over` is the size of a screen

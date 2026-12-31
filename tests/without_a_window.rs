@@ -414,6 +414,26 @@ fn without_a_desktop_the_reason_is_given() {
     assert!(reason.contains("no Wayland desktop"), "{reason}");
 }
 
+/// The window cannot open either. More than once: the program ends here while the
+/// driver of the graphics card is still being loaded.
+#[test]
+fn without_a_desktop_a_window_says_why_and_the_program_ends_well() {
+    let folder = Folder::new("no-window");
+    let shown = |args: &[&str], display: &str| {
+        let mut command = command(&folder, &folder.0, args);
+        let failed = command.env("WAYLAND_DISPLAY", display).output().unwrap();
+        let reason = String::from_utf8(failed.stderr).unwrap();
+        assert_eq!(failed.status.code(), Some(1), "{args:?} {reason}");
+        assert!(reason.contains("There is no desktop here"), "{reason}");
+        assert!(!reason.contains("panicked"), "{reason}");
+    };
+    for _ in 0..8 {
+        shown(&["region"], "");
+    }
+    shown(&[], "");
+    shown(&["picture.png"], DISPLAY);
+}
+
 /// What a script reads: the picture or the report on standard output, and
 /// nothing else there.
 #[test]
