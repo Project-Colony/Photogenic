@@ -11,34 +11,25 @@ use std::ops::Range;
 struct Column {
     /// Not the same as before: it does not stay on the screen.
     changed: usize,
-    /// At how many places of the screen that was.
-    places: usize,
     /// Not the ones of the page.
     stayed: usize,
     /// A contour that has moved with the page. The lines of a log can all start with
     /// the same words: these do not change either.
     moved: usize,
-    /// The same, where there was something else before.
-    came: usize,
 }
 
 impl Column {
-    /// A scroll bar has a part that moves too, but not much. And a header that hides
-    /// changes the bar under it, at the same few places each time, where no contour of
-    /// the page comes.
-    fn is_page(self, seen: usize) -> bool {
+    /// A scroll bar has a part that moves too, but not much.
+    fn is_page(self) -> bool {
         const LITTLE: usize = 2;
-        const PART: usize = 5;
-        const SOME: usize = 8;
-        let is_all_over = self.places * PART > seen;
-        self.changed * LITTLE > self.stayed && (is_all_over || self.came * SOME > self.changed)
+        self.changed * LITTLE > self.stayed
     }
 
     /// Two links of a menu can be as far from each other as the page has gone, so a
     /// few contours can seem to move.
     fn is_bar(self) -> bool {
         const FEW: usize = 4;
-        self.stayed > 0 && self.moved <= FEW * self.stayed
+        !self.is_page() && self.stayed > 0 && self.moved <= FEW * self.stayed
     }
 
     fn has_ink(self) -> bool {
@@ -46,12 +37,7 @@ impl Column {
     }
 }
 
-pub struct Sides {
-    columns: Vec<Column>,
-    /// For each line of the screen, once it was looked at: which of its pixels have
-    /// changed.
-    changed: Vec<Vec<bool>>,
-}
+pub struct Sides(Vec<Column>);
 
 /// Not every line is read. An odd step does not follow the lines of a text.
 const STEP: usize = 3;
@@ -60,10 +46,7 @@ const SAME: u8 = 2;
 impl Sides {
     /// For lines of so many bytes.
     pub fn new(stride: usize) -> Self {
-        Self {
-            columns: vec![Column::default(); stride / 4],
-            changed: Vec::new(),
-        }
+        Self(vec![Column::default(); stride / 4])
     }
 
     /// Learns from two pictures, the page having moved by so many lines. Only these
@@ -87,44 +70,29 @@ impl Sides {
             let pixels = |page: &'a Page, line| page.line(line).as_chunks::<4>().0;
             let (now, before) = (pixels(new, line), pixels(old, line));
             let (above, page) = (pixels(new, line.saturating_sub(1)), pixels(old, there));
-            if self.changed.len() <= line {
-                self.changed.resize(line + 1, Vec::new());
-            }
-            let changed = &mut self.changed[line];
-            changed.resize(self.columns.len(), false);
-            for (index, column) in self.columns.iter_mut().enumerate() {
+            for (index, column) in self.0.iter_mut().enumerate() {
                 let is_page = !differ(&now[index], &page[index]);
-                let has_moved = is_page && differ(&now[index], &above[index]);
-                if differ(&now[index], &before[index]) {
-                    column.came += usize::from(has_moved);
-                    column.changed += 1;
-                    column.places += usize::from(!std::mem::replace(&mut changed[index], true));
-                }
+                column.changed += usize::from(differ(&now[index], &before[index]));
                 column.stayed += usize::from(!is_page);
-                column.moved += usize::from(has_moved);
+                column.moved += usize::from(is_page && differ(&now[index], &above[index]));
             }
         }
     }
 
     /// The columns of the two bars, each from its side of the page.
     pub fn bars(&self) -> [Range<usize>; 2] {
-        let seen = self.changed.iter().filter(|line| !line.is_empty()).count();
         let width = |columns: &mut dyn Iterator<Item = &Column>| {
             // The others can be a part of either: the last sure one counts, with the end
             // of the letter that it is in.
-            let columns: Vec<_> = columns.take_while(|column| !column.is_page(seen)).collect();
+            let columns: Vec<_> = columns.take_while(|column| !column.is_page()).collect();
             let last = columns.iter().rposition(|column| column.is_bar());
             last.map_or(0, |last| {
                 let rest = columns[last..].iter();
                 last + rest.take_while(|column| column.has_ink()).count()
             })
         };
-        let count = self.columns.len();
-        let mut columns = self.columns.iter();
-        let (left, right) = (
-            width(&mut columns.clone()),
-            width(&mut columns.by_ref().rev()),
-        );
+        let count = self.0.len();
+        let (left, right) = (width(&mut self.0.iter()), width(&mut self.0.iter().rev()));
         if left + right >= count {
             // Nothing would be left of the page.
             return [0..0, count..count];
