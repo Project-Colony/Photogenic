@@ -248,7 +248,7 @@ fn plain(words: &str) -> String {
     letters
         .map(|letter| match letter {
             'à' | 'â' | 'ä' => 'a',
-            'é' | 'è' | 'ê' | 'ë' => 'e',
+            'è'..='ë' => 'e',
             'î' | 'ï' => 'i',
             'ô' | 'ö' => 'o',
             'ù' | 'û' | 'ü' => 'u',
