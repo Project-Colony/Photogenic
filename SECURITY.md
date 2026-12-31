@@ -17,8 +17,7 @@ What is in scope:
 ## Supported versions
 
 Only the **latest release** receives security fixes. The fix for a vulnerability is the
-next release, not a patch to an older one. Before the first release, report against the
-`main` branch.
+next release, not a patch to an older one.
 
 ## Reporting a vulnerability
 

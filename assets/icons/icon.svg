@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="Photogenic">
+<defs><clipPath id="f"><rect x="16" y="16" width="224" height="224" rx="44"/></clipPath><linearGradient id="s" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2f4a72"/><stop offset=".5" stop-color="#c8745a"/><stop offset=".8" stop-color="#f3c78a"/></linearGradient></defs>
+<g clip-path="url(#f)"><rect x="16" y="16" width="224" height="224" fill="url(#s)"/>
+<circle cx="150" cy="116" r="34" fill="#ffe3b0"/>
+<path fill="#4a3a5e" d="M16 176 L78 98 L128 158 L172 116 L240 182 V240 H16 Z"/>
+<path fill="#241f38" d="M16 214 L70 166 L132 208 L182 176 L240 212 V240 H16 Z"/></g>
+<g fill="none" stroke="#ffffff" stroke-width="13" stroke-linecap="round" stroke-linejoin="round"><path d="M44 86 V44 H86"/><path d="M170 44 H212 V86"/><path d="M44 170 V212 H86"/></g>
+<circle cx="203" cy="203" r="41" fill="#21a04d" stroke="#0d1512" stroke-width="8"/>
+<path d="M184 204 l14 14 l25 -28" fill="none" stroke="#ffffff" stroke-width="12" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
