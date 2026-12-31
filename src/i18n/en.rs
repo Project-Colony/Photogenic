@@ -20,7 +20,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
          \x20 --alone          With window: without what covers it, as it is now\n\
          \x20 --transparent    With --alone: keep the transparency of the window\n\n\
          Where it goes. With one of these, the editor does not open:\n\
-         \x20 --copy           Copy it, and save it as Preferences say\n\
+         \x20 --copy           Copy it and save it as Preferences say\n\
          \x20 --output FILE    Save it as this file, which must not exist yet\n\
          \x20 --stdout         Write the PNG to standard output\n\n\
          Other options:\n\
@@ -34,7 +34,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("unknown_argument", "Unknown argument: {arg}"),
     (
         "capture_in_progress",
-        "Another capture is in progress. A countdown stops, and a page that scrolls ends there.",
+        "Another capture is in progress. A countdown stops. A page that scrolls ends there.",
     ),
     (
         "pipe_failed",
@@ -72,7 +72,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "menu_exists",
-        "Right click on the picture: undo, close, and the list of the keys.",
+        "Right click on the picture: undo, close and the list of the keys.",
     ),
     (
         "finish_failed",
@@ -226,11 +226,11 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "first_file",
-        "This file was saved before the mask, and anybody can read it:",
+        "This file was saved before the mask. Anybody can read it:",
     ),
     (
         "first_files",
-        "These files were saved before the mask, and anybody can read them:",
+        "These files were saved before the mask. Anybody can read them:",
     ),
     (
         "first_history",
@@ -240,16 +240,16 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "first_copied",
         "You also copied the picture before the mask. A clipboard history may have kept that copy. Photogenic does not touch it.",
     ),
-    ("first_bin_done", "Finish, and bin the first one"),
-    ("first_keep_done", "Finish, and keep the first one"),
+    ("first_bin_done", "Finish and bin the first one"),
+    ("first_keep_done", "Finish and keep the first one"),
     ("first_bin", "Bin the first one"),
     ("first_keep", "Keep the first one"),
     (
         "firsts_title",
         "The first photos still show what you masked",
     ),
-    ("firsts_bin_done", "Finish, and bin the first ones"),
-    ("firsts_keep_done", "Finish, and keep the first ones"),
+    ("firsts_bin_done", "Finish and bin the first ones"),
+    ("firsts_keep_done", "Finish and keep the first ones"),
     ("firsts_bin", "Bin the first ones"),
     ("firsts_keep", "Keep the first ones"),
     ("first_done", "Finish"),
@@ -299,7 +299,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("photo_send", "Copy and finish"),
     (
         "photo_sent_and_saved",
-        "Enter copies this photo, and saves it next to the plain picture.",
+        "Enter copies this photo. It also saves it next to the plain picture.",
     ),
     ("photo_sent", "Enter copies this photo. Nothing is saved."),
     // Dates and sizes
@@ -410,7 +410,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("cut_columns", "{count} px less in width"),
     (
         "cut_how",
-        "Drag across the picture: what you go over leaves, and the two halves join. A click on a join puts the band back.",
+        "Drag across the picture: what you go over leaves. The two halves join. A click on a join puts the band back.",
     ),
     ("number_less", "Smaller number"),
     ("number_more", "Larger number"),
@@ -493,7 +493,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "scroll_turned",
-        "This screen is rotated, and Photogenic cannot follow a page on it. Choose another screen, or press S for an ordinary capture.",
+        "This screen is rotated. Photogenic cannot follow a page on it. Choose another screen, or press S for an ordinary capture.",
     ),
     (
         "scroll_has_gaps",
@@ -701,7 +701,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("help_pan", "move a large picture"),
     (
         "help_hide",
-        "hold to see only the picture, and to draw anywhere",
+        "hold to see only the picture and draw anywhere",
     ),
     ("help_tab", "go to the next button"),
     ("help_escape", "end a text, deselect, close"),
@@ -741,7 +741,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("dialog_folder", "Folder of the captures"),
     // Preferences: captures and keys
     ("preferences_cat_captures", "Captures"),
-    ("captures_desc", "What is captured, and where the files go."),
+    ("captures_desc", "What is captured and where the files go."),
     ("folder_title", "Folder"),
     ("folder_pick", "Choose another folder"),
     ("folder_show", "Open this folder"),
@@ -759,7 +759,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("captures_last", "Show the last captures"),
     (
         "captures_last_desc",
-        "As photos in the corner of the window, and all of them at launch. Turn it off if you share your screen.",
+        "As photos in the corner of the window. All of them at launch. Turn it off if you share your screen.",
     ),
     (
         "captures_program_desc",
@@ -769,7 +769,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("drawing_edges", "Thin edge around what would not be seen"),
     (
         "drawing_edges_desc",
-        "A white arrow on a white page gets a dark edge, and a shape on its own colour too.",
+        "A white arrow on a white page gets a dark edge. So does a shape on its own colour.",
     ),
     ("drawing_tears", "Torn line where a band was cut out"),
     (
@@ -812,7 +812,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("preferences_cat_keys", "Keys"),
     (
         "shortcuts_desc",
-        "The capture keys of your desktop, and the keys of the editor.",
+        "The capture keys of your desktop and the keys of the editor.",
     ),
     ("shortcuts_capture", "Capture keys"),
     (
@@ -825,7 +825,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ),
     (
         "shortcuts_rule",
-        "The last line turns the animations of Hyprland off for Photogenic. Without it, the frozen screen appears little by little, and a photo kept on the screen lags behind the hand.",
+        "The last line turns the animations of Hyprland off for Photogenic. Without it, the frozen screen appears little by little. A photo kept on the screen lags behind the hand.",
     ),
     // Preferences, beyond the shared Colony labels
     ("preferences_section_language", "Language"),
@@ -953,7 +953,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "The picture could not be saved to {path}. {reason}",
     ),
     // Captures without the editor
-    ("quick_done", "Copied, and saved to {path}"),
+    ("quick_done", "Copied and saved to {path}"),
     ("notification_folder", "Open the folder"),
     ("notification_annotate", "Annotate"),
     (

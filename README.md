@@ -14,21 +14,21 @@ annotation: arrows, rectangles, a marker, enlarged details, text, numbers and cr
 mask replaces what it covers with invented squares, so that nobody can recover it from
 the saved picture. The result goes to the clipboard and to a file.
 
-> **Status:** 0.1.0 is not released yet, and it has had little use on a real desktop
-> so far. At each change, the tests draw with every tool in the whole window, without a
-> screen, on Linux and Windows, and the CI runs the program on a real Sway: capture,
+> **Status:** 0.1.0 is not released yet. It has had little use on a real desktop so
+> far. At each change, the tests draw with every tool in the whole window, without a
+> screen, on Linux and Windows. The CI also runs the program on a real Sway: capture,
 > copy that stays after the program has closed, countdown. On macOS the tests run after
-> each merge. The finished program was also run on a Hyprland 0.57.2 without a screen,
-> with two monitors, an NVIDIA card and simulated hands: a region over both monitors, a
+> each merge. The finished program was run on a Hyprland 0.57.2 without a screen, with
+> two monitors, an NVIDIA card and simulated hands: a region over both monitors, a
 > monitor at scale 1.6, a window alone, a window in full screen under the editor, the
 > buttons of the notification, a table of 3,953 photos, a photo kept on the screen and
-> moved to the other monitor, work taken up again after the program was killed, and a
-> mouse that sends 1,000 moves a second while the processor is busy. Seven pages were
-> scrolled there and came out whole: 350 lines of a terminal, a log in nvim, a table of
-> invoices, a site in Chromium with a fixed header, a side bar and a footer, a comic of
-> 11,900 pixels, a chat from its end to its start, and a page that goes to the right.
-> Not tried yet: niri, HDR, a real game, the file dialogs of the system, pasting into a
-> browser or a chat.
+> moved to the other monitor, work taken up again after the program was killed, a mouse
+> that sends 1,000 moves a second while the processor is busy. Seven pages were scrolled
+> there and came out whole: 350 lines of a terminal, a log in nvim, a table of invoices,
+> a site in Chromium with a fixed header, a side bar and a footer, a comic of 11,900
+> pixels, a chat from its end to its start, a page that goes to the right. Not tried yet:
+> niri, HDR, a real game, the file dialogs of the system, pasting into a browser or a
+> chat.
 
 ![A capture with a masked area, a number and an arrow, the bar of tools and the last captures](assets/screenshots/editor.png)
 
@@ -45,10 +45,10 @@ On a wlroots desktop, a screenshot is usually a command made of
   it. The squares of the mask take their tints from the pixels around it. A test
   changes the hidden pixels and checks that the finished picture stays the same, also
   with a marker over a mask and an enlarged copy of one.
-- On the Hyprland above, the frozen screen was shown 75 to 90 milliseconds after
-  the start and the window drawn after about 250. `PHOTOGENIC_TRACE=1` prints these
-  times on your computer. A capture that the desktop never answers is given up after
-  3 seconds, with a message.
+- On the Hyprland above, with nothing else running, the frozen screen was shown 75 to
+  90 milliseconds after the start and the window drawn in less than 300.
+  `PHOTOGENIC_TRACE=1` prints these times on your computer. A capture that the desktop
+  never answers is given up after 3 seconds, with a message.
 
 ## What it does
 
@@ -72,7 +72,7 @@ While you choose a region:
 - A loupe shows the pixels under the pointer, 8 times larger, with their colour. `C`
   copies the colour. The pixel in the middle is always part of the region.
 - The region sticks to the edges of the windows when it comes within 6 pixels. Alt
-  turns this off. Shift gives a square, and Space held moves the whole region.
+  turns this off. Shift gives a square. Space held moves the whole region.
 - A digit, or a click on the size at the top right, opens a field: `1280x720` for an
   exact size, `16:9` for proportions. After a first corner, the size starts there.
 - The arrow keys move a pointer by one pixel, by ten with Shift. Enter sets a corner,
@@ -80,7 +80,7 @@ While you choose a region:
 - A region can go from one monitor to the next when both have the same scale. The
   editor then opens on the monitor where you let go.
 - `R` takes the place of the last capture. `W` takes the window under the pointer
-  alone, and Shift+W keeps it transparent. `D` lets you choose again in 3 seconds, to
+  alone. Shift+W keeps it transparent. `D` lets you choose again in 3 seconds, to
   open a menu first. `S` follows what you choose while you scroll it.
 
 ![Choosing a region: the loupe, the size and the rest of the screen in the dark](assets/screenshots/region.png)
@@ -90,8 +90,8 @@ While you choose a region:
 `photogenic scroll`, or `S` while you choose a region, then a click on a window or a
 region around the part that scrolls. Scroll at your pace, with the wheel, the keys or
 the scroll bar: Photogenic only looks, 20 times a second at most. The corners of the
-viewfinder stay around the region, and a card beside it shows the page so far, with
-Done and Cancel. Nothing is drawn inside the region.
+viewfinder stay around the region. A card beside it shows the page so far, with Done
+and Cancel. Nothing is drawn inside the region.
 
 - Going back adds nothing. Going above the place where you started adds what is there.
 - A header, a footer or a side bar that stays on the screen is in the picture once, also
@@ -100,20 +100,20 @@ Done and Cancel. Nothing is drawn inside the region.
   as it is, repeated down the picture. A header that hides over a side bar does that.
 - What the page loads late replaces the empty space it had left.
 - When the page goes too fast to be followed, the card says so. If you go on, a striped
-  band takes the place of the missing part, and going back over it fills it. Photogenic
+  band takes the place of the missing part. Going back over it fills it. Photogenic
   cannot see which way a large jump went, so check the order of the parts that a band
   separates.
 - Rows that are all identical cannot be told apart. The card then says that it is too
   fast. A number or a date in the region is enough to follow a table.
 - The first movement decides between down and to the right.
 - When the region leaves no room for the card, it goes to the other monitor. With only
-  one monitor, a message says before the start that a capture key ends it, and shows the
-  command that does the same.
+  one monitor, a message says before the start that a capture key ends it. It also shows
+  the command that does the same.
 - It stops by itself at 40,000 pixels on a side, or 200 million in all.
 
 The strip then opens in the editor, from its top. Closing it without a copy or a file
-asks first, and so does Cancel on the card. `--copy`, `--output` and `--stdout` work here
-too, `--cursor` does not. A rotated monitor is refused, and so is a region over two
+asks first. So does Cancel on the card. `--copy`, `--output` and `--stdout` work here
+too, `--cursor` does not. A rotated monitor is refused. So is a region over two
 monitors.
 
 ![A page followed while it scrolls, with the card beside it](assets/screenshots/scroll.png)
@@ -128,13 +128,13 @@ These options go after a capture command:
 | `--output FILE` | writes this file, without the editor. An existing file is never replaced: the command fails |
 | `--stdout` | writes the PNG to standard output, without the editor |
 | `--json` | prints the file, the size, the monitor and the program that was captured. The title of a window is never read. For `scroll`, `missing` lists what the page lacks: `gaps`, `rest` when the largest size was reached, `screen` when the monitor stopped answering. Alone, it still opens the editor |
-| `--delay SECONDS` | waits from 1 to 60 seconds. The corners of the viewfinder close over the desktop, which stays usable, and are gone before the capture |
+| `--delay SECONDS` | waits from 1 to 60 seconds. The corners of the viewfinder close over the desktop, which stays usable. They are gone before the capture |
 | `--cursor` | shows the mouse pointer in the picture |
 | `--transparent` | with `window --alone`, keeps what can be seen through |
 
 The status is 0 when everything that the command asked for was done, 1 when a part of
 it failed, 2 for a command that makes no sense and 3 when you cancel. A page that was
-scrolled and is not whole is still copied or written: the status is 1, and the error
+scrolled and is not whole is still copied or written: the status is 1 and the error
 output says what is missing. After a failure
 of `region --output FILE`, the editor opens so that the picture is not lost: the status
 stays 1 unless you save it as that file.
@@ -144,7 +144,7 @@ In the editor:
 - The bar has seven tools: move, arrow, rectangle, text, number, mask and crop.
   Keys 1 to 7 choose them. A second press on a tool, or on its key, shows its
   variants. The same key or the arrow keys then go from one to the next. The variant is
-  for what you draw next, and what you have just drawn keeps its own. To change an
+  for what you draw next. What you have just drawn keeps its own. To change an
   object, select it first: with the move tool, or by a right click.
 
   | Tool | Variants |
@@ -159,20 +159,20 @@ In the editor:
   ![The variants of the rectangle, with an enlarged detail and an arrow tied to a number](assets/screenshots/variants.png)
 
 - An arrow follows the curve of your hand. Shift turns it by steps of 15 degrees, three
-  handles change it afterwards, and a double click turns it around. With the number
+  handles change it afterwards. A double click turns it around. With the number
   tool, this works on the arrow you have just pulled.
 - A drag from a number pulls an arrow that stays tied to it. When a number is removed,
   the next ones close the gap, except with the fixed variant. The wheel over a number
-  changes it, and the ones after it follow. In a picture larger than the window, select
+  changes it. The ones after it follow. In a picture larger than the window, select
   the number first, or the wheel moves the picture.
 - Shift+click starts another series of numbers. To go back to an earlier one, click one
   of its numbers. Another way to count also starts a series: after 1 2 3, choosing
-  a b c gives an a, and choosing 1 2 3 again gives a 4. To count a series that is there
+  a b c gives an a. Choosing 1 2 3 again gives a 4. To count a series that is there
   in another way, click one of its numbers first.
-- The marker goes straight along a line of text, and keeps black letters black and
+- The marker goes straight along a line of text. It keeps black letters black and
   white letters white, also when the line goes from a light window to a dark one.
   Everything outside of the spotlights is darker. An enlarged detail is 2 to 6 times
-  larger, by the wheel, and moves apart from its frame.
+  larger, by the wheel. It moves apart from its frame.
 - A text goes to a new line when you pull its side, or once it is as wide as the
   picture. A double click opens it again.
 - Every object can be moved, changed or deleted until the end. Shift+click or a frame
@@ -184,8 +184,8 @@ In the editor:
   The next Enter ends the work. A corner of the viewfinder can be dragged with any
   tool, which crops too.
 - The second variant of the crop tool cuts a band out. Drag across the picture, up and
-  down or sideways: what you go over leaves, and the two halves join under your hand.
-  What was drawn on the band goes with it, and the rest follows. A torn line marks the
+  down or sideways: what you go over leaves. The two halves join under your hand.
+  What was drawn on the band goes with it. The rest follows. A torn line marks the
   join, which the variants of the tool and Preferences can turn off. With this tool, a
   click on the round handle of a join puts the band back with its drawings. A band at
   the end of the picture is a crop.
@@ -197,21 +197,21 @@ In the editor:
   them. The wheel over the colours changes the thickness. A shape whose colour would be
   lost on the picture gets a thin edge, which Preferences can turn off. A colour or a
   thickness also changes what is selected, which includes what you have just drawn.
-- The bar fades when a stroke comes near it, and goes to the top of the window when it
+- The bar fades when a stroke comes near it. It goes to the top of the window when it
   would hide the lower edge of the crop. `H` held hides everything but the picture.
 - The round button, or Enter, copies the picture, saves it as a new PNG in
   `Pictures/Photogenic` and closes. A right click on it copies or saves without
-  closing. A file is never replaced, and the copy stays available after the
+  closing. A file is never replaced. The copy stays available after the
   program has closed.
 - Ctrl+Shift+C saves the picture and copies its file: a file manager pastes the file,
   a terminal its path, a chat the picture.
 - Alt+Enter ends the work in the white frame of a photo, with the time or a line that
-  you type under it. This photo is what is copied, and it is saved next to the plain
+  you type under it. This photo is what is copied. It is saved next to the plain
   picture as `...-photo.png`.
 - The last five captures lie in the corner as photos. Click one to open it. The last
-  one of the row says how many there are behind it, and opens the table.
+  one of the row says how many there are behind it. It opens the table.
 - A right click on the picture opens a menu with undo, redo, close, the list of the
-  keys (F1), and what can be done with the object under the pointer. Everything can be
+  keys (F1) and what can be done with the object under the pointer. Everything can be
   done from the keyboard too.
 
 ![A crop in progress, with its size in the corner](assets/screenshots/crop.png)
@@ -224,9 +224,9 @@ the one of the tool you used before. They are read where they are. The date come
 the name of the file when it has one, or else from the file itself.
 
 - Type a date or a part of a name to go there: `12/11`, `november`, `firefox`. A date
-  starts with the day. The other photos turn pale, and the arrow keys go from one match
+  starts with the day. The other photos turn pale. The arrow keys go from one match
   to the next. Photogenic only writes the name of the program in its files when
-  Preferences ask for it, and most other tools never do.
+  Preferences ask for it. Most other tools never do.
 - Click or Enter opens a photo. Escape and Enter then come back to the table. Ctrl+click,
   Space or the round mark on a photo choose several.
 - `C` copies the picture, or the files when there are several.
@@ -236,10 +236,10 @@ the name of the file when it has one, or else from the file itself.
 ![The table of the photos, with one of them chosen](assets/screenshots/table.png)
 
 What you draw on a photo can be changed again for 30 days: open it from the pile or the
-table, and its arrows, texts and numbers are still objects. Under the pointer, such a
-photo says "Open and change". Masks, crops and cuts are final. They are in the pixels, and what
-they hide is not kept with them. An object that a mask covers goes into the pixels, with
-the ones that touch it, and so does a text that the crop cuts. A sentence says so when
+table. Its arrows, texts and numbers are still objects. Under the pointer, such a
+photo says "Open and change". Masks, crops and cuts are final. They are in the pixels.
+What they hide is not kept with them. An object that a mask covers goes into the pixels,
+with the ones that touch it. So does a text that the crop cuts. A sentence says so when
 you open the photo again. When another program has changed the file since, the photo opens
 flat, with a sentence too. Enter on a photo that you did not change copies it and saves no
 second file.
@@ -255,7 +255,7 @@ history may have kept an earlier copy: Photogenic does not touch it.
 
 `P` on a photo, or a drag out of the open pile, keeps it on the screen: above the
 windows, on every workspace, under a game in full screen. Drag it anywhere, also to the
-other monitor. The wheel changes its size, a double click opens it, and a middle click or
+other monitor. The wheel changes its size. A double click opens it. A middle click or
 the cross in its corner removes it. `P` again removes it too. There can be eight at a
 time. They appear in captures. This works on Hyprland, Sway and niri.
 
@@ -263,9 +263,9 @@ A click on the program's name opens Preferences: the folder of the captures, the
 name of the program at the end of the file names, the mouse pointer in captures, the
 Colony themes, text size, high contrast, a dyslexia-friendly font, reduced motion,
 and English or French. Preferences also show the lines that put Photogenic on the
-Print Screen key of Hyprland, Sway or niri, and the file they go to. On Hyprland they
-first free the key, or the tool that had it would start too. Photogenic never changes
-the configuration of your desktop.
+Print Screen key of Hyprland, Sway or niri, with the file where these lines go. On
+Hyprland they first free the key, or the tool that had it would start too. Photogenic
+never changes the configuration of your desktop.
 
 Limits of 0.1.0:
 
@@ -295,7 +295,7 @@ cargo build --release
 Requires Rust 1.100 or newer. The binary is `target/release/photogenic`
 (`photogenic.exe` on Windows).
 
-On Linux you also need a C compiler (gcc or clang), and no development package:
+On Linux you also need a C compiler (gcc or clang). You need no development package:
 Wayland, X11 and the graphics drivers are loaded when the program starts.
 
 Before you open a pull request, run what CI runs:
@@ -313,7 +313,7 @@ that every Project Colony repository shares.
 ## Code signing policy
 
 No release exists yet. When one does, every asset on its page is signed by the
-Project Colony organisation in CI, never on a developer machine, and comes with
+Project Colony organisation in CI, never on a developer machine. It comes with
 three more files:
 
 | File | What it is |
@@ -325,7 +325,7 @@ three more files:
 The private key is an organisation secret, used only by the shared
 [sign-and-publish workflow](https://github.com/Project-Colony/Project-Colony-Resources/blob/main/.github/workflows/sign-and-publish.yml)
 in a job that builds nothing; the jobs that compile Photogenic never see it.
-Colony checks all three files before it installs or updates Photogenic, and
+Colony checks all three files before it installs or updates Photogenic. It
 refuses a release older than the one installed. To check a download yourself
 with OpenSSL 3 (the same commands work for every asset):
 
@@ -350,15 +350,15 @@ How releases are built, signed and published:
 Photogenic sends no telemetry, no analytics and no crash reports. It has no
 network code and connects to no server.
 
-| Data | Stored or sent | Where, and why |
+| Data | Stored or sent | Where and why |
 |---|---|---|
 | Your captures | stored on this computer | `Pictures/Photogenic` (or the name of that folder in your language), or the folder you choose, one PNG for each. The photos in the corner are made from these files and kept nowhere. The file holds the pixels and nothing about you or the program. What you delete on the table goes to the bin of your system |
 | The copied picture | kept in memory | by a small process without a window, which ends when something else is copied. A clipboard history can keep its own copy |
-| What can still be changed in a photo | stored on this computer | `negatives` in the data folder, which only you can open. The picture with its masks and its crop, and the list of your arrows, texts and numbers. Written when you save a picture that you drew on, erased after 30 days or beyond 500 MB, or at once from Preferences, where you can also turn it off. When the photo goes to the bin from the table, this waits one day for it to come back, then goes at the next start |
-| Work in progress | kept in memory | `photogenic-unfinished-...` in the session folder, in the same form. Erased when you finish or give up, and when you log out |
+| What can still be changed in a photo | stored on this computer | `negatives` in the data folder, which only you can open. It holds the picture with its masks and its crop, then the list of your arrows, texts and numbers. Written when you save a picture that you drew on, erased after 30 days or beyond 500 MB, or at once from Preferences, where you can also turn it off. When the photo goes to the bin from the table, this waits one day for it to come back, then goes at the next start |
+| Work in progress | kept in memory | `photogenic-unfinished-...` in the session folder, in the same form. Erased when you finish or give up. Also erased when you log out |
 | Photos kept on the screen | kept in memory | by one small process, which ends with the last photo |
-| Your preferences | stored on this computer | `preferences/preferences.json` in the config folder, with the last tool, its variant and the last colour, written when you change one, open your first picture or close the window, and read at launch |
-| The place of the last capture | stored on this computer | `last-frame.json` in the data folder: the name and the resolution of the monitor, and four numbers. Written when a capture is copied or saved, for `photogenic again` |
+| Your preferences | stored on this computer | `preferences/preferences.json` in the config folder, with the last tool, its variant and the last colour, written when you change one, open your first picture or close the window. Read at launch |
+| The place of the last capture | stored on this computer | `last-frame.json` in the data folder: the name of the monitor, its resolution and four numbers. Written when a capture is copied or saved, for `photogenic again` |
 | Log | stored on this computer | `photogenic.log` in the data folder: the version, then warnings and errors from the program and its graphics libraries. Each launch starts the file over |
 
 | Platform | Config folder | Data folder |
