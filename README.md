@@ -14,21 +14,21 @@ annotation: arrows, rectangles, a marker, enlarged details, text, numbers and cr
 mask replaces what it covers with invented squares, so that nobody can recover it from
 the saved picture. The result goes to the clipboard and to a file.
 
-> **Status:** 0.1.0 is not released yet, and nobody has used it on a desktop of
-> their own so far. At each change, the tests draw with every tool in the whole
-> window, without a screen, on Linux and Windows, and the CI runs the program on a
-> real Sway: capture, copy that stays after the program has closed, countdown. On
-> macOS the tests are started by hand. The finished program was also run on a
-> Hyprland 0.57.2 without a screen, with two monitors, an NVIDIA card and simulated
-> hands: a region over both monitors, a monitor at scale 1.6, a window alone, a window
-> in full screen under the editor, the buttons of the notification, a table of 3,953
-> photos, a photo kept on the screen and moved to the other monitor, work taken up
-> again after the program was killed. Five pages were scrolled there and came out
-> whole: 350 lines of a terminal, a site in Chromium with a fixed header, a side bar and
-> a footer, a comic of 11,900 pixels, a chat from its end to its start, and a page that
-> goes to the right. Not tried yet:
-> niri, HDR, a real game, the file dialogs of the system, pasting into a browser or a
-> chat.
+> **Status:** 0.1.0 is not released yet, and it has had little use on a real desktop
+> so far. At each change, the tests draw with every tool in the whole window, without a
+> screen, on Linux and Windows, and the CI runs the program on a real Sway: capture,
+> copy that stays after the program has closed, countdown. On macOS the tests run after
+> each merge. The finished program was also run on a Hyprland 0.57.2 without a screen,
+> with two monitors, an NVIDIA card and simulated hands: a region over both monitors, a
+> monitor at scale 1.6, a window alone, a window in full screen under the editor, the
+> buttons of the notification, a table of 3,953 photos, a photo kept on the screen and
+> moved to the other monitor, work taken up again after the program was killed, and a
+> mouse that sends 1,000 moves a second while the processor is busy. Seven pages were
+> scrolled there and came out whole: 350 lines of a terminal, a log in nvim, a table of
+> invoices, a site in Chromium with a fixed header, a side bar and a footer, a comic of
+> 11,900 pixels, a chat from its end to its start, and a page that goes to the right.
+> Not tried yet: niri, HDR, a real game, the file dialogs of the system, pasting into a
+> browser or a chat.
 
 ![A capture with a masked area, a number and an arrow, the bar of tools and the last captures](assets/screenshots/editor.png)
 
@@ -96,6 +96,8 @@ Done and Cancel. Nothing is drawn inside the region.
 - Going back adds nothing. Going above the place where you started adds what is there.
 - A header, a footer or a side bar that stays on the screen is in the picture once, also
   when its words change on the way, like the status line of `less`.
+- When Photogenic is not sure that something beside the page is a side bar, it leaves it
+  as it is, repeated down the picture. A header that hides over a side bar does that.
 - What the page loads late replaces the empty space it had left.
 - When the page goes too fast to be followed, the card says so. If you go on, a striped
   band takes the place of the missing part, and going back over it fills it. Photogenic

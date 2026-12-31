@@ -21,9 +21,10 @@ pub fn file_path() -> Option<PathBuf> {
 /// launch. A desktop launch has no terminal, and a Windows build no console,
 /// so stderr alone would reach nobody. `RUST_LOG` replaces the default filter.
 pub fn init() {
-    // iced and wgpu are chatty at info, so only their warnings are kept.
-    let filter = EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| EnvFilter::new(concat!("warn,", env!("CARGO_CRATE_NAME"), "=info")));
+    // iced and wgpu are chatty at info, so only their warnings are kept, and not the
+    // ones about what a graphics driver lacks: they come at each launch.
+    const USUAL: &str = concat!("warn,wgpu_hal=error,", env!("CARGO_CRATE_NAME"), "=info");
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(USUAL));
     let builder = tracing_subscriber::fmt()
         .with_env_filter(filter)
         .with_ansi(false);
