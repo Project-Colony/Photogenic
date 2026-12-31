@@ -293,7 +293,6 @@ fn open_window(start: Start, session: Session) -> Result<(), Ended> {
         // The symbols and the corners are shapes.
         .antialiasing(true)
         .theme(|app: &app::App, _| app.theme())
-        .subscription(app::App::subscription)
         .default_font(colony_ui::ui_font())
         .run();
     result.map_err(|error| {

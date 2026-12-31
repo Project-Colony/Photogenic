@@ -115,7 +115,24 @@ struct State {
     at: Point,
     pressed: bool,
     panning: bool,
+    /// The moves that are not told yet: every place of a stroke, or else the last
+    /// one, and how far the middle button has dragged.
+    path: Vec<Point>,
+    panned: Vector,
     last_click: Option<click::Click>,
+}
+
+impl State {
+    /// A mouse can send a thousand moves a second. They are told together, before the
+    /// window is drawn or anything else happens.
+    fn tell_moves(&mut self, mut tell: impl FnMut(Pointed)) {
+        if self.panned != Vector::ZERO {
+            tell(Pointed::Panned(std::mem::take(&mut self.panned)));
+        }
+        for at in self.path.drain(..) {
+            tell(Pointed::Moved(at, self.modifiers));
+        }
+    }
 }
 
 /// What a touchpad sends for one line, in pixels: about what a browser counts.
@@ -162,7 +179,11 @@ impl<Message> Widget<Message, Theme, Renderer> for Viewfinder<'_, Message> {
         _viewport: &Rectangle,
     ) {
         let state = tree.state.downcast_mut::<State>();
+        let is_move = matches!(event, Event::Mouse(mouse::Event::CursorMoved { .. }));
         let mut tell = |pointed| shell.publish((self.on_pointer)(pointed));
+        if !is_move {
+            state.tell_moves(&mut tell);
+        }
         match event {
             // Shift pressed during a drag changes what it draws.
             Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
@@ -176,10 +197,16 @@ impl<Message> Widget<Message, Theme, Renderer> for Viewfinder<'_, Message> {
             Event::Mouse(mouse::Event::CursorMoved { position }) => {
                 let from = std::mem::replace(&mut state.at, *position);
                 if state.panning {
-                    tell(Pointed::Panned(*position - from));
+                    state.panned = state.panned + (*position - from);
                 } else if state.pressed || (self.follows && cursor.is_over(layout.bounds())) {
-                    tell(Pointed::Moved(*position, state.modifiers));
+                    if !state.pressed {
+                        state.path.clear();
+                    }
+                    state.path.push(*position);
+                } else {
+                    return;
                 }
+                shell.request_redraw();
             }
             Event::Mouse(mouse::Event::ButtonPressed(button)) => {
                 let Some(at) = cursor.position_over(layout.bounds()) else {

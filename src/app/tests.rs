@@ -1,6 +1,7 @@
 //! The whole window without a display: events go in, tasks run to their end,
 //! and pictures can be taken.
 
+mod moves;
 mod photos;
 
 use super::keys::Action;
@@ -25,7 +26,7 @@ use iced::advanced::widget::operation::Outcome;
 use iced::keyboard::key::{Code, Named, Physical};
 use iced::keyboard::{Key, Location, Modifiers};
 use iced::{Font, Pixels, Renderer, Vector, mouse};
-use iced_test::runtime::user_interface::{Cache, UserInterface};
+use iced_test::runtime::user_interface::{Cache, State, UserInterface};
 use iced_test::runtime::{Action as Doing, task};
 use std::sync::{Mutex, Once, PoisonError};
 
@@ -55,6 +56,7 @@ pub struct Bench {
     modifiers: Modifiers,
     /// The window has asked to close.
     pub has_ended: bool,
+    id: window::Id,
 }
 
 impl Bench {
@@ -74,9 +76,12 @@ impl Bench {
             cursor: mouse::Cursor::Unavailable,
             modifiers: Modifiers::empty(),
             has_ended: false,
+            id: window::Id::unique(),
         };
         let task = bench.app.settle(true);
         bench.run(task);
+        // The window is only there once it is asked for another picture.
+        bench.frame(Duration::ZERO);
         bench.frame(Duration::ZERO);
         bench
     }
@@ -95,7 +100,7 @@ impl Bench {
                 Doing::Output(message) => self.update(message),
                 Doing::Widget(mut operation) => {
                     let mut interface = UserInterface::build(
-                        self.app.view(),
+                        self.app.view_of(self.id),
                         self.app.window,
                         std::mem::take(&mut self.cache),
                         &mut self.renderer,
@@ -116,34 +121,59 @@ impl Bench {
     }
 
     pub fn send(&mut self, event: Event) {
+        self.send_all(&[event]);
+    }
+
+    /// As iced does: all that has happened since the last picture goes in at once,
+    /// then the window draws the next one if somebody wants it.
+    pub fn send_all(&mut self, events: &[Event]) {
+        let (has_messages, wants_picture) = self.hear(events);
+        if has_messages || wants_picture {
+            self.frame(Duration::ZERO);
+        }
+    }
+
+    /// Whether there were messages, and whether another picture is wanted.
+    fn hear(&mut self, events: &[Event]) -> (bool, bool) {
         let mut messages = Vec::new();
         let mut interface = UserInterface::build(
-            self.app.view(),
+            self.app.view_of(self.id),
             self.app.window,
             std::mem::take(&mut self.cache),
             &mut self.renderer,
         );
-        let (_, statuses) = interface.update(
-            std::slice::from_ref(&event),
+        let (state, _) = interface.update(
+            events,
             self.cursor,
             &mut self.renderer,
             &mut clipboard::Null,
             &mut messages,
         );
         self.cache = interface.into_cache();
+        let has_messages = !messages.is_empty();
         for message in messages {
             self.update(message);
         }
-        if let Some(message) = listen(event, statuses[0], window::Id::unique()) {
-            self.update(message);
-        }
+        let wants_picture = match state {
+            State::Outdated => true,
+            State::Updated { redraw_request, .. } => {
+                redraw_request == window::RedrawRequest::NextFrame
+            }
+        };
+        (has_messages, wants_picture)
     }
 
     /// Lets time pass, and draws a frame of it.
     pub fn frame(&mut self, time: Duration) {
-        self.app.now += time;
-        let now = self.app.now;
-        self.send(Event::Window(window::Event::RedrawRequested(now)));
+        self.app.now += time.max(Duration::from_nanos(1));
+        let picture = Event::Window(window::Event::RedrawRequested(self.app.now));
+        // iced asks again after a message, but gives up after three times.
+        for _ in 0..3 {
+            if !self.hear(std::slice::from_ref(&picture)).0 {
+                return;
+            }
+        }
+        panic!("the window has more to say each time that it is drawn");
     }
 
     /// Lets everything that moves come to its end.
@@ -245,7 +275,7 @@ impl Bench {
 
     pub fn picture_now(&mut self, scale: f32) -> (Size<u32>, Vec<u8>) {
         let mut interface = UserInterface::build(
-            self.app.view(),
+            self.app.view_of(self.id),
             self.app.window,
             std::mem::take(&mut self.cache),
             &mut self.renderer,

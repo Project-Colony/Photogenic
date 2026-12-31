@@ -45,6 +45,7 @@ use crate::report::{Done, Outcome};
 use crate::screens::places::Places;
 use crate::shortcuts::{self, Desktop};
 use crate::ui::contact::Pick;
+use crate::ui::ear::Ear;
 use crate::ui::look::Look;
 use crate::ui::motion::Glide;
 use crate::ui::viewfinder::Pointed;
@@ -60,9 +61,7 @@ use iced::keyboard::key::Named;
 use iced::keyboard::{Key, Modifiers};
 use iced::time::{Duration, Instant};
 use iced::widget::{operation, text_editor};
-use iced::{
-    Color, Element, Event, Point, Rectangle, Size, Subscription, Task, Theme, Vector, keyboard,
-};
+use iced::{Color, Element, Event, Point, Rectangle, Size, Task, Theme, Vector, keyboard};
 use iced::{event, window};
 use image::RgbaImage;
 use std::collections::HashSet;
@@ -85,6 +84,8 @@ const QUICK: Duration = Duration::from_millis(160);
 const FLIGHT: Duration = Duration::from_millis(280);
 /// From the picture to the corners of the viewfinder.
 const AROUND: f32 = 14.0;
+/// The time between two pictures of a usual screen.
+const PACE: Duration = Duration::from_millis(16);
 
 pub struct App {
     pub prefs: Prefs,
@@ -120,6 +121,12 @@ pub struct App {
     /// The window before it, on its way out, with the screen that it shows.
     left: Option<(window::Id, Table)>,
     pub now: Instant,
+    /// When everything that follows from the state was last brought up to date, and
+    /// whether something has waited since then.
+    settled: Instant,
+    is_behind: bool,
+    #[cfg(test)]
+    pub settles: usize,
 
     /// The pointer of the keyboard over the picture, in its pixels.
     pub cross: Option<Point>,
@@ -449,11 +456,25 @@ pub enum Message {
 
     DismissNotice,
     NoticeOver(usize),
-    Frame(Instant),
+    /// A picture of this window is about to be drawn.
+    Frame(window::Id, Instant),
     Resized(window::Id, Size),
     Rescaled(window::Id, f32),
     Opening(window::Id, Size),
-    Closed(window::Id),
+}
+
+impl Message {
+    /// Something that follows the hand can come a thousand times a second. The window
+    /// is only brought up to date before its next picture.
+    fn can_wait(&self) -> bool {
+        matches!(
+            self,
+            Self::Pointed(Pointed::Moved(..) | Pointed::Panned(_) | Pointed::Scrolled(..))
+                | Self::LookAt(_)
+                | Self::TableScrolled(..)
+                | Self::Typed(text_editor::Action::Drag(_))
+        )
+    }
 }
 
 impl App {
@@ -529,6 +550,10 @@ impl App {
             is_awaited: true,
             left: None,
             now,
+            settled: now,
+            is_behind: false,
+            #[cfg(test)]
+            settles: 0,
             cross: None,
             steps: 0,
             turned: 0.0,
@@ -664,18 +689,46 @@ impl App {
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
-        if let Message::Frame(now) = message {
+        if let Message::Frame(id, now) = message {
             self.now = self.now.max(now);
-            return self.uncover();
+            let settled = self.catch_up();
+            // The one that is on its way out says nothing of the one that comes.
+            let is_own = self.is_own(id);
+            let uncovered = is_own.then(|| self.uncover());
+            return Task::batch([settled].into_iter().chain(uncovered));
         }
         self.now = self.now.max(Instant::now());
+        if message.can_wait() {
+            self.is_behind = true;
+            return self.receive(message);
+        }
+        if let Message::Seen(seen) = message {
+            // The next move is there already: this one is not worth a picture, unless
+            // there has been none for a while.
+            let has_more = self.veil.as_ref().is_some_and(Veil::has_more);
+            let is_recent = self.now.duration_since(self.settled) < PACE;
+            if has_more && is_recent && matches!(seen, Seen::Moved(..)) {
+                self.is_behind = true;
+                return self.receive(message);
+            }
+        }
+        let caught_up = self.catch_up();
         let follows_hand = matches!(
             message,
             Message::Pointed(_) | Message::Seen(_) | Message::Resized(..)
         );
         let done = self.receive(message);
         let settled = self.settle(follows_hand);
-        Task::batch([done, settled])
+        Task::batch([caught_up, done, settled])
+    }
+
+    /// Does what could wait.
+    fn catch_up(&mut self) -> Task<Message> {
+        if self.is_behind {
+            self.settle(true)
+        } else {
+            Task::none()
+        }
     }
 
     fn receive(&mut self, message: Message) -> Task<Message> {
@@ -1013,7 +1066,7 @@ impl App {
             Message::NoticeOver(number) => {
                 self.notice = self.notice.take().filter(|notice| notice.number != number);
             }
-            Message::Frame(_) => {}
+            Message::Frame(..) => {}
             Message::Resized(id, size) if self.is_own(id) => {
                 self.resize(size, self.scale_factor);
             }
@@ -1024,9 +1077,6 @@ impl App {
                 self.resize(size, self.scale_factor);
                 return window::scale_factor(id).map(move |scale| Message::Rescaled(id, scale));
             }
-            // Not by this program, so nothing can be asked any more.
-            Message::Closed(id) if self.is_own(id) => return iced::exit(),
-            Message::Closed(_) => {}
             // Of the window that has just been left.
             Message::Resized(..) | Message::Rescaled(..) | Message::Opening(..) => {}
         }
@@ -1130,6 +1180,11 @@ impl App {
     /// Brings up to date everything that follows from the state.
     /// `follows_hand` is for what the pointer drags: it does not lag behind.
     fn settle(&mut self, follows_hand: bool) -> Task<Message> {
+        (self.settled, self.is_behind) = (self.now, false);
+        #[cfg(test)]
+        {
+            self.settles += 1;
+        }
         let look = Look::current(self.window);
         let places = Places::new(self.window, &look);
         self.leave_room(&places);
@@ -1475,7 +1530,7 @@ impl App {
         let motion = &self.motion;
         // What stands for the window leaves with the time.
         let is_covered = self.veil.as_ref().is_some_and(Veil::is_over_the_window);
-        if is_covered || self.drawn.is_none() || self.left.is_some() {
+        if is_covered || self.drawn.is_none() || self.left.is_some() || self.is_behind {
             return true;
         }
         self.opening.is_some() && colony_ui::effects_enabled()
@@ -1490,15 +1545,6 @@ impl App {
             ]
             .iter()
             .any(|glide| glide.is_moving(self.now))
-    }
-
-    pub fn subscription(&self) -> Subscription<Message> {
-        let frames = if self.is_moving() {
-            window::frames().map(Message::Frame)
-        } else {
-            Subscription::none()
-        };
-        Subscription::batch([event::listen_with(listen), frames])
     }
 
     /// The iced theme built from the active palette, so the widgets colony-ui
@@ -1518,16 +1564,19 @@ impl App {
         )
     }
 
-    pub fn view(&self) -> Element<'_, Message> {
-        screens::view(self)
-    }
-
-    /// The same, or the last picture of the window that is on its way out.
+    /// What the window shows, or the last picture of the one that is on its way out.
     pub fn view_of(&self, id: window::Id) -> Element<'_, Message> {
-        match &self.left {
+        let content = match &self.left {
             Some((old, table)) if *old == id => screens::still(table, self.window),
-            _ => self.view(),
+            _ => screens::view(self),
+        };
+        let frame = move |now| Message::Frame(id, now);
+        Ear {
+            content,
+            hears: Box::new(move |event, status| listen(event, status, id)),
+            on_frame: self.is_moving().then(|| Box::new(frame) as _),
         }
+        .into()
     }
 }
 
@@ -1584,24 +1633,23 @@ fn ink_on(brightness: f32) -> Color {
 
 /// What the whole window listens to: its own events, and the keys that no
 /// field and no button took.
-fn listen(event: Event, status: event::Status, id: window::Id) -> Option<Message> {
+fn listen(event: &Event, status: event::Status, id: window::Id) -> Option<Message> {
     match event {
         Event::Window(event) => match event {
-            window::Event::Opened { size, .. } => Some(Message::Opening(id, size)),
-            window::Event::Resized(size) => Some(Message::Resized(id, size)),
-            window::Event::Rescaled(scale) => Some(Message::Rescaled(id, scale)),
-            window::Event::Closed => Some(Message::Closed(id)),
+            window::Event::Opened { size, .. } => Some(Message::Opening(id, *size)),
+            window::Event::Resized(size) => Some(Message::Resized(id, *size)),
+            window::Event::Rescaled(scale) => Some(Message::Rescaled(id, *scale)),
             window::Event::CloseRequested => Some(Message::Act(keys::Action::Close)),
-            window::Event::FileDropped(path) => Some(Message::OpenPhoto(path)),
+            window::Event::FileDropped(path) => Some(Message::OpenPhoto(path.clone())),
             // The key can be released while another window has the keyboard.
             window::Event::Unfocused => Some(Message::KeyUp(None)),
             _ => None,
         },
         Event::Keyboard(keyboard::Event::KeyReleased { key, .. }) => {
-            Some(Message::KeyUp(Some(key)))
+            Some(Message::KeyUp(Some(key.clone())))
         }
         Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
-            Some(Message::Modifiers(modifiers))
+            Some(Message::Modifiers(*modifiers))
         }
         // A field of iced takes it to let go of the keyboard.
         Event::Keyboard(keyboard::Event::KeyPressed {
@@ -1609,7 +1657,7 @@ fn listen(event: Event, status: event::Status, id: window::Id) -> Option<Message
             ..
         }) if status == event::Status::Captured => Some(Message::LeaveField),
         Event::Keyboard(event) if status == event::Status::Ignored => {
-            keys::Press::read(&event).map(Message::Key)
+            keys::Press::read(event).map(Message::Key)
         }
         _ => None,
     }

@@ -13,6 +13,8 @@ use crate::screens::places::Places;
 use crate::ui::Look;
 use iced::futures::channel::mpsc::{UnboundedReceiver, unbounded};
 use iced::time::{Duration, Instant};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// The screen where the window opens comes first in a capture.
 const WINDOW: usize = 0;
@@ -30,6 +32,8 @@ pub struct Veil {
     /// When the window drew its first picture.
     since: Option<Instant>,
     marks: Vec<Marks>,
+    /// How many things have happened on the sheets that were not taken yet.
+    waiting: Arc<AtomicUsize>,
 }
 
 impl Veil {
@@ -63,10 +67,15 @@ impl Veil {
             ground: Some(screen.picture.clone()),
             marks: marks.clone(),
             touch: Touch::Everything,
+            // Hyprland would give them back to the window from before once this sheet
+            // leaves, and not to the one of Photogenic.
             takes_keys: false,
         });
         let (sender, seen) = unbounded();
+        let waiting = Arc::new(AtomicUsize::new(0));
+        let counted = waiting.clone();
         let layers = Layers::open(specs.collect(), move |seen| {
+            counted.fetch_add(1, Ordering::Relaxed);
             // Nobody listens any more once the window is closed.
             let _ = sender.unbounded_send(seen);
         })?;
@@ -77,8 +86,15 @@ impl Veil {
             is_over_the_window: true,
             since: None,
             marks,
+            waiting,
         };
         Some((veil, seen))
+    }
+
+    /// To ask once for each thing that has happened: whether there is another one
+    /// behind it.
+    pub fn has_more(&self) -> bool {
+        self.waiting.fetch_sub(1, Ordering::Relaxed) > 1
     }
 
     /// The same marks on every sheet as in the window.

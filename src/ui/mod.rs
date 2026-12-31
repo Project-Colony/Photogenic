@@ -2,6 +2,7 @@
 //! that iced does not have. Nothing here knows what a capture is.
 
 pub mod contact;
+pub mod ear;
 pub mod focus;
 pub mod glass;
 pub mod icons;
