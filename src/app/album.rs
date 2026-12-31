@@ -280,6 +280,9 @@ impl App {
         if album.is_empty() && matches!(self.stage, Stage::Home { .. }) {
             // The first screen says how to start.
             table.is_open = false;
+            table.replace(album);
+            // The pile there still has the photos that have just gone.
+            return self.load_photos(false);
         }
         table.replace(album);
         if is_first && table.scroll > 0.0 {
@@ -574,7 +577,8 @@ impl App {
             }
             Action::SelectAll => table.chosen = (0..count).collect(),
             Action::Search => return self.start_search(""),
-            Action::Copy => return self.copy_picked(false),
+            // The key alone is the one that copies a colour in a capture.
+            Action::Copy | Action::CopyColour => return self.copy_picked(false),
             Action::CopyFile => return self.copy_picked(true),
             Action::Keep => return self.keep_picked(),
             Action::Delete => {
@@ -709,7 +713,7 @@ impl App {
     }
 
     /// The last photos that went to the bin come back.
-    fn put_back(&mut self) -> Task<Message> {
+    pub(super) fn put_back(&mut self) -> Task<Message> {
         if !bin::CAN_PUT_BACK {
             return self.say(t("put_back_elsewhere").to_string());
         }
@@ -734,7 +738,13 @@ impl App {
 
     pub(super) fn are_back(&mut self, back: Vec<Result<PathBuf, BinError>>) -> Task<Message> {
         let (back, problems) = sorted(back);
-        let read = self.read_table();
+        let has_closed = !self.table_of_photos.is_open && matches!(self.stage, Stage::Home { .. });
+        let read = if has_closed {
+            // It was empty. They are on it again.
+            self.open_table()
+        } else {
+            self.read_table()
+        };
         let count = dates::count(back.len(), i18n::locale());
         let said = match back.len() {
             0 => None,

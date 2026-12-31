@@ -65,6 +65,10 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
         "no_window",
         "La fenêtre ne peut pas s’ouvrir\u{a0}: {reason}",
     ),
+    (
+        "no_desktop",
+        "Il n’y a pas de bureau ici, donc la fenêtre ne peut pas s’ouvrir.",
+    ),
     ("opening", "Ouverture de l’image…"),
     ("copied", "Copié"),
     ("colour_copied", "{colour} copié"),

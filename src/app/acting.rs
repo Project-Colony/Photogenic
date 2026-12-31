@@ -99,6 +99,8 @@ impl App {
             Stage::Home { .. } => match action {
                 Action::Escape => self.close(),
                 Action::Album => self.open_table(),
+                // The last photos of the table went to the bin, which closed it.
+                Action::Undo => self.put_back(),
                 Action::New | Action::Accept => self.capture(),
                 Action::Help => self.receive(Message::Sheet(Sheet::Help)),
                 _ => Task::none(),

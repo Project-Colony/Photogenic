@@ -60,6 +60,10 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("zoom_real", "Real size"),
     ("zoom_fit", "Whole picture"),
     ("no_window", "The window cannot open: {reason}"),
+    (
+        "no_desktop",
+        "There is no desktop here, so the window cannot open.",
+    ),
     ("opening", "Opening the picture..."),
     ("copied", "Copied"),
     ("colour_copied", "{colour} copied"),
