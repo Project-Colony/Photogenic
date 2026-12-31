@@ -177,11 +177,6 @@ fn a_menu_of_links_is_there_once_whatever_the_pace() {
         }
         let mut whole = RgbaImage::from_pixel(710, 5200, violet);
         replace(&mut whole, &page, 150, 0);
-        let screen = |top: u32| {
-            let mut screen = tall(&whole, top);
-            replace(&mut screen, &menu, 0, 0);
-            screen
-        };
         let most = [30, 60, 120, 190][dice.below(4) as usize];
         let steps = (0..14).scan(0, |top, _| {
             let here = *top;
@@ -189,6 +184,17 @@ fn a_menu_of_links_is_there_once_whatever_the_pace() {
             Some(here)
         });
         let steps: Vec<_> = steps.collect();
+        // For one in two, a header over the menu too, which shows itself at times.
+        let header = RgbaImage::from_pixel(710, 40, Rgba([30, 90, 60, 255]));
+        let has_header = |top: u32| seed % 2 == 0 && steps[1..13].chunks(4).any(|s| s[1] == top);
+        let screen = |top: u32| {
+            let mut screen = tall(&whole, top);
+            replace(&mut screen, &menu, 0, 0);
+            if has_header(top) {
+                replace(&mut screen, &header, 0, 0);
+            }
+            screen
+        };
         let strip = scrolled(steps.iter().copied(), screen);
         let mut wanted = part(&whole, 0, steps[13] + TALL);
         replace(&mut wanted, &menu, 0, 0);
