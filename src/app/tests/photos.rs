@@ -337,6 +337,53 @@ fn at_table(folder: &Folder) -> Bench {
     bench
 }
 
+/// The message says that Ctrl+Z puts them back: also once nothing is left on the table.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_last_photo_of_the_table_comes_back_from_the_bin() {
+    with_globals(|| {
+        let folder = Folder::new("table-last");
+        shots(&folder, 2);
+        let mut bench = at_table(&folder);
+        let load = bench.app.load_photos(false);
+        bench.run(load);
+        assert_eq!(bench.app.photos.len(), 2);
+        bench.command("a");
+        bench.named(Named::Delete);
+        bench.named(Named::Enter);
+        assert!(!bench.app.is_at_table() && said(&bench).contains("Ctrl+Z"));
+        assert!(bench.app.photos.is_empty(), "they are gone from the pile");
+        bench.command("z");
+        assert!(bench.app.is_at_table(), "{}", said(&bench));
+        assert_eq!(bench.app.table_of_photos.photos().len(), 2);
+    });
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_letter_c_copies_the_chosen_photos() {
+    if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        // It would copy for real.
+        return;
+    }
+    with_globals(|| {
+        let folder = Folder::new("table-copy");
+        shots(&folder, 2);
+        let mut bench = at_table(&folder);
+        bench.command("a");
+        // There is no clipboard here: what is said of it counts.
+        let mut said_after = |press: fn(&mut Bench)| {
+            bench.app.notice = None;
+            press(&mut bench);
+            assert!(bench.app.table_of_photos.search.is_none());
+            said(&bench).to_string()
+        };
+        let with_command = said_after(|bench| bench.command("c"));
+        assert!(!with_command.is_empty());
+        assert_eq!(said_after(|bench| bench.write("c")), with_command);
+    });
+}
+
 fn name_of(bench: &Bench, place: usize) -> String {
     let photo = &bench.app.table_of_photos.photos()[place];
     photo
